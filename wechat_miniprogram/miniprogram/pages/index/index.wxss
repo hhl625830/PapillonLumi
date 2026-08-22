@@ -368,62 +368,75 @@ button::after {
 
 .metrics-console {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18rpx;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rpx;
   margin-top: 12rpx;
-  padding: 18rpx 20rpx;
+  padding: 0;
+  overflow: hidden;
+  border: 1rpx solid rgba(213, 222, 234, 0.92);
   border-radius: 8rpx;
-  background: #090d12;
-  box-shadow: inset 0 0 0 1rpx rgba(255, 255, 255, 0.08), 0 14rpx 32rpx rgba(16, 24, 32, 0.16);
+  background: #e5ebf2;
+  box-shadow: 0 10rpx 24rpx rgba(96, 115, 138, 0.08);
   box-sizing: border-box;
 }
 
 .metric-line {
   display: grid;
-  grid-template-columns: 42rpx 1fr;
+  grid-template-columns: 44rpx 1fr;
   align-items: center;
   gap: 12rpx;
+  min-height: 92rpx;
+  padding: 14rpx 16rpx;
   min-width: 0;
+  box-sizing: border-box;
+}
+
+.metric-line-temp {
+  background: linear-gradient(135deg, rgba(255, 107, 122, 0.14), rgba(255, 255, 255, 0.9) 72%);
+}
+
+.metric-line-humidity {
+  background: linear-gradient(135deg, rgba(45, 205, 181, 0.15), rgba(255, 255, 255, 0.9) 72%);
 }
 
 .metric-symbol {
   position: relative;
-  width: 42rpx;
-  height: 58rpx;
+  width: 44rpx;
+  height: 54rpx;
 }
 
 .temp-stem {
   position: absolute;
-  left: 16rpx;
+  left: 17rpx;
   top: 2rpx;
-  width: 11rpx;
-  height: 39rpx;
+  width: 10rpx;
+  height: 36rpx;
   border-radius: 999rpx;
-  background: #93f060;
-  box-shadow: 0 0 16rpx rgba(147, 240, 96, 0.64);
+  background: #ff6b7a;
+  box-shadow: 0 0 14rpx rgba(255, 107, 122, 0.34);
 }
 
 .temp-bulb {
   position: absolute;
   left: 8rpx;
-  bottom: 1rpx;
-  width: 27rpx;
-  height: 27rpx;
+  bottom: 2rpx;
+  width: 28rpx;
+  height: 28rpx;
   border-radius: 50%;
-  background: #93f060;
-  box-shadow: 0 0 18rpx rgba(147, 240, 96, 0.72);
+  background: #ff6b7a;
+  box-shadow: 0 0 18rpx rgba(255, 107, 122, 0.36);
 }
 
 .drop-shape {
   position: absolute;
   left: 8rpx;
-  top: 8rpx;
-  width: 28rpx;
-  height: 39rpx;
+  top: 7rpx;
+  width: 29rpx;
+  height: 40rpx;
   border-radius: 26rpx 26rpx 26rpx 6rpx;
-  background: #86f3ef;
+  background: #2dcdb5;
   transform: rotate(-45deg);
-  box-shadow: 0 0 18rpx rgba(134, 243, 239, 0.68);
+  box-shadow: 0 0 18rpx rgba(45, 205, 181, 0.34);
 }
 
 .drop-shape::after {
@@ -442,20 +455,21 @@ button::after {
 }
 
 .metric-label {
-  margin-top: 2rpx;
-  font-size: 16rpx;
+  margin-top: 5rpx;
+  font-size: 20rpx;
   line-height: 1.1;
-  color: rgba(255, 255, 255, 0.72);
+  font-weight: 700;
+  color: #697386;
 }
 
 .metric-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 42rpx;
+  font-size: 40rpx;
   line-height: 1;
   font-weight: 800;
-  color: #ffffff;
+  color: #172033;
 }
 
 .command-grid {
@@ -560,13 +574,13 @@ button::after {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 46rpx;
-  height: 46rpx;
-  margin-left: -23rpx;
-  margin-top: -23rpx;
-  border: 5rpx solid #ffffff;
-  background: #111827;
-  box-shadow: 0 8rpx 22rpx rgba(16, 24, 32, 0.3), inset 0 0 0 1rpx rgba(255, 255, 255, 0.18);
+  width: 56rpx;
+  height: 56rpx;
+  margin-left: -28rpx;
+  margin-top: -28rpx;
+  border: 4rpx solid #ffffff;
+  background: #172033;
+  box-shadow: 0 10rpx 24rpx rgba(16, 24, 32, 0.28), inset 0 0 0 1rpx rgba(255, 255, 255, 0.18);
 }
 
 .color-wheel {
@@ -614,6 +628,12 @@ button::after {
   line-height: 0;
   box-shadow: 0 10rpx 30rpx rgba(16, 24, 32, 0.22);
   box-sizing: border-box;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+.color-wheel-selected-hit-active .color-wheel-selected {
+  transform: scale(0.94);
+  box-shadow: 0 8rpx 20rpx rgba(16, 24, 32, 0.18);
 }
 
 .color-wheel-marker {
@@ -627,7 +647,7 @@ button::after {
 }
 
 .brightness-number {
-  font-size: 16rpx;
+  font-size: 17rpx;
   line-height: 1;
   font-weight: 800;
   text-align: center;
@@ -635,17 +655,19 @@ button::after {
   text-shadow: 0 2rpx 5rpx rgba(0, 0, 0, 0.58);
 }
 
-.status-grid {
+.status-rail {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12rpx;
-}
-
-.status-cell {
-  min-height: 88rpx;
-  padding: 16rpx;
+  gap: 1rpx;
+  overflow: hidden;
   border: 1rpx solid #e5ebf2;
   border-radius: 8rpx;
+  background: #e5ebf2;
+}
+
+.status-rail-cell {
+  min-height: 76rpx;
+  padding: 14rpx 16rpx;
   background: #ffffff;
   box-sizing: border-box;
 }
@@ -656,11 +678,11 @@ button::after {
 }
 
 .status-value {
-  margin-top: 8rpx;
+  margin-top: 5rpx;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 28rpx;
+  font-size: 26rpx;
   font-weight: 800;
   color: #172033;
 }
@@ -801,9 +823,9 @@ button::after {
 }
 
 .log-line {
-  padding: 10rpx 0;
+  padding: 9rpx 0;
   border-bottom: 1rpx solid #e5ebf2;
-  font-size: 22rpx;
+  font-size: 21rpx;
   line-height: 1.45;
   color: #697386;
 }

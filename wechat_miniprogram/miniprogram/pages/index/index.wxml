@@ -62,23 +62,23 @@
       </view>
     </view>
     <view class="metrics-console">
-      <view class="metric-line">
+      <view class="metric-line metric-line-temp">
         <view class="metric-symbol metric-symbol-temp">
           <view class="temp-stem"></view>
           <view class="temp-bulb"></view>
         </view>
         <view class="metric-copy">
           <view class="metric-value">{{status.temperatureText}}</view>
-          <view class="metric-label">Temperature</view>
+          <view class="metric-label">温度</view>
         </view>
       </view>
-      <view class="metric-line">
+      <view class="metric-line metric-line-humidity">
         <view class="metric-symbol metric-symbol-humidity">
           <view class="drop-shape"></view>
         </view>
         <view class="metric-copy">
           <view class="metric-value">{{status.humidityText}}</view>
-          <view class="metric-label">Humidity</view>
+          <view class="metric-label">湿度</view>
         </view>
       </view>
     </view>
@@ -113,7 +113,7 @@
             <view class="color-wheel-marker" style="{{colorWheelMarkerStyle}}"></view>
           </view>
         </view>
-        <view class="color-wheel-selected-hit" catchtap="sendSelectedColor">
+        <view class="color-wheel-selected-hit" hover-class="color-wheel-selected-hit-active" hover-stay-time="120" catchtap="sendSelectedColor">
           <view class="color-wheel-selected" style="background: {{selectedColorCss}};"></view>
         </view>
       </view>
@@ -127,12 +127,12 @@
         <view class="section-title">设备状态</view>
       </view>
     </view>
-    <view class="status-grid">
-      <view class="status-cell">
+    <view class="status-rail">
+      <view class="status-rail-cell">
         <view class="status-label">模式</view>
         <view class="status-value">{{status.modeText}}</view>
       </view>
-      <view class="status-cell">
+      <view class="status-rail-cell">
         <view class="status-label">亮度</view>
         <view class="status-value">{{status.brightness}}</view>
       </view>
@@ -174,14 +174,13 @@
         <button class="cal-reset-btn" bindtap="resetCalibration" disabled="{{!ready}}">清零</button>
       </view>
     </view>
-    <view class="hint">命令通道：{{commandPropertiesText}}</view>
   </view>
 
   <view class="section log-section">
     <view class="section-head">
       <view>
         <view class="section-kicker">日志</view>
-        <view class="section-title">调试记录</view>
+        <view class="section-title">最近事件</view>
       </view>
     </view>
     <view wx:for="{{logs}}" wx:key="index" class="log-line">{{item}}</view>
