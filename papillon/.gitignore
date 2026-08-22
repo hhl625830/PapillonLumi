@@ -1,0 +1,28 @@
+.DS_Store
+
+# ESP-IDF generated files. sdkconfig can contain local Wi-Fi settings.
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# Local editor state.
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/settings.json
+
+# Cadence/Allegro temporary files and logs.
+*.dwl
+*.dwl2
+*.jrl
+*.jrl,*
+*.log
+*.log,*
+*.bak
+*.tag
+*.DBK
+*.lck
+*lck
+AUTOSAVE.*
+signoise.run/

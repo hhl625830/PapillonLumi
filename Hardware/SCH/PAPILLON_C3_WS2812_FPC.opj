@@ -1,0 +1,70 @@
+(ExpressProject ""
+  (ProjectVersion "19981106")
+  (SoftwareVersion "25.1 S030 (4414069)  [3/25/2026]-[07/22/26]")
+  (项目类型 "PCB")
+  (Folder "Design Resources"
+    (Folder "Library")
+    ("Allegro Netlist Directory" "allegro")
+    (File ".\papillon_c3_ws2812_fpc.dsn"
+      (Type "原理图设计"))
+    (BuildFileAddedOrDeleted "x")
+    (CompileFileAddedOrDeleted "x")
+    (DOCKED "TRUE")
+    (DOCKING_POSITION "59420")
+    (NoModify)
+    (BOM_范围 "0")
+    (BOM_模式 "0")
+    (BOM_报告文件
+       "C:\MAC\HOME\DOCUMENTS\PAPILLON_PROJECT\HARDWARE\SCH\PAPILLON_C3_WS2812_FPC.BOM")
+    (BOM_合并且包括 "FALSE")
+    (BOM_属性组合_7.0
+       "{Item}\t{Quantity}\t{Reference}\t{Value}\t{PCB Footprint}")
+    (BOM_标题 "Item\tQuantity\tReference\tPart\tPCB Footprint")
+    (BOM_包含文件
+       "C:\MAC\HOME\DOCUMENTS\PAPILLON_PROJECT\HARDWARE\SCH\PAPILLON_C3_WS2812_FPC.INC")
+    (BOM_包含文件组合_7.0 "{Item}\t{Quantity}\t{Reference}\t{Value}")
+    (BOM_每行一个_Part "FALSE")
+    (在_Excel_中打开_BOM "TRUE")
+    (BOM_视图输出 "FALSE"))
+  (Folder "Layout")
+  (Folder "输出"
+    (File ".\papillon_c3_ws2812_fpc.bom"
+      (Type "报告")))
+  (Folder "参考的项目")
+  (Folder "PSpice 资源"
+    (Folder "仿真配置文件")
+    (Folder "模型库"
+      (Sort User))
+    (Folder "激励文件"
+      (Sort User))
+    (Folder "包括文件"
+      (Sort User)))
+  (Folder "日志")
+  (ProjectType "PCB")
+  (Folder "PSpice Resources"
+    (Folder "Model Libraries"))
+  (PartMRUSelector)
+  (MPSSessionName "huhonglin")
+  (GlobalState
+    (FileView
+      (Path "Design Resources")
+      (Path "Design Resources" ".\papillon_c3_ws2812_fpc.dsn")
+      (Path "Design Resources" ".\papillon_c3_ws2812_fpc.dsn" "SCHEMATIC1")
+      (Path "输出"))
+    (HierarchyView)
+    (Doc
+      (Type "COrCapturePMDoc")
+      (Frame
+        (Placement "44 0 1 -1 -1 -1 -1 0 200 0 720"))
+      (Tab 0))
+    (Doc
+      (Type "COrSchematicDoc")
+      (Frame
+        (Placement "44 0 1 -1 -1 -1 -1 5 1639 28 766")
+        (Scroll "0 340")
+        (Zoom "100")
+        (Occurrence "/"))
+      (Path
+         "C:\MAC\HOME\DOCUMENTS\PAPILLON_PROJECT\HARDWARE\SCH\PAPILLON_C3_WS2812_FPC.DSN")
+      (Schematic "SCHEMATIC1")
+      (Page "PAGE1"))))

@@ -1,0 +1,189 @@
+<view class="page">
+  <view class="hero-panel">
+    <view class="hero-wing-line">
+      <view class="hero-wing-left"></view>
+      <view class="hero-wing-right"></view>
+    </view>
+    <view class="hero-header">
+      <view class="brand-lockup">
+        <view class="butterfly-mark">
+          <view class="mark-wing mark-wing-left"></view>
+          <view class="mark-wing mark-wing-right"></view>
+          <view class="mark-body"></view>
+        </view>
+        <view>
+          <view class="eyebrow">PAPILLON</view>
+          <view class="title">Papillon Lumi</view>
+        </view>
+      </view>
+      <view class="connection-pill {{connected ? 'connection-pill-on' : ''}}">
+        <view class="status-dot {{connected ? 'status-dot-on' : ''}}"></view>
+        <text>{{connected ? '已连接' : '未连接'}}</text>
+      </view>
+    </view>
+
+    <view class="hero-subtitle">{{connectionText}}</view>
+
+    <view class="quick-actions">
+      <button class="primary-btn" bindtap="startScan" loading="{{scanning}}" disabled="{{busy}}">{{scanButtonText}}</button>
+      <button class="secondary-btn" bindtap="disconnect" disabled="{{!connected}}">断开</button>
+    </view>
+  </view>
+
+  <view wx:if="{{devices.length > 0}}" class="section device-section">
+    <view class="section-head">
+      <view>
+        <view class="section-kicker">BLE</view>
+        <view class="section-title">发现设备</view>
+      </view>
+      <view class="section-count">{{devices.length}}</view>
+    </view>
+    <view class="device-list">
+      <view wx:for="{{devices}}" wx:key="deviceId" class="device-item" data-device-id="{{item.deviceId}}" bindtap="connectDevice">
+        <view>
+          <view class="device-name">{{item.name}}</view>
+          <view class="device-id">{{item.deviceId}}</view>
+        </view>
+        <view class="rssi">{{item.RSSI}} dBm</view>
+      </view>
+    </view>
+  </view>
+
+  <view class="section simulation-section">
+    <view class="butterfly-stage">
+      <view class="butterfly-stage-ratio"></view>
+      <image class="board-image" src="/assets/papillon_board.png" mode="aspectFit"></image>
+      <view wx:for="{{boardLedDots}}" wx:key="id" class="led-package {{item.active ? 'led-package-on' : ''}}" style="{{item.style}}">
+        <image class="led-package-image" src="/assets/ws2812c_2020_led.png" mode="aspectFit"></image>
+        <view class="led-light" style="{{item.glowStyle}}"></view>
+      </view>
+      <view wx:for="{{blueLedDots}}" wx:key="id" class="blue-led-dot {{item.active ? 'blue-led-dot-on' : ''}}" style="{{item.style}}">
+        <view class="blue-led-core"></view>
+      </view>
+    </view>
+    <view class="metrics-console">
+      <view class="metric-line">
+        <view class="metric-symbol metric-symbol-temp">
+          <view class="temp-stem"></view>
+          <view class="temp-bulb"></view>
+        </view>
+        <view class="metric-copy">
+          <view class="metric-value">{{status.temperatureText}}</view>
+          <view class="metric-label">Temperature</view>
+        </view>
+      </view>
+      <view class="metric-line">
+        <view class="metric-symbol metric-symbol-humidity">
+          <view class="drop-shape"></view>
+        </view>
+        <view class="metric-copy">
+          <view class="metric-value">{{status.humidityText}}</view>
+          <view class="metric-label">Humidity</view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="section control-section">
+    <view class="section-head">
+      <view>
+        <view class="section-kicker">灯效</view>
+        <view class="section-title">色彩与动作</view>
+      </view>
+      <view class="ready-label {{ready ? 'ready-label-on' : ''}}">{{ready ? '可控制' : '待连接'}}</view>
+    </view>
+
+    <view class="command-grid">
+      <button wx:for="{{effectOptions}}" wx:key="command" class="command-btn {{status.mode == item.mode ? 'command-btn-active' : ''}} {{pendingCommand == item.command ? 'command-btn-pending' : ''}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!ready}}">
+        <text class="command-name">{{item.name}}</text>
+        <text class="command-desc">{{item.desc}}</text>
+      </button>
+    </view>
+
+    <view class="control-divider"></view>
+
+    <view class="palette-panel">
+      <view class="dial-shell">
+        <view id="brightnessRing" class="brightness-ring" style="{{brightnessRingStyle}}" bindtouchstart="onBrightnessRingTouch" catchtouchmove="onBrightnessRingTouch" bindtouchend="onBrightnessRingEnd" bindtouchcancel="onBrightnessRingEnd">
+          <view class="brightness-ring-hole"></view>
+          <view class="brightness-ring-marker" style="{{brightnessRingMarkerStyle}}">
+            <view class="brightness-number">{{brightnessDraft}}</view>
+          </view>
+          <view id="colorWheel" class="color-wheel" catchtouchstart="onColorWheelTouch" catchtouchmove="onColorWheelTouch" catchtouchend="onColorWheelEnd" catchtouchcancel="onColorWheelEnd">
+            <view class="color-wheel-marker" style="{{colorWheelMarkerStyle}}"></view>
+          </view>
+        </view>
+        <view class="color-wheel-selected-hit" catchtap="sendSelectedColor">
+          <view class="color-wheel-selected" style="background: {{selectedColorCss}};"></view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="section status-section">
+    <view class="section-head">
+      <view>
+        <view class="section-kicker">板载</view>
+        <view class="section-title">设备状态</view>
+      </view>
+    </view>
+    <view class="status-grid">
+      <view class="status-cell">
+        <view class="status-label">模式</view>
+        <view class="status-value">{{status.modeText}}</view>
+      </view>
+      <view class="status-cell">
+        <view class="status-label">亮度</view>
+        <view class="status-value">{{status.brightness}}</view>
+      </view>
+    </view>
+    <view class="flag-row">
+      <view class="flag {{flags.sensorAvailable ? 'flag-on' : ''}}">传感器</view>
+      <view class="flag {{flags.sensorReadOk ? 'flag-on' : ''}}">读取 OK</view>
+      <view class="flag {{flags.bleConnected ? 'flag-on' : ''}}">BLE</view>
+      <view class="flag {{flags.notifyEnabled ? 'flag-on' : ''}}">通知</view>
+      <view class="flag {{flags.filterReady ? 'flag-on' : ''}}">滤波</view>
+    </view>
+  </view>
+
+  <view class="section calibration-section">
+    <view class="cal-panel">
+      <view class="cal-panel-head">
+        <view>
+          <view class="section-kicker">校准</view>
+          <view class="section-title">按实测值校准</view>
+        </view>
+        <button class="small-btn" bindtap="requestStatus" disabled="{{!ready}}">刷新</button>
+      </view>
+      <view class="cal-fields">
+        <view class="cal-row">
+          <input class="cal-input" type="digit" placeholder="实际温度" value="{{actualTemperature}}" bindinput="onTemperatureInput" />
+          <button bindtap="applyTemperatureCalibration" disabled="{{!ready || !status.filterReady}}">校准温度</button>
+        </view>
+        <view class="cal-row">
+          <input class="cal-input" type="digit" placeholder="实际湿度" value="{{actualHumidity}}" bindinput="onHumidityInput" />
+          <button bindtap="applyHumidityCalibration" disabled="{{!ready || !status.filterReady}}">校准湿度</button>
+        </view>
+      </view>
+      <view class="cal-meta">
+        <view class="cal-offsets">
+          <view>温度 {{temperatureOffsetText}}</view>
+          <view>湿度 {{humidityOffsetText}}</view>
+        </view>
+        <view class="cal-sync">{{offsetSyncText}}</view>
+        <button class="cal-reset-btn" bindtap="resetCalibration" disabled="{{!ready}}">清零</button>
+      </view>
+    </view>
+    <view class="hint">命令通道：{{commandPropertiesText}}</view>
+  </view>
+
+  <view class="section log-section">
+    <view class="section-head">
+      <view>
+        <view class="section-kicker">日志</view>
+        <view class="section-title">调试记录</view>
+      </view>
+    </view>
+    <view wx:for="{{logs}}" wx:key="index" class="log-line">{{item}}</view>
+  </view>
+</view>

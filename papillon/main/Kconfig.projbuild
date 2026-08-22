@@ -1,0 +1,54 @@
+menu "Papillon Configuration"
+
+    config PAPILLON_BLE_PROV_SERVICE_PREFIX
+        string "BLE provisioning service prefix"
+        default "PAPILLON"
+        help
+            BLE device name prefix. The firmware appends part of the MAC address.
+
+    config PAPILLON_BLE_PROV_POP
+        string "BLE provisioning proof of possession"
+        default "papillon"
+        help
+            Proof of possession used by ESP BLE Provisioning security 1.
+
+    config PAPILLON_NTP_SERVER
+        string "SNTP server name"
+        default "ntp.aliyun.com"
+
+    config PAPILLON_TIMEZONE
+        string "POSIX timezone"
+        default "CST-8"
+        help
+            POSIX TZ string. CST-8 means China Standard Time, UTC+8.
+
+    config PAPILLON_BLUE_LED_ACTIVE_HIGH
+        bool "Blue LEDs are active high"
+        default y
+        help
+            Disable this if the external blue LEDs turn on when GPIO is low.
+
+    config PAPILLON_HDC1080_I2C_FREQ_HZ
+        int "HDC1080 I2C frequency"
+        default 100000
+        range 10000 400000
+
+    config PAPILLON_TEMPERATURE_WARN_C
+        int "Temperature warning threshold in Celsius"
+        default 28
+
+    config PAPILLON_TEMPERATURE_ALERT_C
+        int "Temperature blink threshold in Celsius"
+        default 35
+
+    config PAPILLON_HUMIDITY_WARN_PERCENT
+        int "Humidity warning threshold in percent RH"
+        default 60
+        range 0 100
+
+    config PAPILLON_HUMIDITY_ALERT_PERCENT
+        int "Humidity blink threshold in percent RH"
+        default 85
+        range 0 100
+
+endmenu

@@ -1,0 +1,38 @@
+.DS_Store
+
+# Local editor and tool state.
+.vscode/
+.idea/
+*.swp
+*.tmp
+
+# ESP-IDF generated files. sdkconfig may contain local settings.
+papillon/build/
+papillon/managed_components/
+papillon/dependencies.lock
+papillon/sdkconfig
+papillon/sdkconfig.old
+
+# WeChat developer local preferences.
+wechat_miniprogram/project.private.config.json
+
+# Hardware vendor libraries and 3D/mechanical assets are archived outside Git.
+Hardware/Library/
+Hardware/PCB/3d/
+Hardware/PCB/stepFacetFiles4Map/
+Hardware/Mechaniacl/
+
+# Cadence/Allegro temporary files and logs.
+*.dwl
+*.dwl2
+*.jrl
+*.jrl,*
+*.log
+*.log,*
+*.bak
+*.tag
+*.DBK
+*.lck
+*lck
+AUTOSAVE.*
+signoise.run/
