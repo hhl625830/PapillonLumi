@@ -23,19 +23,53 @@ const MODE_TEXT = {
 }
 
 const PLANET_GLOW_SEQUENCE = [
-  { name: '水星', r: 164, g: 174, b: 188, css: '#a4aebc' },
-  { name: '金星', r: 255, g: 221, b: 154, css: '#ffdd9a' },
-  { name: '地球', r: 82, g: 156, b: 255, css: '#529cff' },
-  { name: '火星', r: 255, g: 111, b: 78, css: '#ff6f4e' },
-  { name: '木星', r: 255, g: 184, b: 111, css: '#ffb86f' },
-  { name: '土星', r: 238, g: 206, b: 142, css: '#eece8e' },
-  { name: '天王星', r: 104, g: 225, b: 218, css: '#68e1da' },
-  { name: '海王星', r: 76, g: 118, b: 255, css: '#4c76ff' },
-  { name: '冥王星', r: 190, g: 150, b: 255, css: '#be96ff' }
+  { slug: 'mercury', name: '水星', r: 164, g: 174, b: 188, css: '#a4aebc' },
+  { slug: 'venus', name: '金星', r: 255, g: 221, b: 154, css: '#ffdd9a' },
+  { slug: 'earth', name: '地球', r: 82, g: 156, b: 255, css: '#529cff' },
+  { slug: 'mars', name: '火星', r: 255, g: 111, b: 78, css: '#ff6f4e' },
+  { slug: 'jupiter', name: '木星', r: 255, g: 184, b: 111, css: '#ffb86f' },
+  { slug: 'saturn', name: '土星', r: 238, g: 206, b: 142, css: '#eece8e' },
+  { slug: 'uranus', name: '天王星', r: 104, g: 225, b: 218, css: '#68e1da' },
+  { slug: 'neptune', name: '海王星', r: 76, g: 118, b: 255, css: '#4c76ff' },
+  { slug: 'pluto', name: '冥王星', r: 190, g: 150, b: 255, css: '#be96ff' }
 ]
 
 function sceneDot(name, css) {
   return { name, css }
+}
+
+function planetIconPath(slug) {
+  return `/assets/planet_${slug}.png`
+}
+
+function planetNameStyle(planet) {
+  if (!planet) {
+    return ''
+  }
+  return [
+    `color:${planet.css}`,
+    `border-color:rgba(${planet.r}, ${planet.g}, ${planet.b}, 0.34)`,
+    `background:rgba(${planet.r}, ${planet.g}, ${planet.b}, 0.12)`,
+    `box-shadow:0 0 18rpx rgba(${planet.r}, ${planet.g}, ${planet.b}, 0.18)`
+  ].join(';')
+}
+
+function planetOrbitState(mode, frame) {
+  const activeIndex = mode === 5
+    ? Math.floor(frame / DEFAULT_BREATH_FRAMES) % PLANET_GLOW_SEQUENCE.length
+    : -1
+  const current = activeIndex >= 0 ? PLANET_GLOW_SEQUENCE[activeIndex] : null
+
+  return {
+    planetOrbitActive: mode === 5,
+    currentPlanetName: current ? current.name : '星栖',
+    currentPlanetStyle: planetNameStyle(current),
+    planetOrbitDots: PLANET_GLOW_SEQUENCE.map((planet, index) => ({
+      name: planet.name,
+      icon: planetIconPath(planet.slug),
+      active: index === activeIndex
+    }))
+  }
 }
 
 const EFFECT_OPTIONS = [
@@ -469,6 +503,10 @@ Page({
     simFrame: 0,
     effectStartedAt: 0,
     boardLedDots: [],
+    planetOrbitActive: false,
+    currentPlanetName: '星栖',
+    currentPlanetStyle: '',
+    planetOrbitDots: planetOrbitState(5, 0).planetOrbitDots,
     blueLedDots: BLUE_LED_POSITIONS.map(position => ({
       id: position.id,
       active: false,
@@ -1210,10 +1248,12 @@ Page({
 
   refreshSimulation() {
     const frame = ((this.data.simFrame || 0) + 1) % 720
+    const orbitState = planetOrbitState(this.data.status.mode, this.effectFrameFor(this.data.status.mode))
     this.setData({
       simFrame: frame,
       boardLedDots: this.buildBoardDots(),
-      blueLedDots: this.buildBlueLedDots(frame)
+      blueLedDots: this.buildBlueLedDots(frame),
+      ...orbitState
     })
   },
 

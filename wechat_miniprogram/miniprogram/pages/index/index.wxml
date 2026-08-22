@@ -64,6 +64,18 @@
         <view class="blue-led-core"></view>
       </view>
     </view>
+    <view class="planet-orbit {{planetOrbitActive ? 'planet-orbit-on' : ''}}">
+      <view class="planet-orbit-head">
+        <view class="planet-orbit-kicker">九星轻呼吸</view>
+        <view class="planet-orbit-current" style="{{currentPlanetStyle}}">{{currentPlanetName}}</view>
+      </view>
+      <view class="planet-track">
+        <view wx:for="{{planetOrbitDots}}" wx:key="name" class="planet-item {{item.active ? 'planet-item-active' : ''}}">
+          <image class="planet-icon" src="{{item.icon}}" mode="aspectFit"></image>
+          <text class="planet-name">{{item.name}}</text>
+        </view>
+      </view>
+    </view>
     <view class="metrics-console">
       <view class="metric-line metric-line-temp">
         <view class="metric-symbol metric-symbol-temp">
