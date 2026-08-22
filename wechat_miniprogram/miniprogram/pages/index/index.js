@@ -54,24 +54,6 @@ function planetNameStyle(planet) {
   ].join(';')
 }
 
-function planetOrbitState(mode, frame) {
-  const activeIndex = mode === 5
-    ? Math.floor(frame / DEFAULT_BREATH_FRAMES) % PLANET_GLOW_SEQUENCE.length
-    : -1
-  const current = activeIndex >= 0 ? PLANET_GLOW_SEQUENCE[activeIndex] : null
-
-  return {
-    planetOrbitActive: mode === 5,
-    currentPlanetName: current ? current.name : '星栖',
-    currentPlanetStyle: planetNameStyle(current),
-    planetOrbitDots: PLANET_GLOW_SEQUENCE.map((planet, index) => ({
-      name: planet.name,
-      icon: planetIconPath(planet.slug),
-      active: index === activeIndex
-    }))
-  }
-}
-
 const EFFECT_OPTIONS = [
   { command: 'default', mode: 5, name: '星栖', desc: '九星轻呼吸', dots: PLANET_GLOW_SEQUENCE.map(item => sceneDot(item.name, item.css)) },
   { command: 'off', mode: 0, name: '收翼', desc: '全部熄灭', dots: [sceneDot('暗光', '#cbd5e1')] },
@@ -90,11 +72,6 @@ const MODE_BY_COMMAND = {
   demo: 4
 }
 
-const DEFAULT_GALAXY_COLORS = PLANET_GLOW_SEQUENCE.map(item => ({
-  r: item.r,
-  g: item.g,
-  b: item.b
-}))
 const RAINBOW_FRAME_MS = 60
 const DEMO_FRAME_MS = 120
 const DEFAULT_FRAME_MS = 80
@@ -338,6 +315,42 @@ function scaleRgbValue(color, value) {
     r: Math.round(color.r * factor),
     g: Math.round(color.g * factor),
     b: Math.round(color.b * factor)
+  }
+}
+
+function defaultBreathState(frame) {
+  const colorIndex = Math.floor(frame / DEFAULT_BREATH_FRAMES) % PLANET_GLOW_SEQUENCE.length
+  let phase = frame % DEFAULT_BREATH_FRAMES
+  if (phase > DEFAULT_BREATH_HALF_FRAMES) {
+    phase = DEFAULT_BREATH_FRAMES - phase
+  }
+  const value = DEFAULT_BREATH_MIN_VALUE +
+    (DEFAULT_BREATH_MAX_VALUE - DEFAULT_BREATH_MIN_VALUE) * phase / DEFAULT_BREATH_HALF_FRAMES
+  const planet = PLANET_GLOW_SEQUENCE[colorIndex]
+
+  return {
+    colorIndex,
+    planet,
+    breathValue: value,
+    color: scaleRgbValue(planet, value)
+  }
+}
+
+function planetOrbitState(mode, frame) {
+  const active = mode === 5
+  const breath = active ? defaultBreathState(frame) : null
+  const current = breath ? breath.planet : null
+
+  return {
+    planetOrbitActive: active,
+    currentPlanetName: current ? current.name : '星栖',
+    currentPlanetStyle: planetNameStyle(current),
+    planetOrbitDots: PLANET_GLOW_SEQUENCE.map((planet, index) => ({
+      name: planet.name,
+      icon: planetIconPath(planet.slug),
+      style: planetNameStyle(planet),
+      active: !!breath && index === breath.colorIndex
+    }))
   }
 }
 
@@ -1174,9 +1187,9 @@ Page({
     return this.data.simFrame || 0
   },
 
-  simulationStateFor(side, index) {
+  simulationStateFor(side, index, effectFrame) {
     const mode = this.data.status.mode
-    const frame = this.effectFrameFor(mode)
+    const frame = typeof effectFrame === 'number' ? effectFrame : this.effectFrameFor(mode)
     const brightness = this.data.brightnessDraft
     const selected = this.data.selectedColor
     const offColor = { r: 24, g: 30, b: 34 }
@@ -1206,23 +1219,16 @@ Page({
       return { color: scaleRgb(active ? hsvToRgb((frame * 6 + index * 12 + sideShift) % 360, 100, 100) : offColor, active ? brightness : 70), active }
     }
 
-    let phase = frame % DEFAULT_BREATH_FRAMES
-    if (phase > DEFAULT_BREATH_HALF_FRAMES) {
-      phase = DEFAULT_BREATH_FRAMES - phase
-    }
-    const value = DEFAULT_BREATH_MIN_VALUE +
-      (DEFAULT_BREATH_MAX_VALUE - DEFAULT_BREATH_MIN_VALUE) * phase / DEFAULT_BREATH_HALF_FRAMES
-    const colorIndex = Math.floor(frame / DEFAULT_BREATH_FRAMES) % DEFAULT_GALAXY_COLORS.length
-    const color = scaleRgbValue(DEFAULT_GALAXY_COLORS[colorIndex], value)
+    const color = defaultBreathState(frame).color
     return { color: scaleRgb(color, brightness), active: true }
   },
 
-  buildBoardDots() {
+  buildBoardDots(effectFrame) {
     const sides = ['A', 'B']
     return sides.reduce((dots, side) => {
       const positions = BOARD_LED_POSITIONS[side].slice(0, LED_COUNT_PER_WING)
       positions.forEach((position, index) => {
-        const state = this.simulationStateFor(side, index)
+        const state = this.simulationStateFor(side, index, effectFrame)
         dots.push({
           id: `${side}${index}`,
           number: index + 1,
@@ -1248,10 +1254,11 @@ Page({
 
   refreshSimulation() {
     const frame = ((this.data.simFrame || 0) + 1) % 720
-    const orbitState = planetOrbitState(this.data.status.mode, this.effectFrameFor(this.data.status.mode))
+    const effectFrame = this.effectFrameFor(this.data.status.mode)
+    const orbitState = planetOrbitState(this.data.status.mode, effectFrame)
     this.setData({
       simFrame: frame,
-      boardLedDots: this.buildBoardDots(),
+      boardLedDots: this.buildBoardDots(effectFrame),
       blueLedDots: this.buildBlueLedDots(frame),
       ...orbitState
     })

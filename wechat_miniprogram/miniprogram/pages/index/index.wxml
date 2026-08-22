@@ -72,7 +72,7 @@
       <view class="planet-track">
         <view wx:for="{{planetOrbitDots}}" wx:key="name" class="planet-item {{item.active ? 'planet-item-active' : ''}}">
           <image class="planet-icon" src="{{item.icon}}" mode="aspectFit"></image>
-          <text class="planet-name">{{item.name}}</text>
+          <text class="planet-name" style="{{item.style}}">{{item.name}}</text>
         </view>
       </view>
     </view>

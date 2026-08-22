@@ -2,7 +2,7 @@
   "description": "PAPILLON BLE verification mini program",
   "miniprogramRoot": "miniprogram/",
   "projectname": "papillon-ble",
-  "appid": "wxcf2343cb85e252bb",
+  "appid": "wx1c2445ba5d1c1835",
   "setting": {
     "urlCheck": false,
     "es6": true,
