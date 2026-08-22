@@ -19,16 +19,32 @@ const MODE_TEXT = {
   2: '逐颗扫描',
   3: '彩虹',
   4: '演示',
-  5: '轻呼吸'
+  5: '九星呼吸'
+}
+
+const PLANET_GLOW_SEQUENCE = [
+  { name: '水星', r: 164, g: 174, b: 188, css: '#a4aebc' },
+  { name: '金星', r: 255, g: 221, b: 154, css: '#ffdd9a' },
+  { name: '地球', r: 82, g: 156, b: 255, css: '#529cff' },
+  { name: '火星', r: 255, g: 111, b: 78, css: '#ff6f4e' },
+  { name: '木星', r: 255, g: 184, b: 111, css: '#ffb86f' },
+  { name: '土星', r: 238, g: 206, b: 142, css: '#eece8e' },
+  { name: '天王星', r: 104, g: 225, b: 218, css: '#68e1da' },
+  { name: '海王星', r: 76, g: 118, b: 255, css: '#4c76ff' },
+  { name: '冥王星', r: 190, g: 150, b: 255, css: '#be96ff' }
+]
+
+function sceneDot(name, css) {
+  return { name, css }
 }
 
 const EFFECT_OPTIONS = [
-  { command: 'default', mode: 5, name: '栖息', desc: '九色轻呼吸' },
-  { command: 'off', mode: 0, name: '收翼', desc: '全部熄灭' },
-  { command: 'full', mode: 1, name: '展翼', desc: '双翼全亮' },
-  { command: 'scan', mode: 2, name: '巡游', desc: '逐颗编号' },
-  { command: 'rainbow', mode: 3, name: '流彩', desc: '彩虹流动' },
-  { command: 'demo', mode: 4, name: '飞舞', desc: '演示灯效' }
+  { command: 'default', mode: 5, name: '星栖', desc: '九星轻呼吸', dots: PLANET_GLOW_SEQUENCE.map(item => sceneDot(item.name, item.css)) },
+  { command: 'off', mode: 0, name: '收翼', desc: '全部熄灭', dots: [sceneDot('暗光', '#cbd5e1')] },
+  { command: 'full', mode: 1, name: '展翼', desc: '双翼全亮', dots: [sceneDot('月白', '#ffffff'), sceneDot('银白', '#f7f9fc'), sceneDot('暖白', '#fff8ec')] },
+  { command: 'scan', mode: 2, name: '巡游', desc: '逐颗编号', dots: [sceneDot('暮蓝', '#172033'), sceneDot('雾灰', '#7b8493'), sceneDot('珊瑚', '#ff6b7a')] },
+  { command: 'rainbow', mode: 3, name: '流彩', desc: '彩虹流动', dots: [sceneDot('红', '#ff3b4f'), sceneDot('橙', '#ffbe3d'), sceneDot('绿', '#38d66b'), sceneDot('青', '#34d9ef'), sceneDot('蓝', '#426dff'), sceneDot('紫', '#a64cff')] },
+  { command: 'demo', mode: 4, name: '飞舞', desc: '演示灯效', dots: [sceneDot('左翼', '#ff6b7a'), sceneDot('右翼', '#2dcdb5'), sceneDot('星光', '#a878ff')] }
 ]
 
 const MODE_BY_COMMAND = {
@@ -40,17 +56,11 @@ const MODE_BY_COMMAND = {
   demo: 4
 }
 
-const DEFAULT_GALAXY_COLORS = [
-  { r: 92, g: 156, b: 255 },
-  { r: 255, g: 246, b: 220 },
-  { r: 84, g: 225, b: 214 },
-  { r: 255, g: 190, b: 96 },
-  { r: 178, g: 120, b: 255 },
-  { r: 70, g: 88, b: 212 },
-  { r: 255, g: 104, b: 174 },
-  { r: 255, g: 126, b: 72 },
-  { r: 128, g: 255, b: 176 }
-]
+const DEFAULT_GALAXY_COLORS = PLANET_GLOW_SEQUENCE.map(item => ({
+  r: item.r,
+  g: item.g,
+  b: item.b
+}))
 const RAINBOW_FRAME_MS = 60
 const DEMO_FRAME_MS = 120
 const DEFAULT_FRAME_MS = 80
@@ -167,6 +177,32 @@ function toSignedOffsetBytes(offsetX100) {
 
 function offsetTextFromX100(valueX100, unit) {
   return `${formatSigned(valueX100 / 100)} ${unit}`
+}
+
+function temperatureStateText(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return '等待'
+  }
+  if (value < 18) {
+    return '偏冷'
+  }
+  if (value > 28) {
+    return '偏暖'
+  }
+  return '舒适'
+}
+
+function humidityStateText(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return '等待'
+  }
+  if (value < 40) {
+    return '偏干'
+  }
+  if (value > 70) {
+    return '偏湿'
+  }
+  return '舒适'
 }
 
 function bytesToHex(bytes) {
@@ -418,6 +454,8 @@ Page({
     selectedColor: { r: 255, g: 255, b: 255 },
     selectedColorCss: 'rgb(255, 255, 255)',
     selectedColorText: '#FFFFFF',
+    lightSyncState: 'idle',
+    lightSyncText: '待连接',
     effectOptions: EFFECT_OPTIONS,
     pendingCommand: '',
     quickColors: QUICK_COLORS,
@@ -456,6 +494,8 @@ Page({
       humidity: null,
       temperatureText: '--.-°C',
       humidityText: '--%',
+      temperatureStateText: '等待',
+      humidityStateText: '等待',
       flags: 0,
       filterReady: false,
       temperatureOffset: 0,
@@ -487,6 +527,10 @@ Page({
     if (this.simulationTimer) {
       clearInterval(this.simulationTimer)
       this.simulationTimer = null
+    }
+    if (this.lightSyncTimer) {
+      clearTimeout(this.lightSyncTimer)
+      this.lightSyncTimer = null
     }
     this.disconnect()
     wx.closeBluetoothAdapter()
@@ -701,7 +745,9 @@ Page({
         this.setData({
           busy: false,
           ready: true,
-          connectionText: '已连接，可以调试'
+          connectionText: '已连接，可以调试',
+          lightSyncState: 'idle',
+          lightSyncText: '可同步到光翼'
         })
         this.addLog('状态通知已开启')
         setTimeout(() => {
@@ -777,6 +823,8 @@ Page({
         humidity,
         temperatureText: parsedFlags.filterReady ? `${temperature.toFixed(1)}°C` : '--.-°C',
         humidityText: parsedFlags.filterReady ? `${Math.round(humidity)}%` : '--%',
+        temperatureStateText: temperatureStateText(temperature, parsedFlags.filterReady),
+        humidityStateText: humidityStateText(humidity, parsedFlags.filterReady),
         flags,
         filterReady: parsedFlags.filterReady,
         temperatureOffset,
@@ -798,7 +846,9 @@ Page({
 
     const mode = MODE_BY_COMMAND[commandName]
     const nextData = {
-      pendingCommand: commandName
+      pendingCommand: commandName,
+      lightSyncState: 'syncing',
+      lightSyncText: '同步灯效中'
     }
     if (commandName === 'full') {
       this.updateSelectedColor({ r: 255, g: 255, b: 255 })
@@ -819,6 +869,7 @@ Page({
       nextData.simFrame = 0
     }
 
+    this.clearLightSyncTimer()
     this.setData(nextData, () => {
       this.refreshSimulation()
     })
@@ -829,10 +880,20 @@ Page({
     })
     this.writeCommand(command, MODE_TEXT_BY_COMMAND[commandName] || '发送命令', {
       onSuccess: () => {
-        this.setData({ pendingCommand: '' })
+        this.setData({
+          pendingCommand: '',
+          lightSyncState: 'success',
+          lightSyncText: '灯效已同步'
+        })
+        this.clearLightSyncSoon()
       },
       onFail: () => {
-        this.setData({ pendingCommand: '' })
+        this.setData({
+          pendingCommand: '',
+          lightSyncState: 'fail',
+          lightSyncText: '灯效同步失败'
+        })
+        this.clearLightSyncSoon()
       }
     })
     setTimeout(() => {
@@ -854,7 +915,10 @@ Page({
     const { r, g, b } = this.data.selectedColor
     const selectedColorText = this.data.selectedColorText
     const writeType = this.data.commandSupportsNoResponse ? 'writeNoResponse' : this.data.commandWriteType
+    this.clearLightSyncTimer()
     this.setData({
+      lightSyncState: 'syncing',
+      lightSyncText: '同步颜色中',
       effectStartedAt: Date.now(),
       status: {
         ...this.data.status,
@@ -872,23 +936,51 @@ Page({
       allowFallback: true,
       writeType,
       onSuccess: () => {
+        this.setData({
+          lightSyncState: 'success',
+          lightSyncText: '颜色已同步'
+        })
         wx.showToast({
           title: '颜色已同步',
           icon: 'none',
           duration: 600
         })
+        this.clearLightSyncSoon()
         setTimeout(() => {
           this.writeCommand(COMMANDS.requestStatus, '请求状态')
         }, 260)
       },
       onFail: () => {
+        this.setData({
+          lightSyncState: 'fail',
+          lightSyncText: '颜色同步失败'
+        })
         wx.showToast({
           title: '颜色同步失败',
           icon: 'none',
           duration: 800
         })
+        this.clearLightSyncSoon()
       }
     })
+  },
+
+  clearLightSyncTimer() {
+    if (this.lightSyncTimer) {
+      clearTimeout(this.lightSyncTimer)
+      this.lightSyncTimer = null
+    }
+  },
+
+  clearLightSyncSoon() {
+    this.clearLightSyncTimer()
+    this.lightSyncTimer = setTimeout(() => {
+      this.setData({
+        lightSyncState: this.data.ready ? 'idle' : 'idle',
+        lightSyncText: this.data.ready ? '可同步到光翼' : '待连接'
+      })
+      this.lightSyncTimer = null
+    }, 1400)
   },
 
   updateSelectedColor(color, callback) {
@@ -1008,7 +1100,27 @@ Page({
     }
 
     const value = this.data.brightnessDraft
-    this.writeCommand([0x06, value], `设置亮度 ${value}`)
+    this.clearLightSyncTimer()
+    this.setData({
+      lightSyncState: 'syncing',
+      lightSyncText: '同步亮度中'
+    })
+    this.writeCommand([0x06, value], `设置亮度 ${value}`, {
+      onSuccess: () => {
+        this.setData({
+          lightSyncState: 'success',
+          lightSyncText: '亮度已同步'
+        })
+        this.clearLightSyncSoon()
+      },
+      onFail: () => {
+        this.setData({
+          lightSyncState: 'fail',
+          lightSyncText: '亮度同步失败'
+        })
+        this.clearLightSyncSoon()
+      }
+    })
   },
 
   effectFrameFor(mode) {
@@ -1269,6 +1381,8 @@ Page({
       connected: false,
       ready: false,
       connectionText: '未连接',
+      lightSyncState: 'idle',
+      lightSyncText: '待连接',
       scanButtonText: '扫描 PAPILLON',
       deviceId: '',
       serviceId: '',
@@ -1293,7 +1407,9 @@ Page({
         scanning: false,
         connected: false,
         ready: false,
-        connectionText: '手机蓝牙不可用'
+        connectionText: '手机蓝牙不可用',
+        lightSyncState: 'idle',
+        lightSyncText: '待连接'
       })
       this.addLog('手机蓝牙不可用')
     }
@@ -1309,7 +1425,9 @@ Page({
         busy: false,
         connected: false,
         ready: false,
-        connectionText: '连接已断开'
+        connectionText: '连接已断开',
+        lightSyncState: 'idle',
+        lightSyncText: '待连接'
       })
       this.addLog('连接已断开')
     }
@@ -1324,7 +1442,7 @@ Page({
 })
 
 const MODE_TEXT_BY_COMMAND = {
-  default: '默认状态',
+  default: '星栖',
   off: '全灭',
   full: '白光全亮',
   scan: '逐颗扫描',

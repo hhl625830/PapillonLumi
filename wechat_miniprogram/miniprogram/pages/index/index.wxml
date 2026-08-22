@@ -13,7 +13,10 @@
         </view>
         <view>
           <view class="eyebrow">PAPILLON</view>
-          <view class="title">Papillon Lumi</view>
+          <view class="brand-wordmark" aria-label="Papillon Lumi">
+            <text class="brand-wordmark-main">Papillon</text>
+            <text class="brand-wordmark-light">Lumi</text>
+          </view>
         </view>
       </view>
       <view class="connection-pill {{connected ? 'connection-pill-on' : ''}}">
@@ -69,7 +72,7 @@
         </view>
         <view class="metric-copy">
           <view class="metric-value">{{status.temperatureText}}</view>
-          <view class="metric-label">温度</view>
+          <view class="metric-label">温度 · {{status.temperatureStateText}}</view>
         </view>
       </view>
       <view class="metric-line metric-line-humidity">
@@ -78,7 +81,7 @@
         </view>
         <view class="metric-copy">
           <view class="metric-value">{{status.humidityText}}</view>
-          <view class="metric-label">湿度</view>
+          <view class="metric-label">湿度 · {{status.humidityStateText}}</view>
         </view>
       </view>
     </view>
@@ -95,8 +98,13 @@
 
     <view class="command-grid">
       <button wx:for="{{effectOptions}}" wx:key="command" class="command-btn {{status.mode == item.mode ? 'command-btn-active' : ''}} {{pendingCommand == item.command ? 'command-btn-pending' : ''}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!ready}}">
-        <text class="command-name">{{item.name}}</text>
-        <text class="command-desc">{{item.desc}}</text>
+        <view class="command-scene-dots">
+          <view wx:for="{{item.dots}}" wx:for-item="dot" wx:key="name" class="command-scene-dot" style="background: {{dot.css}};"></view>
+        </view>
+        <view class="command-copy">
+          <text class="command-name">{{item.name}}</text>
+          <text class="command-desc">{{item.desc}}</text>
+        </view>
       </button>
     </view>
 
@@ -116,6 +124,10 @@
         <view class="color-wheel-selected-hit" hover-class="color-wheel-selected-hit-active" hover-stay-time="120" catchtap="sendSelectedColor">
           <view class="color-wheel-selected" style="background: {{selectedColorCss}};"></view>
         </view>
+      </view>
+      <view class="sync-pill sync-pill-{{lightSyncState}}">
+        <view class="sync-dot"></view>
+        <text>{{lightSyncText}}</text>
       </view>
     </view>
   </view>

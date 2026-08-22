@@ -63,15 +63,15 @@ static const char *TAG = "papillon_app";
 static void render_current_mode(void);
 
 static const rgb_t s_default_galaxy_colors[] = {
-    { .r = 92, .g = 156, .b = 255 },
-    { .r = 255, .g = 246, .b = 220 },
-    { .r = 84, .g = 225, .b = 214 },
-    { .r = 255, .g = 190, .b = 96 },
-    { .r = 178, .g = 120, .b = 255 },
-    { .r = 70, .g = 88, .b = 212 },
-    { .r = 255, .g = 104, .b = 174 },
-    { .r = 255, .g = 126, .b = 72 },
-    { .r = 128, .g = 255, .b = 176 },
+    { .r = 164, .g = 174, .b = 188 },  // Mercury
+    { .r = 255, .g = 221, .b = 154 },  // Venus
+    { .r = 82, .g = 156, .b = 255 },   // Earth
+    { .r = 255, .g = 111, .b = 78 },   // Mars
+    { .r = 255, .g = 184, .b = 111 },  // Jupiter
+    { .r = 238, .g = 206, .b = 142 },  // Saturn
+    { .r = 104, .g = 225, .b = 218 },  // Uranus
+    { .r = 76, .g = 118, .b = 255 },   // Neptune
+    { .r = 190, .g = 150, .b = 255 },  // Pluto
 };
 
 static rgb_t s_group_a[BOARD_WS2812_LEDS_PER_GROUP];

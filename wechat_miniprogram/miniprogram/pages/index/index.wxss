@@ -54,7 +54,7 @@
 
 .brand-lockup {
   min-width: 0;
-  gap: 14rpx;
+  gap: 16rpx;
 }
 
 .butterfly-mark {
@@ -103,12 +103,34 @@
   color: #ff6b7a;
 }
 
-.title {
-  margin-top: 4rpx;
-  font-size: 38rpx;
-  line-height: 1.12;
-  font-weight: 800;
+.brand-wordmark {
+  display: flex;
+  align-items: baseline;
+  gap: 10rpx;
+  margin-top: 2rpx;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.brand-wordmark-main,
+.brand-wordmark-light {
+  display: inline-block;
+  line-height: 1;
+}
+
+.brand-wordmark-main {
+  font-family: "Georgia", "Times New Roman", serif;
+  font-size: 42rpx;
+  font-weight: 700;
   color: #172033;
+}
+
+.brand-wordmark-light {
+  font-size: 31rpx;
+  font-style: italic;
+  font-weight: 600;
+  color: #2dcdb5;
+  text-shadow: 0 0 18rpx rgba(45, 205, 181, 0.22);
 }
 
 .hero-subtitle {
@@ -481,10 +503,14 @@ button::after {
 }
 
 .command-btn {
+  display: grid;
+  grid-template-columns: 54rpx 1fr;
+  align-items: center;
+  gap: 10rpx;
   width: 100%;
   min-width: 0;
   height: 88rpx;
-  padding: 11rpx 10rpx;
+  padding: 12rpx;
   border: 1rpx solid #e5ebf2;
   border-radius: 8rpx;
   background: #ffffff;
@@ -504,6 +530,31 @@ button::after {
   background: #e8fbf7;
   transform: scale(0.98);
   box-shadow: inset 0 -6rpx 0 rgba(45, 205, 181, 0.18);
+}
+
+.command-scene-dots {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 4rpx;
+  width: 50rpx;
+  height: 48rpx;
+  overflow: hidden;
+}
+
+.command-scene-dot {
+  flex: 0 0 auto;
+  width: 12rpx;
+  height: 12rpx;
+  border: 1rpx solid rgba(23, 32, 51, 0.08);
+  border-radius: 50%;
+  box-shadow: 0 0 10rpx rgba(16, 24, 32, 0.08);
+  box-sizing: border-box;
+}
+
+.command-copy {
+  min-width: 0;
+  text-align: left;
 }
 
 .command-name,
@@ -534,12 +585,16 @@ button::after {
   background: #e5ebf2;
 }
 
-.dial-shell {
-  position: relative;
+.palette-panel {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0;
+}
+
+.dial-shell {
+  position: relative;
+  width: 416rpx;
+  height: 416rpx;
 }
 
 .brightness-ring {
@@ -581,6 +636,7 @@ button::after {
   border: 4rpx solid #ffffff;
   background: #172033;
   box-shadow: 0 10rpx 24rpx rgba(16, 24, 32, 0.28), inset 0 0 0 1rpx rgba(255, 255, 255, 0.18);
+  transition: transform 120ms ease, box-shadow 120ms ease;
 }
 
 .color-wheel {
@@ -653,6 +709,63 @@ button::after {
   text-align: center;
   color: #ffffff;
   text-shadow: 0 2rpx 5rpx rgba(0, 0, 0, 0.58);
+}
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9rpx;
+  min-height: 44rpx;
+  margin-top: 16rpx;
+  padding: 0 16rpx;
+  border: 1rpx solid #e5ebf2;
+  border-radius: 999rpx;
+  background: #ffffff;
+  color: #697386;
+  font-size: 21rpx;
+  font-weight: 700;
+  box-sizing: border-box;
+}
+
+.sync-dot {
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: 50%;
+  background: #b9c2cf;
+}
+
+.sync-pill-syncing {
+  border-color: rgba(76, 154, 255, 0.34);
+  background: #eef6ff;
+  color: #2369b4;
+}
+
+.sync-pill-syncing .sync-dot {
+  background: #4c9aff;
+  box-shadow: 0 0 0 6rpx rgba(76, 154, 255, 0.14);
+}
+
+.sync-pill-success {
+  border-color: rgba(45, 205, 181, 0.34);
+  background: #e8fbf7;
+  color: #127464;
+}
+
+.sync-pill-success .sync-dot {
+  background: #2dcdb5;
+  box-shadow: 0 0 0 6rpx rgba(45, 205, 181, 0.14);
+}
+
+.sync-pill-fail {
+  border-color: rgba(255, 107, 122, 0.38);
+  background: #fff3f5;
+  color: #b43b4a;
+}
+
+.sync-pill-fail .sync-dot {
+  background: #ff6b7a;
+  box-shadow: 0 0 0 6rpx rgba(255, 107, 122, 0.13);
 }
 
 .status-rail {
