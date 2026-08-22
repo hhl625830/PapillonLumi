@@ -6,6 +6,7 @@
 
 本轮 UI 参考学习沉淀见：`AI/Design/UIReferenceStudy-2026-08-22.md`。
 后续案例批量读取方法见：`AI/Design/UICaseReadingMethod.md`。
+第一批 UI 案例库见：`AI/Design/UICaseLibrary-2026-08-22-Batch01.md`。
 
 ## 1. 作品灵魂
 
