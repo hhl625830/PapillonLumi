@@ -46,3 +46,4 @@ idf.py build
 ## 长期维护原则
 
 每次硬件或固件修改后，同步更新 `PROJECT.md`、`AI/DesignDecision.md`、`AI/DebugHistory.md`、`CHANGELOG.md`、`TODO.md` 和 `LESSONS.md` 中相关内容。
+# PapillonLumi
