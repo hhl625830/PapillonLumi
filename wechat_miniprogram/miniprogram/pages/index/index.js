@@ -84,6 +84,41 @@ const COLOR_WHEEL_MARKER_RADIUS_PERCENT = 44
 const COLOR_WHEEL_CENTER_RADIUS_RATIO = 0.42
 const BRIGHTNESS_RING_MARKER_RADIUS_PERCENT = 45
 const PREVIEW_LED_MIN_VISIBLE_CHANNEL = 150
+const TEMPERATURE_WARNING_C = 30
+const HUMIDITY_WARNING_PERCENT = 60
+
+const STATUS_FLAGS = {
+  sensorAvailable: 0x01,
+  sensorReadOk: 0x02,
+  bleConnected: 0x04,
+  notifyEnabled: 0x08,
+  filterReady: 0x10,
+  temperatureWarning: 0x20,
+  humidityWarning: 0x40
+}
+
+const ENV_ALERT_FLAGS = {
+  temperatureActive: 0x01,
+  humidityActive: 0x02,
+  fastFlash: 0x04
+}
+
+const TEMPERATURE_ALERT_COLORS = [
+  { upper: 33, color: { r: 255, g: 150, b: 190 } },
+  { upper: 35, color: { r: 255, g: 76, b: 119 } },
+  { upper: Infinity, color: { r: 255, g: 24, b: 44 } }
+]
+
+const HUMIDITY_ALERT_COLORS = [
+  { upper: 70, color: { r: 120, g: 220, b: 255 } },
+  { upper: 80, color: { r: 46, g: 140, b: 255 } },
+  { upper: Infinity, color: { r: 0, g: 52, b: 210 } }
+]
+
+const CONTROL_SCOPES = {
+  active: 'active',
+  all: 'all'
+}
 
 const QUICK_COLORS = [
   { name: '珊瑚', r: 255, g: 107, b: 122, css: '#ff6b7a' },
@@ -133,6 +168,10 @@ const BLUE_LED_POSITIONS = [
 
 function normalizeUuid(uuid) {
   return (uuid || '').toLowerCase()
+}
+
+function looksLikePapillonName(name) {
+  return name === DEVICE_NAME || name.indexOf(`${DEVICE_NAME}-`) === 0 || name.indexOf(`${DEVICE_NAME}_`) === 0
 }
 
 function bytesToBuffer(bytes) {
@@ -197,10 +236,23 @@ function temperatureStateText(value, ready) {
   if (value < 18) {
     return '偏冷'
   }
-  if (value > 28) {
-    return '偏暖'
+  if (value >= TEMPERATURE_WARNING_C) {
+    return '高温'
   }
   return '舒适'
+}
+
+function temperatureStateTone(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return 'waiting'
+  }
+  if (value < 18) {
+    return 'cold'
+  }
+  if (value >= TEMPERATURE_WARNING_C) {
+    return 'warm'
+  }
+  return 'comfort'
 }
 
 function humidityStateText(value, ready) {
@@ -210,10 +262,68 @@ function humidityStateText(value, ready) {
   if (value < 40) {
     return '偏干'
   }
-  if (value > 70) {
-    return '偏湿'
+  if (value >= HUMIDITY_WARNING_PERCENT) {
+    return '高湿'
   }
   return '舒适'
+}
+
+function humidityStateTone(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return 'waiting'
+  }
+  if (value < 40) {
+    return 'dry'
+  }
+  if (value >= HUMIDITY_WARNING_PERCENT) {
+    return 'wet'
+  }
+  return 'comfort'
+}
+
+function environmentStateText(temperatureText, humidityText, ready) {
+  if (!ready) {
+    return '等待温湿度'
+  }
+  if (temperatureText === '舒适' && humidityText === '舒适') {
+    return '环境舒适'
+  }
+  return `${temperatureText} · ${humidityText}`
+}
+
+function boardLightSummaryText(flags, hasStatus) {
+  if (!hasStatus) {
+    return '等待状态'
+  }
+
+  if (flags.temperatureAlertActive && flags.humidityAlertActive) {
+    return '左翼温度 · 右翼湿度'
+  }
+  if (flags.humidityAlertActive) {
+    return '全翼高湿提示'
+  }
+  if (flags.temperatureAlertActive) {
+    return '全翼高温提示'
+  }
+
+  return '室内环境正常'
+}
+
+function boardLightItemText(active, hasStatus, activeText) {
+  if (!hasStatus) {
+    return '等待'
+  }
+  return active ? activeText : '正常'
+}
+
+function alertStageText(flags) {
+  if (flags.envAlertFastFlash) {
+    return '快闪提示'
+  }
+  if (flags.temperatureAlertActive || flags.humidityAlertActive) {
+    return '轻呼吸'
+  }
+  return '原灯效'
 }
 
 function bytesToHex(bytes) {
@@ -316,6 +426,36 @@ function scaleRgbValue(color, value) {
     g: Math.round(color.g * factor),
     b: Math.round(color.b * factor)
   }
+}
+
+function triangleWave(frame, frames) {
+  const safeFrames = Math.max(2, frames)
+  const half = safeFrames / 2
+  let phase = frame % safeFrames
+  if (phase > half) {
+    phase = safeFrames - phase
+  }
+  return Math.round(phase * 255 / half)
+}
+
+function alertIntensity(frame, fastFlash) {
+  if (fastFlash) {
+    return frame % 2 === 0 ? 255 : 18
+  }
+  return 36 + Math.round(triangleWave(frame, 96) * 112 / 255)
+}
+
+function colorForStops(stops, value) {
+  const matched = stops.find(item => value <= item.upper) || stops[stops.length - 1]
+  return matched.color
+}
+
+function temperatureAlertColor(value) {
+  return colorForStops(TEMPERATURE_ALERT_COLORS, value)
+}
+
+function humidityAlertColor(value) {
+  return colorForStops(HUMIDITY_ALERT_COLORS, value)
 }
 
 function defaultBreathState(frame) {
@@ -480,15 +620,166 @@ function describeProperties(properties) {
   return names.length ? names.join(' / ') : '未知'
 }
 
+function createDefaultFlags() {
+  return {
+    sensorAvailable: false,
+    sensorReadOk: false,
+    bleConnected: false,
+    notifyEnabled: false,
+    filterReady: false,
+    temperatureWarning: false,
+    humidityWarning: false,
+    temperatureAlertActive: false,
+    humidityAlertActive: false,
+    envAlertFastFlash: false
+  }
+}
+
+function createDefaultStatus() {
+  return {
+    version: 0,
+    mode: 5,
+    modeText: '等待状态',
+    brightness: 255,
+    ledA: 0xff,
+    ledB: 0xff,
+    ledAText: '-',
+    ledBText: '-',
+    temperature: null,
+    humidity: null,
+    temperatureText: '--.-°C',
+    humidityText: '--%',
+    temperatureStateText: '等待',
+    humidityStateText: '等待',
+    temperatureStateTone: 'waiting',
+    humidityStateTone: 'waiting',
+    environmentStateText: '等待温湿度',
+    boardLightText: '等待状态',
+    blueLed1Text: '等待',
+    blueLed2Text: '等待',
+    alertStageText: '原灯效',
+    temperatureThresholdText: `>=${TEMPERATURE_WARNING_C}°C`,
+    humidityThresholdText: `>=${HUMIDITY_WARNING_PERCENT}%`,
+    flags: 0,
+    filterReady: false,
+    temperatureOffset: 0,
+    humidityOffset: 0
+  }
+}
+
+function cloneColor(color) {
+  return {
+    r: clampNumber(Math.round(color.r), 0, 255),
+    g: clampNumber(Math.round(color.g), 0, 255),
+    b: clampNumber(Math.round(color.b), 0, 255)
+  }
+}
+
+function createDeviceSession(device = {}) {
+  return {
+    deviceId: device.deviceId || '',
+    name: device.name || DEVICE_NAME,
+    RSSI: device.RSSI || 0,
+    connected: false,
+    connecting: false,
+    ready: false,
+    serviceId: '',
+    statusCharacteristicId: '',
+    commandCharacteristicId: '',
+    commandWriteType: 'write',
+    commandSupportsWrite: false,
+    commandSupportsNoResponse: false,
+    commandPropertiesText: '--',
+    status: createDefaultStatus(),
+    flags: createDefaultFlags(),
+    brightnessDraft: 255,
+    selectedColor: { r: 255, g: 255, b: 255 },
+    temperatureOffset: 0,
+    humidityOffset: 0,
+    temperatureOffsetText: '--',
+    humidityOffsetText: '--',
+    offsetSyncText: '等待设备状态',
+    effectStartedAt: Date.now(),
+    lastSeenAt: Date.now()
+  }
+}
+
+function resetSessionConnection(session) {
+  session.connected = false
+  session.connecting = false
+  session.ready = false
+  session.serviceId = ''
+  session.statusCharacteristicId = ''
+  session.commandCharacteristicId = ''
+  session.commandWriteType = 'write'
+  session.commandSupportsWrite = false
+  session.commandSupportsNoResponse = false
+  session.commandPropertiesText = '--'
+}
+
+function sessionStateText(session) {
+  if (session.ready) {
+    return session.flags.temperatureAlertActive || session.flags.humidityAlertActive ? '提醒中' : '已就绪'
+  }
+  if (session.connecting) {
+    return '连接中'
+  }
+  if (session.connected) {
+    return '发现服务'
+  }
+  return '可连接'
+}
+
+function deviceRowFromSession(session, activeDeviceId) {
+  return {
+    deviceId: session.deviceId,
+    name: session.name || DEVICE_NAME,
+    RSSI: session.RSSI || 0,
+    connected: !!session.connected,
+    connecting: !!session.connecting,
+    ready: !!session.ready,
+    connectDisabled: !!(session.connected || session.connecting || session.ready),
+    active: session.deviceId === activeDeviceId,
+    alertActive: !!(session.flags.temperatureAlertActive || session.flags.humidityAlertActive),
+    stateText: sessionStateText(session),
+    temperatureText: session.status.temperatureText,
+    humidityText: session.status.humidityText
+  }
+}
+
+function controlScopeText(scope, readyCount) {
+  if (scope === CONTROL_SCOPES.all && readyCount > 1) {
+    return `全部 ${readyCount}`
+  }
+  return '当前'
+}
+
+function syncIdleText(scope, readyCount, ready) {
+  if (!ready) {
+    return '待连接'
+  }
+  return scope === CONTROL_SCOPES.all && readyCount > 1 ? '可同步到全部' : '可同步到光翼'
+}
+
 Page({
   data: {
     busy: false,
     scanning: false,
     connected: false,
     ready: false,
+    canControl: false,
+    readyDeviceCount: 0,
+    connectedDeviceCount: 0,
+    controlScope: CONTROL_SCOPES.active,
+    controlScopeText: '当前',
+    controlScopeAllEnabled: false,
     connectionText: '未连接',
+    connectionPillText: '未连接',
     scanButtonText: '扫描 PAPILLON',
     devices: [],
+    deviceSessions: {},
+    activeDeviceId: '',
+    activeDeviceName: DEVICE_NAME,
     deviceId: '',
     serviceId: '',
     statusCharacteristicId: '',
@@ -533,32 +824,9 @@ Page({
     humidityOffsetText: '--',
     offsetSyncText: '等待设备状态',
     status: {
-      version: 0,
-      mode: 5,
-      modeText: '等待状态',
-      brightness: 255,
-      ledA: 0xff,
-      ledB: 0xff,
-      ledAText: '-',
-      ledBText: '-',
-      temperature: null,
-      humidity: null,
-      temperatureText: '--.-°C',
-      humidityText: '--%',
-      temperatureStateText: '等待',
-      humidityStateText: '等待',
-      flags: 0,
-      filterReady: false,
-      temperatureOffset: 0,
-      humidityOffset: 0
+      ...createDefaultStatus()
     },
-    flags: {
-      sensorAvailable: false,
-      sensorReadOk: false,
-      bleConnected: false,
-      notifyEnabled: false,
-      filterReady: false
-    },
+    flags: createDefaultFlags(),
     logs: []
   },
 
@@ -583,14 +851,148 @@ Page({
       clearTimeout(this.lightSyncTimer)
       this.lightSyncTimer = null
     }
-    this.disconnect()
+    this.disconnectAll()
     wx.closeBluetoothAdapter()
+  },
+
+  buildViewState(sessions, activeDeviceId = this.data.activeDeviceId, controlScope = this.data.controlScope) {
+    const sessionList = Object.values(sessions)
+    const fallbackSession = sessionList.find(item => item.ready) ||
+      sessionList.find(item => item.connected) ||
+      sessionList[0] ||
+      null
+    const activeSession = (activeDeviceId && sessions[activeDeviceId]) || fallbackSession
+    const nextActiveDeviceId = activeSession ? activeSession.deviceId : ''
+    const readyCount = sessionList.filter(item => item.ready).length
+    const connectedCount = sessionList.filter(item => item.connected).length
+    const effectiveScope = controlScope === CONTROL_SCOPES.all && readyCount > 1
+      ? CONTROL_SCOPES.all
+      : CONTROL_SCOPES.active
+    const canControl = effectiveScope === CONTROL_SCOPES.all
+      ? readyCount > 0
+      : !!(activeSession && activeSession.ready)
+    const status = activeSession ? activeSession.status : createDefaultStatus()
+    const flags = activeSession ? activeSession.flags : createDefaultFlags()
+    const brightness = activeSession ? activeSession.brightnessDraft : 255
+    const color = activeSession ? activeSession.selectedColor : { r: 255, g: 255, b: 255 }
+    const connected = connectedCount > 0
+    const ready = !!(activeSession && activeSession.ready)
+    const activeName = activeSession ? activeSession.name : DEVICE_NAME
+    const connectionText = connectedCount > 0
+      ? `${activeName} · ${sessionStateText(activeSession)}`
+      : (this.data.scanning ? '正在寻找 PAPILLON' : '未连接')
+
+    return {
+      devices: sessionList.map(item => deviceRowFromSession(item, nextActiveDeviceId)),
+      deviceSessions: sessions,
+      activeDeviceId: nextActiveDeviceId,
+      activeDeviceName: activeName,
+      deviceId: nextActiveDeviceId,
+      serviceId: activeSession ? activeSession.serviceId : '',
+      statusCharacteristicId: activeSession ? activeSession.statusCharacteristicId : '',
+      commandCharacteristicId: activeSession ? activeSession.commandCharacteristicId : '',
+      commandWriteType: activeSession ? activeSession.commandWriteType : 'write',
+      commandSupportsWrite: !!(activeSession && activeSession.commandSupportsWrite),
+      commandSupportsNoResponse: !!(activeSession && activeSession.commandSupportsNoResponse),
+      commandPropertiesText: activeSession ? activeSession.commandPropertiesText : '--',
+      connected,
+      ready,
+      canControl,
+      readyDeviceCount: readyCount,
+      connectedDeviceCount: connectedCount,
+      controlScope: effectiveScope,
+      controlScopeText: controlScopeText(effectiveScope, readyCount),
+      controlScopeAllEnabled: readyCount > 1,
+      connectionText,
+      connectionPillText: connectedCount > 1 ? `${connectedCount} 已连接` : (connected ? '已连接' : '未连接'),
+      lightSyncText: syncIdleText(effectiveScope, readyCount, canControl),
+      status,
+      flags,
+      brightnessDraft: brightness,
+      effectStartedAt: activeSession ? activeSession.effectStartedAt : this.data.effectStartedAt,
+      temperatureOffset: activeSession ? activeSession.temperatureOffset : 0,
+      humidityOffset: activeSession ? activeSession.humidityOffset : 0,
+      temperatureOffsetText: activeSession ? activeSession.temperatureOffsetText : '--',
+      humidityOffsetText: activeSession ? activeSession.humidityOffsetText : '--',
+      offsetSyncText: activeSession ? activeSession.offsetSyncText : '等待设备状态',
+      ...brightnessControlState(brightness),
+      ...colorControlState(color)
+    }
+  },
+
+  syncSessionsToView(sessions, activeDeviceId = this.data.activeDeviceId, extra = {}, callback) {
+    const controlScope = extra.controlScope || this.data.controlScope
+    const viewState = this.buildViewState(sessions, activeDeviceId, controlScope)
+    const nextLightSyncState = typeof extra.lightSyncState === 'string' ? extra.lightSyncState : this.data.lightSyncState
+    const extraData = { ...extra }
+    delete extraData.controlScope
+
+    if (nextLightSyncState !== 'idle' && typeof extra.lightSyncText === 'undefined') {
+      viewState.lightSyncText = this.data.lightSyncText
+    }
+
+    this.setData({
+      ...viewState,
+      ...extraData
+    }, () => {
+      this.refreshSimulation()
+      if (typeof callback === 'function') {
+        callback()
+      }
+    })
+  },
+
+  updateSession(deviceId, updater, callback) {
+    if (!deviceId) {
+      return
+    }
+
+    const sessions = { ...this.data.deviceSessions }
+    const session = sessions[deviceId] || createDeviceSession({ deviceId })
+    updater(session)
+    sessions[deviceId] = session
+    this.syncSessionsToView(sessions, this.data.activeDeviceId || deviceId, {}, callback)
+  },
+
+  updateTargetSessions(deviceIds, updater, callback) {
+    const sessions = { ...this.data.deviceSessions }
+    deviceIds.forEach(deviceId => {
+      const session = sessions[deviceId]
+      if (session) {
+        updater(session)
+      }
+    })
+    this.syncSessionsToView(sessions, this.data.activeDeviceId, {}, callback)
+  },
+
+  controlTargetIds() {
+    const sessions = Object.values(this.data.deviceSessions)
+    if (this.data.controlScope === CONTROL_SCOPES.all && this.data.readyDeviceCount > 1) {
+      return sessions.filter(item => item.ready).map(item => item.deviceId)
+    }
+    return this.data.activeDeviceId && this.data.ready ? [this.data.activeDeviceId] : []
+  },
+
+  setControlScope(event) {
+    const scope = event.currentTarget.dataset.scope
+    const nextScope = scope === CONTROL_SCOPES.all ? CONTROL_SCOPES.all : CONTROL_SCOPES.active
+    this.syncSessionsToView(this.data.deviceSessions, this.data.activeDeviceId, {
+      controlScope: nextScope,
+      lightSyncState: 'idle'
+    })
+  },
+
+  activateDevice(event) {
+    const deviceId = event.currentTarget.dataset.deviceId
+    if (!deviceId || !this.data.deviceSessions[deviceId]) {
+      return
+    }
+    this.syncSessionsToView(this.data.deviceSessions, deviceId)
   },
 
   startScan() {
     this.setData({
       busy: true,
-      devices: [],
       scanButtonText: '正在扫描...',
       connectionText: '正在打开手机蓝牙'
     })
@@ -620,7 +1022,11 @@ Page({
       allowDuplicatesKey: false,
       services: [SERVICE_UUID],
       success: () => {
-        this.setData({
+        const sessions = { ...this.data.deviceSessions }
+        Object.keys(sessions).forEach(deviceId => {
+          sessions[deviceId].lastSeenAt = 0
+        })
+        this.syncSessionsToView(sessions, this.data.activeDeviceId, {
           busy: false,
           scanning: true,
           scanButtonText: '继续扫描',
@@ -645,69 +1051,90 @@ Page({
     foundDevices.forEach(device => {
       const name = device.name || device.localName || ''
       const serviceUuids = (device.advertisServiceUUIDs || []).map(normalizeUuid)
-      const looksLikePapillon = name === DEVICE_NAME || serviceUuids.indexOf(SERVICE_UUID) >= 0
+      const looksLikePapillon = looksLikePapillonName(name) || serviceUuids.indexOf(SERVICE_UUID) >= 0
 
       if (!looksLikePapillon || !device.deviceId) {
         return
       }
 
-      const devices = this.data.devices.slice()
-      const index = devices.findIndex(item => item.deviceId === device.deviceId)
-      const nextDevice = {
+      const sessions = { ...this.data.deviceSessions }
+      const isNew = !sessions[device.deviceId]
+      const session = sessions[device.deviceId] || createDeviceSession({
         deviceId: device.deviceId,
         name: name || DEVICE_NAME,
         RSSI: device.RSSI || 0
+      })
+
+      session.name = name || session.name || DEVICE_NAME
+      session.RSSI = device.RSSI || session.RSSI || 0
+      session.lastSeenAt = Date.now()
+      sessions[device.deviceId] = session
+
+      if (isNew) {
+        this.addLog(`发现 ${session.name}`)
       }
 
-      if (index >= 0) {
-        devices[index] = nextDevice
-      } else {
-        devices.push(nextDevice)
-        this.addLog(`发现 ${nextDevice.name}`)
-      }
-
-      this.setData({ devices })
+      this.syncSessionsToView(sessions, this.data.activeDeviceId || device.deviceId)
     })
   },
 
   connectDevice(event) {
     const deviceId = event.currentTarget.dataset.deviceId
-    const device = this.data.devices.find(item => item.deviceId === deviceId)
+    const device = this.data.deviceSessions[deviceId] || this.data.devices.find(item => item.deviceId === deviceId)
 
     if (!deviceId) {
       return
     }
 
-    this.setData({
+    const sessions = { ...this.data.deviceSessions }
+    const session = sessions[deviceId] || createDeviceSession({
+      deviceId,
+      name: device ? device.name : DEVICE_NAME
+    })
+    if (session.ready) {
+      this.syncSessionsToView(sessions, deviceId)
+      return
+    }
+    session.connecting = true
+    sessions[deviceId] = session
+    this.syncSessionsToView(sessions, deviceId, {
       busy: true,
       connectionText: `正在连接 ${device ? device.name : DEVICE_NAME}`
     })
 
-    wx.stopBluetoothDevicesDiscovery()
+    if (this.data.scanning) {
+      wx.stopBluetoothDevicesDiscovery()
+    }
     wx.createBLEConnection({
       deviceId,
       timeout: 10000,
       success: () => {
-        this.setData({
-          deviceId,
-          connected: true,
-          scanning: false,
-          scanButtonText: '重新扫描',
-          connectionText: '已连接，正在发现服务'
+        this.updateSession(deviceId, item => {
+          item.connected = true
+          item.connecting = false
+        }, () => {
+          this.setData({
+            busy: false,
+            scanning: false,
+            scanButtonText: '重新扫描',
+            connectionText: '已连接，正在发现服务'
+          })
         })
-        this.addLog('设备已连接')
+        this.addLog(`${session.name} 已连接`)
         setTimeout(() => {
           this.discoverServices(deviceId)
         }, 500)
       },
       fail: err => {
-        this.setData({
-          busy: false,
-          connected: false,
-          ready: false,
-          connectionText: '连接失败'
+        this.updateSession(deviceId, item => {
+          resetSessionConnection(item)
+        }, () => {
+          this.setData({
+            busy: false,
+            connectionText: '连接失败'
+          })
         })
-        this.addLog(`连接失败：${err.errMsg || err.errCode}`)
+        this.addLog(`${session.name} 连接失败：${err.errMsg || err.errCode}`)
       }
     })
   },
@@ -718,25 +1145,36 @@ Page({
       success: res => {
         const service = (res.services || []).find(item => normalizeUuid(item.uuid) === SERVICE_UUID)
         if (!service) {
-          this.setData({
-            busy: false,
-            connectionText: '未找到 PAPILLON 服务'
+          this.updateSession(deviceId, item => {
+            resetSessionConnection(item)
+          }, () => {
+            this.setData({
+              busy: false,
+              connectionText: '未找到 PAPILLON 服务'
+            })
           })
           this.addLog('未找到 PAPILLON 服务')
           return
         }
 
-        this.setData({
-          serviceId: service.uuid,
-          connectionText: '已找到服务，正在读取通道'
+        this.updateSession(deviceId, item => {
+          item.serviceId = service.uuid
+        }, () => {
+          this.setData({
+            connectionText: '已找到服务，正在读取通道'
+          })
         })
         this.addLog('已找到 PAPILLON 服务')
         this.discoverCharacteristics(deviceId, service.uuid)
       },
       fail: err => {
-        this.setData({
-          busy: false,
-          connectionText: '服务发现失败'
+        this.updateSession(deviceId, item => {
+          resetSessionConnection(item)
+        }, () => {
+          this.setData({
+            busy: false,
+            connectionText: '服务发现失败'
+          })
         })
         this.addLog(`服务发现失败：${err.errMsg || err.errCode}`)
       }
@@ -753,9 +1191,13 @@ Page({
         const commandChar = characteristics.find(item => normalizeUuid(item.uuid) === COMMAND_UUID)
 
         if (!statusChar || !commandChar) {
-          this.setData({
-            busy: false,
-            connectionText: '状态或命令通道缺失'
+          this.updateSession(deviceId, item => {
+            resetSessionConnection(item)
+          }, () => {
+            this.setData({
+              busy: false,
+              connectionText: '状态或命令通道缺失'
+            })
           })
           this.addLog('未找到状态通知或命令写入通道')
           return
@@ -764,22 +1206,29 @@ Page({
         const commandSupportsWrite = !!(commandChar.properties && commandChar.properties.write)
         const commandSupportsNoResponse = !!(commandChar.properties && commandChar.properties.writeNoResponse)
 
-        this.setData({
-          statusCharacteristicId: statusChar.uuid,
-          commandCharacteristicId: commandChar.uuid,
-          commandWriteType: commandSupportsNoResponse ? 'writeNoResponse' : 'write',
-          commandSupportsWrite,
-          commandSupportsNoResponse,
-          commandPropertiesText: describeProperties(commandChar.properties || {}),
-          connectionText: '正在开启状态通知'
+        this.updateSession(deviceId, item => {
+          item.statusCharacteristicId = statusChar.uuid
+          item.commandCharacteristicId = commandChar.uuid
+          item.commandWriteType = commandSupportsNoResponse ? 'writeNoResponse' : 'write'
+          item.commandSupportsWrite = commandSupportsWrite
+          item.commandSupportsNoResponse = commandSupportsNoResponse
+          item.commandPropertiesText = describeProperties(commandChar.properties || {})
+        }, () => {
+          this.setData({
+            connectionText: '正在开启状态通知'
+          })
         })
         this.addLog(`命令通道 ${describeProperties(commandChar.properties || {})}`)
         this.enableNotify(deviceId, serviceId, statusChar.uuid)
       },
       fail: err => {
-        this.setData({
-          busy: false,
-          connectionText: '通道发现失败'
+        this.updateSession(deviceId, item => {
+          resetSessionConnection(item)
+        }, () => {
+          this.setData({
+            busy: false,
+            connectionText: '通道发现失败'
+          })
         })
         this.addLog(`通道发现失败：${err.errMsg || err.errCode}`)
       }
@@ -793,23 +1242,30 @@ Page({
       characteristicId,
       state: true,
       success: () => {
-        this.setData({
-          busy: false,
-          ready: true,
-          connectionText: '已连接，可以调试',
-          lightSyncState: 'idle',
-          lightSyncText: '可同步到光翼'
+        this.updateSession(deviceId, item => {
+          item.ready = true
+          item.connected = true
+          item.connecting = false
+        }, () => {
+          this.setData({
+            busy: false,
+            lightSyncState: 'idle'
+          })
         })
         this.addLog('状态通知已开启')
         setTimeout(() => {
-          this.writeCommand(COMMANDS.requestStatus, '请求状态')
+          this.writeCommandToDevice(deviceId, COMMANDS.requestStatus, '请求状态')
         }, 300)
       },
       fail: err => {
-        this.setData({
-          busy: false,
-          ready: false,
-          connectionText: '通知开启失败'
+        this.updateSession(deviceId, item => {
+          item.ready = false
+          item.connecting = false
+        }, () => {
+          this.setData({
+            busy: false,
+            connectionText: '通知开启失败'
+          })
         })
         this.addLog(`通知开启失败：${err.errMsg || err.errCode}`)
       }
@@ -820,12 +1276,17 @@ Page({
     if (normalizeUuid(res.characteristicId) !== STATUS_UUID) {
       return
     }
-    this.parseStatus(res.value)
+    this.parseStatus(res.value, res.deviceId)
   },
 
-  parseStatus(buffer) {
+  parseStatus(buffer, deviceId = this.data.activeDeviceId) {
     if (!buffer || buffer.byteLength < 10) {
       this.addLog('收到状态包长度异常')
+      return
+    }
+
+    const session = this.data.deviceSessions[deviceId]
+    if (!session) {
       return
     }
 
@@ -839,53 +1300,78 @@ Page({
     const humidity = view.getUint16(7, true) / 100
     const flags = view.getUint8(9)
     const hasOffsets = buffer.byteLength >= 14 && version >= 2
-    const temperatureOffsetX100 = hasOffsets ? view.getInt16(10, true) : Math.round(this.data.temperatureOffset * 100)
-    const humidityOffsetX100 = hasOffsets ? view.getInt16(12, true) : Math.round(this.data.humidityOffset * 100)
+    const temperatureOffsetX100 = hasOffsets ? view.getInt16(10, true) : Math.round(session.temperatureOffset * 100)
+    const humidityOffsetX100 = hasOffsets ? view.getInt16(12, true) : Math.round(session.humidityOffset * 100)
     const temperatureOffset = temperatureOffsetX100 / 100
     const humidityOffset = humidityOffsetX100 / 100
+    const hasEnvAlertFlags = buffer.byteLength >= 15 && version >= 3
+    const envAlertFlags = hasEnvAlertFlags ? view.getUint8(14) : 0
+    const temperatureWarning = (flags & STATUS_FLAGS.temperatureWarning) !== 0
+    const humidityWarning = (flags & STATUS_FLAGS.humidityWarning) !== 0
+    const temperatureAlertActive = hasEnvAlertFlags
+      ? (envAlertFlags & ENV_ALERT_FLAGS.temperatureActive) !== 0
+      : temperatureWarning
+    const humidityAlertActive = hasEnvAlertFlags
+      ? (envAlertFlags & ENV_ALERT_FLAGS.humidityActive) !== 0
+      : humidityWarning
     const parsedFlags = {
-      sensorAvailable: (flags & 0x01) !== 0,
-      sensorReadOk: (flags & 0x02) !== 0,
-      bleConnected: (flags & 0x04) !== 0,
-      notifyEnabled: (flags & 0x08) !== 0,
-      filterReady: (flags & 0x10) !== 0
+      sensorAvailable: (flags & STATUS_FLAGS.sensorAvailable) !== 0,
+      sensorReadOk: (flags & STATUS_FLAGS.sensorReadOk) !== 0,
+      bleConnected: (flags & STATUS_FLAGS.bleConnected) !== 0,
+      notifyEnabled: (flags & STATUS_FLAGS.notifyEnabled) !== 0,
+      filterReady: (flags & STATUS_FLAGS.filterReady) !== 0,
+      temperatureWarning,
+      humidityWarning,
+      temperatureAlertActive,
+      humidityAlertActive,
+      envAlertFastFlash: (envAlertFlags & ENV_ALERT_FLAGS.fastFlash) !== 0
     }
-    const shouldResetEffectClock = this.data.status.mode !== mode || !this.data.effectStartedAt
-
-    this.setData({
-      ...brightnessControlState(brightness),
-      effectStartedAt: shouldResetEffectClock ? Date.now() : this.data.effectStartedAt,
-      flags: parsedFlags,
+    const temperatureStatusText = temperatureStateText(temperature, parsedFlags.filterReady)
+    const humidityStatusText = humidityStateText(humidity, parsedFlags.filterReady)
+    const shouldResetEffectClock = session.status.mode !== mode || !session.effectStartedAt
+    const nextStatus = {
+      version,
+      mode,
+      modeText: MODE_TEXT[mode] || `未知 ${mode}`,
+      brightness,
+      ledA,
+      ledB,
+      ledAText: formatLed(ledA),
+      ledBText: formatLed(ledB),
+      temperature,
+      humidity,
+      temperatureText: parsedFlags.filterReady ? `${temperature.toFixed(1)}°C` : '--.-°C',
+      humidityText: parsedFlags.filterReady ? `${Math.round(humidity)}%` : '--%',
+      temperatureStateText: temperatureStatusText,
+      humidityStateText: humidityStatusText,
+      temperatureStateTone: temperatureStateTone(temperature, parsedFlags.filterReady),
+      humidityStateTone: humidityStateTone(humidity, parsedFlags.filterReady),
+      environmentStateText: environmentStateText(temperatureStatusText, humidityStatusText, parsedFlags.filterReady),
+      boardLightText: boardLightSummaryText(parsedFlags, version > 0),
+      blueLed1Text: boardLightItemText(parsedFlags.temperatureAlertActive, version > 0, '粉红到红'),
+      blueLed2Text: boardLightItemText(parsedFlags.humidityAlertActive, version > 0, '浅蓝到深蓝'),
+      alertStageText: alertStageText(parsedFlags),
+      temperatureThresholdText: `>=${TEMPERATURE_WARNING_C}°C`,
+      humidityThresholdText: `>=${HUMIDITY_WARNING_PERCENT}%`,
+      flags,
+      filterReady: parsedFlags.filterReady,
       temperatureOffset,
-      humidityOffset,
-      temperatureOffsetText: offsetTextFromX100(temperatureOffsetX100, '°C'),
-      humidityOffsetText: offsetTextFromX100(humidityOffsetX100, '%RH'),
-      offsetSyncText: hasOffsets ? '已从设备同步' : '固件未上报偏移',
-      status: {
-        version,
-        mode,
-        modeText: MODE_TEXT[mode] || `未知 ${mode}`,
-        brightness,
-        ledA,
-        ledB,
-        ledAText: formatLed(ledA),
-        ledBText: formatLed(ledB),
-        temperature,
-        humidity,
-        temperatureText: parsedFlags.filterReady ? `${temperature.toFixed(1)}°C` : '--.-°C',
-        humidityText: parsedFlags.filterReady ? `${Math.round(humidity)}%` : '--%',
-        temperatureStateText: temperatureStateText(temperature, parsedFlags.filterReady),
-        humidityStateText: humidityStateText(humidity, parsedFlags.filterReady),
-        flags,
-        filterReady: parsedFlags.filterReady,
-        temperatureOffset,
-        humidityOffset
-      }
-    }, () => {
-      this.refreshSimulation()
+      humidityOffset
+    }
+
+    this.updateSession(deviceId, item => {
+      item.status = nextStatus
+      item.flags = parsedFlags
+      item.brightnessDraft = brightness
+      item.temperatureOffset = temperatureOffset
+      item.humidityOffset = humidityOffset
+      item.temperatureOffsetText = offsetTextFromX100(temperatureOffsetX100, '°C')
+      item.humidityOffsetText = offsetTextFromX100(humidityOffsetX100, '%RH')
+      item.offsetSyncText = hasOffsets ? '已从设备同步' : '固件未上报偏移'
+      item.effectStartedAt = shouldResetEffectClock ? Date.now() : item.effectStartedAt
     })
 
-    this.addLog(`状态 ${bufferToHex(buffer)}`)
+    this.addLog(`${session.name} 状态 ${bufferToHex(buffer)}`)
   },
 
   sendSimpleCommand(event) {
@@ -895,54 +1381,55 @@ Page({
       return
     }
 
-    const mode = MODE_BY_COMMAND[commandName]
-    const nextData = {
-      pendingCommand: commandName,
-      lightSyncState: 'syncing',
-      lightSyncText: '同步灯效中'
-    }
-    if (commandName === 'full') {
-      this.updateSelectedColor({ r: 255, g: 255, b: 255 })
-    }
-    if (typeof mode !== 'undefined') {
-      nextData.effectStartedAt = Date.now()
-      nextData.status = {
-        ...this.data.status,
-        mode,
-        modeText: MODE_TEXT[mode] || this.data.status.modeText,
-        ledA: 0xff,
-        ledB: 0xff,
-        ledAText: '-',
-        ledBText: '-'
-      }
-    }
-    if (commandName === 'default') {
-      nextData.simFrame = 0
+    const targetIds = this.controlTargetIds()
+    if (!targetIds.length) {
+      this.addLog('设备还未准备好')
+      return
     }
 
-    this.clearLightSyncTimer()
-    this.setData(nextData, () => {
-      this.refreshSimulation()
+    const mode = MODE_BY_COMMAND[commandName]
+    const nextColor = commandName === 'full' ? { r: 255, g: 255, b: 255 } : null
+
+    this.updateTargetSessions(targetIds, item => {
+      if (nextColor) {
+        item.selectedColor = cloneColor(nextColor)
+      }
+      if (typeof mode !== 'undefined') {
+        item.effectStartedAt = Date.now()
+        item.status = {
+          ...item.status,
+          mode,
+          modeText: MODE_TEXT[mode] || item.status.modeText,
+          ledA: 0xff,
+          ledB: 0xff,
+          ledAText: '-',
+          ledBText: '-'
+        }
+      }
+    }, () => {
+      this.clearLightSyncTimer()
+      this.setData({
+        pendingCommand: commandName,
+        lightSyncState: 'syncing',
+        lightSyncText: this.data.controlScope === CONTROL_SCOPES.all && targetIds.length > 1 ? '同步全部灯效中' : '同步灯效中',
+        simFrame: commandName === 'default' ? 0 : this.data.simFrame,
+        ...(nextColor ? colorControlState(nextColor) : {})
+      }, () => {
+        this.refreshSimulation()
+      })
     })
+
     wx.showToast({
       title: MODE_TEXT_BY_COMMAND[commandName] || '已发送',
       icon: 'none',
       duration: 600
     })
-    this.writeCommand(command, MODE_TEXT_BY_COMMAND[commandName] || '发送命令', {
-      onSuccess: () => {
+    this.writeCommandToTargets(targetIds, command, MODE_TEXT_BY_COMMAND[commandName] || '发送命令', {
+      onComplete: result => {
         this.setData({
           pendingCommand: '',
-          lightSyncState: 'success',
-          lightSyncText: '灯效已同步'
-        })
-        this.clearLightSyncSoon()
-      },
-      onFail: () => {
-        this.setData({
-          pendingCommand: '',
-          lightSyncState: 'fail',
-          lightSyncText: '灯效同步失败'
+          lightSyncState: result.failed ? 'fail' : 'success',
+          lightSyncText: result.failed ? '灯效同步失败' : '灯效已同步'
         })
         this.clearLightSyncSoon()
       }
@@ -958,21 +1445,25 @@ Page({
     const { r, g, b } = event.currentTarget.dataset
     const color = { r: Number(r), g: Number(g), b: Number(b) }
     this.updateSelectedColor(color, () => {
-      this.writeCommand([0x05, color.r, color.g, color.b], `设置颜色 ${rgbToHex(color)}`)
+      this.sendSelectedColor()
     })
   },
 
   sendSelectedColor() {
-    const { r, g, b } = this.data.selectedColor
-    const selectedColorText = this.data.selectedColorText
-    const writeType = this.data.commandSupportsNoResponse ? 'writeNoResponse' : this.data.commandWriteType
+    const targetIds = this.controlTargetIds()
+    if (!targetIds.length) {
+      this.addLog('设备还未准备好')
+      return
+    }
+
+    const color = cloneColor(this.data.selectedColor)
+    const selectedColorText = rgbToHex(color)
     this.clearLightSyncTimer()
-    this.setData({
-      lightSyncState: 'syncing',
-      lightSyncText: '同步颜色中',
-      effectStartedAt: Date.now(),
-      status: {
-        ...this.data.status,
+    this.updateTargetSessions(targetIds, item => {
+      item.selectedColor = cloneColor(color)
+      item.effectStartedAt = Date.now()
+      item.status = {
+        ...item.status,
         mode: 1,
         modeText: MODE_TEXT[1],
         ledA: 0xff,
@@ -981,37 +1472,29 @@ Page({
         ledBText: '-'
       }
     }, () => {
-      this.refreshSimulation()
+      this.setData({
+        lightSyncState: 'syncing',
+        lightSyncText: this.data.controlScope === CONTROL_SCOPES.all && targetIds.length > 1 ? '同步全部颜色中' : '同步颜色中'
+      }, () => {
+        this.refreshSimulation()
+      })
     })
-    this.writeCommand([0x05, r, g, b], `设置颜色 ${selectedColorText}`, {
+    this.writeCommandToTargets(targetIds, [0x05, color.r, color.g, color.b], `设置颜色 ${selectedColorText}`, {
       allowFallback: true,
-      writeType,
-      onSuccess: () => {
+      onComplete: result => {
         this.setData({
-          lightSyncState: 'success',
-          lightSyncText: '颜色已同步'
+          lightSyncState: result.failed ? 'fail' : 'success',
+          lightSyncText: result.failed ? '颜色同步失败' : '颜色已同步'
         })
         wx.showToast({
-          title: '颜色已同步',
+          title: result.failed ? '颜色同步失败' : '颜色已同步',
           icon: 'none',
-          duration: 600
+          duration: result.failed ? 800 : 600
         })
         this.clearLightSyncSoon()
         setTimeout(() => {
-          this.writeCommand(COMMANDS.requestStatus, '请求状态')
+          this.writeCommandToTargets(targetIds, COMMANDS.requestStatus, '请求状态')
         }, 260)
-      },
-      onFail: () => {
-        this.setData({
-          lightSyncState: 'fail',
-          lightSyncText: '颜色同步失败'
-        })
-        wx.showToast({
-          title: '颜色同步失败',
-          icon: 'none',
-          duration: 800
-        })
-        this.clearLightSyncSoon()
       }
     })
   },
@@ -1027,21 +1510,24 @@ Page({
     this.clearLightSyncTimer()
     this.lightSyncTimer = setTimeout(() => {
       this.setData({
-        lightSyncState: this.data.ready ? 'idle' : 'idle',
-        lightSyncText: this.data.ready ? '可同步到光翼' : '待连接'
+        lightSyncState: 'idle',
+        lightSyncText: syncIdleText(this.data.controlScope, this.data.readyDeviceCount, this.data.canControl)
       })
       this.lightSyncTimer = null
     }, 1400)
   },
 
   updateSelectedColor(color, callback) {
-    const nextColor = {
-      r: clampNumber(Math.round(color.r), 0, 255),
-      g: clampNumber(Math.round(color.g), 0, 255),
-      b: clampNumber(Math.round(color.b), 0, 255)
+    const nextColor = cloneColor(color)
+    const sessions = { ...this.data.deviceSessions }
+    const activeSession = sessions[this.data.activeDeviceId]
+    if (activeSession) {
+      activeSession.selectedColor = cloneColor(nextColor)
+      sessions[this.data.activeDeviceId] = activeSession
     }
 
     this.setData({
+      deviceSessions: sessions,
       ...colorControlState(nextColor)
     }, () => {
       this.refreshSimulation()
@@ -1056,8 +1542,15 @@ Page({
     const nextSaturation = clampNumber(saturation, 0, 100)
     const nextValue = clampNumber(value, 0, 100)
     const nextColor = hsvToRgb(nextHue, nextSaturation, nextValue)
+    const sessions = { ...this.data.deviceSessions }
+    const activeSession = sessions[this.data.activeDeviceId]
+    if (activeSession) {
+      activeSession.selectedColor = cloneColor(nextColor)
+      sessions[this.data.activeDeviceId] = activeSession
+    }
 
     this.setData({
+      deviceSessions: sessions,
       ...colorControlState(nextColor)
     }, () => {
       this.refreshSimulation()
@@ -1136,7 +1629,14 @@ Page({
         const dy = point.y - centerY
         const degrees = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360
         const value = Math.round(degrees / 360 * 255)
+        const sessions = { ...this.data.deviceSessions }
+        const activeSession = sessions[this.data.activeDeviceId]
+        if (activeSession) {
+          activeSession.brightnessDraft = value
+          sessions[this.data.activeDeviceId] = activeSession
+        }
         this.setData({
+          deviceSessions: sessions,
           ...brightnessControlState(value)
         }, () => {
           this.refreshSimulation()
@@ -1146,28 +1646,31 @@ Page({
   },
 
   onBrightnessRingEnd() {
-    if (!this.data.ready) {
+    const targetIds = this.controlTargetIds()
+    if (!targetIds.length) {
+      this.addLog('设备还未准备好')
       return
     }
 
     const value = this.data.brightnessDraft
     this.clearLightSyncTimer()
-    this.setData({
-      lightSyncState: 'syncing',
-      lightSyncText: '同步亮度中'
+    this.updateTargetSessions(targetIds, item => {
+      item.brightnessDraft = value
+      item.status = {
+        ...item.status,
+        brightness: value
+      }
+    }, () => {
+      this.setData({
+        lightSyncState: 'syncing',
+        lightSyncText: this.data.controlScope === CONTROL_SCOPES.all && targetIds.length > 1 ? '同步全部亮度中' : '同步亮度中'
+      })
     })
-    this.writeCommand([0x06, value], `设置亮度 ${value}`, {
-      onSuccess: () => {
+    this.writeCommandToTargets(targetIds, [0x06, value], `设置亮度 ${value}`, {
+      onComplete: result => {
         this.setData({
-          lightSyncState: 'success',
-          lightSyncText: '亮度已同步'
-        })
-        this.clearLightSyncSoon()
-      },
-      onFail: () => {
-        this.setData({
-          lightSyncState: 'fail',
-          lightSyncText: '亮度同步失败'
+          lightSyncState: result.failed ? 'fail' : 'success',
+          lightSyncText: result.failed ? '亮度同步失败' : '亮度已同步'
         })
         this.clearLightSyncSoon()
       }
@@ -1193,6 +1696,25 @@ Page({
     const brightness = this.data.brightnessDraft
     const selected = this.data.selectedColor
     const offColor = { r: 24, g: 30, b: 34 }
+    const temperatureWarning = this.data.flags.temperatureAlertActive
+    const humidityWarning = this.data.flags.humidityAlertActive
+
+    if (temperatureWarning || humidityWarning) {
+      const intensity = alertIntensity(this.data.simFrame || 0, this.data.flags.envAlertFastFlash)
+      let color
+
+      if (temperatureWarning && humidityWarning) {
+        color = side === 'A'
+          ? temperatureAlertColor(this.data.status.temperature)
+          : humidityAlertColor(this.data.status.humidity)
+      } else if (temperatureWarning) {
+        color = temperatureAlertColor(this.data.status.temperature)
+      } else {
+        color = humidityAlertColor(this.data.status.humidity)
+      }
+
+      return { color: scaleRgbValue(scaleRgb(color, Math.max(brightness, 96)), intensity), active: true }
+    }
 
     if (mode === 0) {
       return { color: offColor, active: false }
@@ -1276,7 +1798,7 @@ Page({
     const actual = parseDecimal(this.data.actualTemperature)
     const current = this.data.status.temperature
 
-    if (actual === null || !Number.isFinite(current) || !this.data.status.filterReady) {
+    if (!this.data.ready || actual === null || !Number.isFinite(current) || !this.data.status.filterReady) {
       this.addLog('请输入实际温度')
       return
     }
@@ -1284,16 +1806,17 @@ Page({
     const offsetX100 = clampOffset(this.data.temperatureOffset + actual - current)
     const offset = offsetX100 / 100
     const [low, high] = toSignedOffsetBytes(offsetX100)
-    this.writeCommand([0x0a, low, high], `温度偏移 ${formatSigned(offset)} °C`, {
+    const deviceId = this.data.activeDeviceId
+    this.writeCommandToDevice(deviceId, [0x0a, low, high], `温度偏移 ${formatSigned(offset)} °C`, {
       allowFallback: true,
       onSuccess: () => {
-        this.setData({
-          temperatureOffset: offset,
-          temperatureOffsetText: `${formatSigned(offset)} °C`,
-          offsetSyncText: '等待设备确认'
+        this.updateSession(deviceId, item => {
+          item.temperatureOffset = offset
+          item.temperatureOffsetText = `${formatSigned(offset)} °C`
+          item.offsetSyncText = '等待设备确认'
         })
         setTimeout(() => {
-          this.writeCommand(COMMANDS.requestStatus, '请求状态')
+          this.writeCommandToDevice(deviceId, COMMANDS.requestStatus, '请求状态')
         }, 300)
       }
     })
@@ -1303,7 +1826,7 @@ Page({
     const actual = parseDecimal(this.data.actualHumidity)
     const current = this.data.status.humidity
 
-    if (actual === null || !Number.isFinite(current) || !this.data.status.filterReady) {
+    if (!this.data.ready || actual === null || !Number.isFinite(current) || !this.data.status.filterReady) {
       this.addLog('请输入实际湿度')
       return
     }
@@ -1311,41 +1834,43 @@ Page({
     const offsetX100 = clampOffset(this.data.humidityOffset + actual - current)
     const offset = offsetX100 / 100
     const [low, high] = toSignedOffsetBytes(offsetX100)
-    this.writeCommand([0x0b, low, high], `湿度偏移 ${formatSigned(offset)} %RH`, {
+    const deviceId = this.data.activeDeviceId
+    this.writeCommandToDevice(deviceId, [0x0b, low, high], `湿度偏移 ${formatSigned(offset)} %RH`, {
       allowFallback: true,
       onSuccess: () => {
-        this.setData({
-          humidityOffset: offset,
-          humidityOffsetText: `${formatSigned(offset)} %RH`,
-          offsetSyncText: '等待设备确认'
+        this.updateSession(deviceId, item => {
+          item.humidityOffset = offset
+          item.humidityOffsetText = `${formatSigned(offset)} %RH`
+          item.offsetSyncText = '等待设备确认'
         })
         setTimeout(() => {
-          this.writeCommand(COMMANDS.requestStatus, '请求状态')
+          this.writeCommandToDevice(deviceId, COMMANDS.requestStatus, '请求状态')
         }, 300)
       }
     })
   },
 
   resetCalibration() {
-    this.writeCommand([0x0a, 0x00, 0x00], '温度偏移清零', {
+    const deviceId = this.data.activeDeviceId
+    this.writeCommandToDevice(deviceId, [0x0a, 0x00, 0x00], '温度偏移清零', {
       allowFallback: true,
       onSuccess: () => {
-        this.setData({
-          temperatureOffset: 0,
-          temperatureOffsetText: '+0.00 °C',
-          offsetSyncText: '等待设备确认'
+        this.updateSession(deviceId, item => {
+          item.temperatureOffset = 0
+          item.temperatureOffsetText = '+0.00 °C'
+          item.offsetSyncText = '等待设备确认'
         })
         setTimeout(() => {
-          this.writeCommand([0x0b, 0x00, 0x00], '湿度偏移清零', {
+          this.writeCommandToDevice(deviceId, [0x0b, 0x00, 0x00], '湿度偏移清零', {
             allowFallback: true,
             onSuccess: () => {
-              this.setData({
-                humidityOffset: 0,
-                humidityOffsetText: '+0.00 %RH',
-                offsetSyncText: '等待设备确认'
+              this.updateSession(deviceId, item => {
+                item.humidityOffset = 0
+                item.humidityOffsetText = '+0.00 %RH'
+                item.offsetSyncText = '等待设备确认'
               })
               setTimeout(() => {
-                this.writeCommand(COMMANDS.requestStatus, '请求状态')
+                this.writeCommandToDevice(deviceId, COMMANDS.requestStatus, '请求状态')
               }, 300)
             }
           })
@@ -1355,11 +1880,17 @@ Page({
   },
 
   requestStatus() {
-    this.writeCommand(COMMANDS.requestStatus, '请求状态')
+    const targetIds = this.controlTargetIds()
+    if (!targetIds.length) {
+      this.addLog('设备还未准备好')
+      return
+    }
+    this.writeCommandToTargets(targetIds, COMMANDS.requestStatus, '请求状态')
   },
 
-  writeCommand(bytes, label, options = {}) {
-    if (!this.data.ready || !this.data.deviceId || !this.data.serviceId || !this.data.commandCharacteristicId) {
+  writeCommandToDevice(deviceId, bytes, label, options = {}) {
+    const session = this.data.deviceSessions[deviceId]
+    if (!session || !session.ready || !session.serviceId || !session.commandCharacteristicId) {
       this.addLog('设备还未准备好')
       if (typeof options.onFail === 'function') {
         options.onFail({ errMsg: '设备还未准备好' })
@@ -1368,15 +1899,15 @@ Page({
     }
 
     const hex = bytesToHex(bytes)
-    const writeType = options.writeType || this.data.commandWriteType || 'write'
+    const writeType = options.writeType || session.commandWriteType || 'write'
     const writeOptions = {
-      deviceId: this.data.deviceId,
-      serviceId: this.data.serviceId,
-      characteristicId: this.data.commandCharacteristicId,
+      deviceId,
+      serviceId: session.serviceId,
+      characteristicId: session.commandCharacteristicId,
       value: bytesToBuffer(bytes),
       writeType,
       success: () => {
-        this.addLog(`${label}：${hex} ${writeType}`)
+        this.addLog(`${session.name} ${label}：${hex} ${writeType}`)
         if (typeof options.onSuccess === 'function') {
           options.onSuccess()
         }
@@ -1384,18 +1915,18 @@ Page({
       fail: err => {
         const errCode = err && typeof err.errCode !== 'undefined' ? err.errCode : 'unknown'
         const errMsg = err && err.errMsg ? err.errMsg : ''
-        this.addLog(`${label}失败：${hex} code=${errCode} ${errMsg}`)
+        this.addLog(`${session.name} ${label}失败：${hex} code=${errCode} ${errMsg}`)
 
-        const fallbackWriteType = writeType === 'writeNoResponse' && this.data.commandSupportsWrite
+        const fallbackWriteType = writeType === 'writeNoResponse' && session.commandSupportsWrite
           ? 'write'
-          : this.data.commandSupportsNoResponse && writeType !== 'writeNoResponse'
+          : session.commandSupportsNoResponse && writeType !== 'writeNoResponse'
             ? 'writeNoResponse'
             : ''
 
         if (options.allowFallback && fallbackWriteType) {
           this.addLog(`${label}改用${fallbackWriteType === 'writeNoResponse' ? '无回复写' : '普通写'}重试`)
           setTimeout(() => {
-            this.writeCommand(bytes, label, {
+            this.writeCommandToDevice(deviceId, bytes, label, {
               ...options,
               writeType: fallbackWriteType,
               allowFallback: false
@@ -1413,47 +1944,108 @@ Page({
     wx.writeBLECharacteristicValue(writeOptions)
   },
 
-  disconnect() {
+  writeCommandToTargets(deviceIds, bytes, label, options = {}) {
+    const targets = (deviceIds || []).filter(deviceId => {
+      const session = this.data.deviceSessions[deviceId]
+      return session && session.ready
+    })
+    const result = {
+      success: 0,
+      failed: 0
+    }
+
+    const writeNext = index => {
+      if (index >= targets.length) {
+        if (typeof options.onComplete === 'function') {
+          options.onComplete(result)
+        }
+        return
+      }
+
+      const deviceId = targets[index]
+      this.writeCommandToDevice(deviceId, bytes, label, {
+        ...options,
+        onSuccess: () => {
+          result.success += 1
+          if (typeof options.onSuccess === 'function') {
+            options.onSuccess(deviceId)
+          }
+          setTimeout(() => {
+            writeNext(index + 1)
+          }, 90)
+        },
+        onFail: err => {
+          result.failed += 1
+          if (typeof options.onFail === 'function') {
+            options.onFail(err, deviceId)
+          }
+          setTimeout(() => {
+            writeNext(index + 1)
+          }, 90)
+        }
+      })
+    }
+
+    if (!targets.length) {
+      this.addLog('设备还未准备好')
+      if (typeof options.onComplete === 'function') {
+        options.onComplete({ success: 0, failed: 1 })
+      }
+      return
+    }
+
+    writeNext(0)
+  },
+
+  writeCommand(bytes, label, options = {}) {
+    this.writeCommandToDevice(this.data.activeDeviceId, bytes, label, options)
+  },
+
+  disconnectTargets(targetIds) {
     if (this.data.scanning) {
       wx.stopBluetoothDevicesDiscovery()
     }
 
-    if (this.data.deviceId) {
-      wx.closeBLEConnection({ deviceId: this.data.deviceId })
-    }
+    targetIds.forEach(deviceId => {
+      wx.closeBLEConnection({ deviceId })
+    })
 
-    this.setData({
+    const sessions = { ...this.data.deviceSessions }
+    targetIds.forEach(deviceId => {
+      if (sessions[deviceId]) {
+        resetSessionConnection(sessions[deviceId])
+      }
+    })
+
+    this.syncSessionsToView(sessions, this.data.activeDeviceId, {
       busy: false,
       scanning: false,
-      connected: false,
-      ready: false,
-      connectionText: '未连接',
       lightSyncState: 'idle',
-      lightSyncText: '待连接',
-      scanButtonText: '扫描 PAPILLON',
-      deviceId: '',
-      serviceId: '',
-      statusCharacteristicId: '',
-      commandCharacteristicId: '',
-      commandWriteType: 'write',
-      commandSupportsWrite: false,
-      commandSupportsNoResponse: false,
-      commandPropertiesText: '--',
-      temperatureOffset: 0,
-      humidityOffset: 0,
-      temperatureOffsetText: '--',
-      humidityOffsetText: '--',
-      offsetSyncText: '等待设备状态'
+      scanButtonText: '扫描 PAPILLON'
     })
+  },
+
+  disconnect() {
+    const targetIds = this.data.activeDeviceId
+      ? [this.data.activeDeviceId]
+      : Object.values(this.data.deviceSessions).filter(item => item.connected).map(item => item.deviceId)
+    this.disconnectTargets(targetIds)
+  },
+
+  disconnectAll() {
+    const targetIds = Object.values(this.data.deviceSessions).filter(item => item.connected).map(item => item.deviceId)
+    this.disconnectTargets(targetIds)
   },
 
   handleAdapterStateChange(res) {
     if (!res.available) {
-      this.setData({
+      const sessions = { ...this.data.deviceSessions }
+      Object.keys(sessions).forEach(deviceId => {
+        resetSessionConnection(sessions[deviceId])
+      })
+      this.syncSessionsToView(sessions, this.data.activeDeviceId, {
         busy: false,
         scanning: false,
-        connected: false,
-        ready: false,
         connectionText: '手机蓝牙不可用',
         lightSyncState: 'idle',
         lightSyncText: '待连接'
@@ -1463,20 +2055,20 @@ Page({
   },
 
   handleConnectionStateChange(res) {
-    if (res.deviceId !== this.data.deviceId) {
+    if (!this.data.deviceSessions[res.deviceId]) {
       return
     }
 
     if (!res.connected) {
-      this.setData({
-        busy: false,
-        connected: false,
-        ready: false,
-        connectionText: '连接已断开',
-        lightSyncState: 'idle',
-        lightSyncText: '待连接'
+      this.updateSession(res.deviceId, item => {
+        resetSessionConnection(item)
+      }, () => {
+        this.setData({
+          connectionText: '连接已断开',
+          lightSyncState: 'idle'
+        })
       })
-      this.addLog('连接已断开')
+      this.addLog(`${this.data.deviceSessions[res.deviceId].name} 连接已断开`)
     }
   },
 

@@ -19,9 +19,9 @@
           </view>
         </view>
       </view>
-      <view class="connection-pill {{connected ? 'connection-pill-on' : ''}}">
-        <view class="status-dot {{connected ? 'status-dot-on' : ''}}"></view>
-        <text>{{connected ? '已连接' : '未连接'}}</text>
+      <view class="connection-pill {{connectedDeviceCount > 0 ? 'connection-pill-on' : ''}}">
+        <view class="status-dot {{connectedDeviceCount > 0 ? 'status-dot-on' : ''}}"></view>
+        <text>{{connectionPillText}}</text>
       </view>
     </view>
 
@@ -42,12 +42,22 @@
       <view class="section-count">{{devices.length}}</view>
     </view>
     <view class="device-list">
-      <view wx:for="{{devices}}" wx:key="deviceId" class="device-item" data-device-id="{{item.deviceId}}" bindtap="connectDevice">
-        <view>
-          <view class="device-name">{{item.name}}</view>
+      <view wx:for="{{devices}}" wx:key="deviceId" class="device-item {{item.active ? 'device-item-active' : ''}} {{item.ready ? 'device-item-ready' : ''}} {{item.alertActive ? 'device-item-alert' : ''}}" data-device-id="{{item.deviceId}}" bindtap="activateDevice">
+        <view class="device-main">
+          <view class="device-name-row">
+            <view class="device-name">{{item.name}}</view>
+            <view class="device-state {{item.ready ? 'device-state-ready' : ''}} {{item.alertActive ? 'device-state-alert' : ''}}">{{item.stateText}}</view>
+          </view>
           <view class="device-id">{{item.deviceId}}</view>
+          <view class="device-metrics">
+            <text>{{item.temperatureText}}</text>
+            <text>{{item.humidityText}}</text>
+          </view>
         </view>
-        <view class="rssi">{{item.RSSI}} dBm</view>
+        <view class="device-side">
+          <view class="rssi">{{item.RSSI}} dBm</view>
+          <button class="device-connect-btn" data-device-id="{{item.deviceId}}" catchtap="connectDevice" loading="{{item.connecting}}" disabled="{{item.connectDisabled}}">{{item.ready ? '已连' : '连接'}}</button>
+        </view>
       </view>
     </view>
   </view>
@@ -105,11 +115,16 @@
         <view class="section-kicker">灯效</view>
         <view class="section-title">色彩与动作</view>
       </view>
-      <view class="ready-label {{ready ? 'ready-label-on' : ''}}">{{ready ? '可控制' : '待连接'}}</view>
+      <view class="ready-label {{canControl ? 'ready-label-on' : ''}}">{{controlScopeText}}</view>
+    </view>
+
+    <view class="scope-toggle">
+      <button class="scope-btn {{controlScope == 'active' ? 'scope-btn-active' : ''}}" data-scope="active" bindtap="setControlScope">当前</button>
+      <button class="scope-btn {{controlScope == 'all' ? 'scope-btn-active' : ''}}" data-scope="all" bindtap="setControlScope" disabled="{{!controlScopeAllEnabled}}">全部</button>
     </view>
 
     <view class="command-grid">
-      <button wx:for="{{effectOptions}}" wx:key="command" class="command-btn {{status.mode == item.mode ? 'command-btn-active' : ''}} {{pendingCommand == item.command ? 'command-btn-pending' : ''}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!ready}}">
+      <button wx:for="{{effectOptions}}" wx:key="command" class="command-btn {{status.mode == item.mode ? 'command-btn-active' : ''}} {{pendingCommand == item.command ? 'command-btn-pending' : ''}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
         <view class="command-scene-dots">
           <view wx:for="{{item.dots}}" wx:for-item="dot" wx:key="name" class="command-scene-dot" style="background: {{dot.css}};"></view>
         </view>
@@ -161,12 +176,57 @@
         <view class="status-value">{{status.brightness}}</view>
       </view>
     </view>
+    <view class="environment-status-grid">
+      <view class="environment-status-card environment-status-card-{{status.temperatureStateTone}}">
+        <view class="status-label">温度状态</view>
+        <view class="status-value">{{status.temperatureStateText}}</view>
+        <view class="status-subvalue">{{status.temperatureText}} · {{status.temperatureThresholdText}}</view>
+      </view>
+      <view class="environment-status-card environment-status-card-{{status.humidityStateTone}}">
+        <view class="status-label">湿度状态</view>
+        <view class="status-value">{{status.humidityStateText}}</view>
+        <view class="status-subvalue">{{status.humidityText}} · {{status.humidityThresholdText}}</view>
+      </view>
+      <view class="environment-status-card environment-status-card-wide">
+        <view class="status-label">环境状态</view>
+        <view class="status-value">{{status.environmentStateText}}</view>
+        <view class="status-subvalue">{{flags.sensorReadOk ? 'HDC1080 读取正常' : '等待 HDC1080'}}</view>
+      </view>
+    </view>
+    <view class="board-light-panel">
+      <view class="board-light-head">
+        <view>
+          <view class="status-label">板载 2020 灯珠</view>
+          <view class="status-value">{{status.boardLightText}}</view>
+        </view>
+        <view class="board-light-badge {{flags.temperatureAlertActive || flags.humidityAlertActive ? 'board-light-badge-on' : ''}}">{{flags.temperatureAlertActive || flags.humidityAlertActive ? 'WARN' : 'OK'}}</view>
+      </view>
+      <view class="board-light-row">
+        <view class="board-light-item {{flags.temperatureAlertActive ? 'board-light-item-on' : ''}}">
+          <view class="board-light-lamp board-light-lamp-temp"></view>
+          <view>
+            <view class="board-light-name">左翼 · 温度</view>
+            <view class="board-light-state">{{status.blueLed1Text}}</view>
+          </view>
+        </view>
+        <view class="board-light-item {{flags.humidityAlertActive ? 'board-light-item-on' : ''}}">
+          <view class="board-light-lamp board-light-lamp-humidity"></view>
+          <view>
+            <view class="board-light-name">右翼 · 湿度</view>
+            <view class="board-light-state">{{status.blueLed2Text}}</view>
+          </view>
+        </view>
+      </view>
+      <view class="board-light-stage">{{status.alertStageText}}</view>
+    </view>
     <view class="flag-row">
       <view class="flag {{flags.sensorAvailable ? 'flag-on' : ''}}">传感器</view>
       <view class="flag {{flags.sensorReadOk ? 'flag-on' : ''}}">读取 OK</view>
       <view class="flag {{flags.bleConnected ? 'flag-on' : ''}}">BLE</view>
       <view class="flag {{flags.notifyEnabled ? 'flag-on' : ''}}">通知</view>
       <view class="flag {{flags.filterReady ? 'flag-on' : ''}}">滤波</view>
+      <view class="flag {{flags.temperatureWarning ? 'flag-on-blue' : ''}}">温度超标</view>
+      <view class="flag {{flags.humidityWarning ? 'flag-on-blue' : ''}}">湿度超标</view>
     </view>
   </view>
 
@@ -177,7 +237,7 @@
           <view class="section-kicker">校准</view>
           <view class="section-title">按实测值校准</view>
         </view>
-        <button class="small-btn" bindtap="requestStatus" disabled="{{!ready}}">刷新</button>
+        <button class="small-btn" bindtap="requestStatus" disabled="{{!canControl}}">刷新</button>
       </view>
       <view class="cal-fields">
         <view class="cal-row">

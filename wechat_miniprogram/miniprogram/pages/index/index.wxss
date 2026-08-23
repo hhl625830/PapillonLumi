@@ -39,16 +39,21 @@
 .connection-pill,
 .section-head,
 .device-item,
+.device-name-row,
+.device-metrics,
+.device-side,
 .flag,
 .ready-label,
-.section-count {
+.section-count,
+.scope-toggle {
   display: flex;
   align-items: center;
 }
 
 .hero-header,
 .section-head,
-.device-item {
+.device-item,
+.device-name-row {
   justify-content: space-between;
 }
 
@@ -261,16 +266,70 @@ button::after {
   box-sizing: border-box;
 }
 
+.device-item-active {
+  border-color: rgba(45, 205, 181, 0.36);
+  background: #f0fbf8;
+  box-shadow: inset 5rpx 0 0 rgba(45, 205, 181, 0.5);
+}
+
+.device-item-ready {
+  border-color: rgba(76, 154, 255, 0.24);
+}
+
+.device-item-alert {
+  border-color: rgba(255, 107, 122, 0.36);
+  background: #fff6f7;
+}
+
+.device-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.device-name-row {
+  gap: 12rpx;
+  min-width: 0;
+}
+
 .device-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 28rpx;
   line-height: 1.25;
   font-weight: 800;
   color: #172033;
 }
 
+.device-state {
+  flex: 0 0 auto;
+  min-width: 76rpx;
+  height: 34rpx;
+  padding: 0 10rpx;
+  border-radius: 999rpx;
+  line-height: 34rpx;
+  text-align: center;
+  font-size: 18rpx;
+  font-weight: 800;
+  color: #7b8493;
+  background: #edf1f6;
+  box-sizing: border-box;
+}
+
+.device-state-ready {
+  color: #2369b4;
+  background: #e9f5ff;
+}
+
+.device-state-alert {
+  color: #b43b4a;
+  background: #fff0f2;
+}
+
 .device-id {
   margin-top: 8rpx;
-  max-width: 450rpx;
+  max-width: 420rpx;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -278,11 +337,42 @@ button::after {
   color: #7b8493;
 }
 
+.device-metrics {
+  gap: 14rpx;
+  margin-top: 8rpx;
+  font-size: 20rpx;
+  font-weight: 700;
+  color: #697386;
+}
+
+.device-side {
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10rpx;
+}
+
 .rssi {
   flex: 0 0 auto;
   font-size: 22rpx;
   font-weight: 700;
   color: #697386;
+}
+
+.device-connect-btn {
+  width: 92rpx;
+  height: 46rpx;
+  padding: 0;
+  border-radius: 8rpx;
+  line-height: 46rpx;
+  font-size: 20rpx;
+  color: #ffffff;
+  background: #172033;
+}
+
+.device-connect-btn[disabled] {
+  color: #127464 !important;
+  background: #dff8f3 !important;
 }
 
 .butterfly-stage {
@@ -596,6 +686,30 @@ button::after {
   overflow: hidden;
 }
 
+.scope-toggle {
+  justify-content: center;
+  gap: 10rpx;
+  margin-bottom: 14rpx;
+}
+
+.scope-btn {
+  width: 136rpx;
+  height: 54rpx;
+  padding: 0;
+  border: 1rpx solid #e5ebf2;
+  border-radius: 8rpx;
+  line-height: 54rpx;
+  font-size: 22rpx;
+  color: #697386;
+  background: #ffffff;
+}
+
+.scope-btn-active {
+  border-color: rgba(45, 205, 181, 0.34);
+  color: #127464;
+  background: #e8fbf7;
+}
+
 .command-btn {
   display: grid;
   grid-template-columns: 54rpx 1fr;
@@ -894,6 +1008,167 @@ button::after {
   color: #172033;
 }
 
+.status-subvalue {
+  margin-top: 6rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 21rpx;
+  font-weight: 700;
+  color: #697386;
+}
+
+.environment-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12rpx;
+  margin-top: 12rpx;
+}
+
+.environment-status-card,
+.board-light-panel {
+  min-width: 0;
+  padding: 16rpx;
+  border: 1rpx solid #e5ebf2;
+  border-radius: 8rpx;
+  background: #ffffff;
+  box-sizing: border-box;
+}
+
+.environment-status-card-wide {
+  grid-column: 1 / -1;
+}
+
+.environment-status-card-comfort {
+  border-color: rgba(45, 205, 181, 0.28);
+  background: #f0fbf8;
+}
+
+.environment-status-card-cold,
+.environment-status-card-dry {
+  border-color: rgba(76, 154, 255, 0.28);
+  background: #f0f7ff;
+}
+
+.environment-status-card-warm,
+.environment-status-card-wet {
+  border-color: rgba(255, 107, 122, 0.3);
+  background: #fff4f5;
+}
+
+.environment-status-card-waiting {
+  background: #ffffff;
+}
+
+.board-light-panel {
+  margin-top: 12rpx;
+}
+
+.board-light-head,
+.board-light-row,
+.board-light-item {
+  display: flex;
+  align-items: center;
+}
+
+.board-light-head {
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.board-light-badge {
+  flex: 0 0 auto;
+  min-width: 68rpx;
+  height: 38rpx;
+  padding: 0 12rpx;
+  border-radius: 999rpx;
+  line-height: 38rpx;
+  text-align: center;
+  font-size: 19rpx;
+  font-weight: 800;
+  color: #7b8493;
+  background: #edf1f6;
+  box-sizing: border-box;
+}
+
+.board-light-badge-on {
+  color: #2369b4;
+  background: #e9f5ff;
+}
+
+.board-light-row {
+  gap: 12rpx;
+  margin-top: 14rpx;
+}
+
+.board-light-item {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 72rpx;
+  gap: 12rpx;
+  padding: 12rpx;
+  border: 1rpx solid #e8edf4;
+  border-radius: 8rpx;
+  background: #f7f9fc;
+  box-sizing: border-box;
+}
+
+.board-light-lamp {
+  flex: 0 0 auto;
+  width: 28rpx;
+  height: 28rpx;
+  border: 4rpx solid rgba(222, 232, 242, 0.95);
+  border-radius: 50%;
+  background: #b9c2cf;
+  box-sizing: border-box;
+}
+
+.board-light-item-on {
+  border-color: rgba(91, 184, 255, 0.34);
+  background: #eef7ff;
+}
+
+.board-light-item-on .board-light-lamp {
+  border-color: rgba(230, 244, 255, 0.98);
+}
+
+.board-light-item-on .board-light-lamp-temp {
+  background: #ff3863;
+  box-shadow: 0 0 16rpx rgba(255, 56, 99, 0.7), 0 0 30rpx rgba(255, 56, 99, 0.28);
+}
+
+.board-light-item-on .board-light-lamp-humidity {
+  background: #2e8cff;
+  box-shadow: 0 0 16rpx rgba(46, 140, 255, 0.72), 0 0 30rpx rgba(46, 140, 255, 0.3);
+}
+
+.board-light-name {
+  font-size: 24rpx;
+  line-height: 1.1;
+  font-weight: 800;
+  color: #172033;
+}
+
+.board-light-state {
+  margin-top: 5rpx;
+  font-size: 20rpx;
+  line-height: 1.1;
+  font-weight: 700;
+  color: #697386;
+}
+
+.board-light-stage {
+  margin-top: 12rpx;
+  min-height: 36rpx;
+  border-radius: 8rpx;
+  line-height: 36rpx;
+  text-align: center;
+  font-size: 20rpx;
+  font-weight: 800;
+  color: #697386;
+  background: #f7f9fc;
+}
+
 .flag-row {
   display: flex;
   flex-wrap: wrap;
@@ -914,6 +1189,11 @@ button::after {
 .flag-on {
   color: #127464;
   background: #e8fbf7;
+}
+
+.flag-on-blue {
+  color: #2369b4;
+  background: #e9f5ff;
 }
 
 .small-btn {

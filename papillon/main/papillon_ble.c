@@ -1,10 +1,13 @@
 #include "papillon_ble.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_mac.h"
+#include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
 #include "host/ble_hs_adv.h"
@@ -41,6 +44,7 @@ static bool s_connected;
 static bool s_notify_enabled;
 static papillon_ble_command_cb_t s_command_cb;
 static void *s_command_ctx;
+static char s_device_name[sizeof(PAPILLON_BLE_DEVICE_NAME) + 7] = PAPILLON_BLE_DEVICE_NAME;
 static uint8_t s_status_packet[PAPILLON_BLE_STATUS_PACKET_LEN] = {
     PAPILLON_BLE_STATUS_VERSION,
     PAPILLON_BLE_MODE_OFF,
@@ -54,6 +58,23 @@ void ble_store_config_init(void);
 static int papillon_ble_access_cb(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
                                   void *arg);
 static int papillon_ble_gap_event(struct ble_gap_event *event, void *arg);
+
+static void build_device_name(void)
+{
+    uint8_t mac[6] = { 0 };
+    esp_err_t ret = esp_read_mac(mac, ESP_MAC_BT);
+    if (ret != ESP_OK) {
+        ret = esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    }
+
+    if (ret == ESP_OK) {
+        snprintf(s_device_name, sizeof(s_device_name), "%s-%02X%02X%02X", PAPILLON_BLE_DEVICE_NAME, mac[3], mac[4],
+                 mac[5]);
+    } else {
+        snprintf(s_device_name, sizeof(s_device_name), "%s", PAPILLON_BLE_DEVICE_NAME);
+        ESP_LOGW(TAG, "read MAC failed, use default BLE name");
+    }
+}
 
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
     {
@@ -103,6 +124,7 @@ static void encode_status(const papillon_ble_status_t *status)
     s_status_packet[11] = (uint8_t)((uint16_t)status->temperature_offset_x100 >> 8);
     s_status_packet[12] = (uint8_t)(status->humidity_offset_x100 & 0xff);
     s_status_packet[13] = (uint8_t)((uint16_t)status->humidity_offset_x100 >> 8);
+    s_status_packet[14] = status->env_alert_flags;
 }
 
 static int append_status_packet(struct os_mbuf *om)
@@ -163,6 +185,18 @@ static int parse_command(struct os_mbuf *om, papillon_ble_command_t *command)
         command->value_x100 = (int16_t)((uint16_t)data[1] | ((uint16_t)data[2] << 8));
         return 0;
 
+    case PAPILLON_BLE_CMD_SET_TEMPERATURE_COLOR_STOP:
+    case PAPILLON_BLE_CMD_SET_HUMIDITY_COLOR_STOP:
+        if (len != 7) {
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        command->index = data[1];
+        command->upper_bound_x100 = (int16_t)((uint16_t)data[2] | ((uint16_t)data[3] << 8));
+        command->r = data[4];
+        command->g = data[5];
+        command->b = data[6];
+        return 0;
+
     default:
         return BLE_ATT_ERR_UNLIKELY;
     }
@@ -204,13 +238,11 @@ static int papillon_ble_access_cb(uint16_t conn_handle, uint16_t attr_handle, st
 static void papillon_ble_advertise(void)
 {
     struct ble_hs_adv_fields fields;
+    struct ble_hs_adv_fields rsp_fields;
     struct ble_gap_adv_params adv_params;
 
     memset(&fields, 0, sizeof(fields));
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    fields.name = (uint8_t *)PAPILLON_BLE_DEVICE_NAME;
-    fields.name_len = strlen(PAPILLON_BLE_DEVICE_NAME);
-    fields.name_is_complete = 1;
     fields.uuids128 = &s_service_uuid;
     fields.num_uuids128 = 1;
     fields.uuids128_is_complete = 1;
@@ -218,6 +250,17 @@ static void papillon_ble_advertise(void)
     int rc = ble_gap_adv_set_fields(&fields);
     if (rc != 0) {
         ESP_LOGE(TAG, "set advertising data failed: rc=%d", rc);
+        return;
+    }
+
+    memset(&rsp_fields, 0, sizeof(rsp_fields));
+    rsp_fields.name = (uint8_t *)s_device_name;
+    rsp_fields.name_len = strlen(s_device_name);
+    rsp_fields.name_is_complete = 1;
+
+    rc = ble_gap_adv_rsp_set_fields(&rsp_fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "set scan response data failed: rc=%d", rc);
         return;
     }
 
@@ -231,7 +274,7 @@ static void papillon_ble_advertise(void)
         return;
     }
 
-    ESP_LOGI(TAG, "advertising as %s", PAPILLON_BLE_DEVICE_NAME);
+    ESP_LOGI(TAG, "advertising as %s", s_device_name);
 }
 
 static int papillon_ble_gap_event(struct ble_gap_event *event, void *arg)
@@ -336,6 +379,7 @@ esp_err_t papillon_ble_init(papillon_ble_command_cb_t command_cb, void *command_
 {
     s_command_cb = command_cb;
     s_command_ctx = command_ctx;
+    build_device_name();
 
     ESP_RETURN_ON_ERROR(init_nvs_once(), TAG, "init NVS failed");
     ESP_RETURN_ON_ERROR(nimble_port_init(), TAG, "init NimBLE failed");
@@ -362,7 +406,7 @@ esp_err_t papillon_ble_init(papillon_ble_command_cb_t command_cb, void *command_
         return ESP_FAIL;
     }
 
-    rc = ble_svc_gap_device_name_set(PAPILLON_BLE_DEVICE_NAME);
+    rc = ble_svc_gap_device_name_set(s_device_name);
     if (rc != 0) {
         ESP_LOGE(TAG, "set device name failed: rc=%d", rc);
         return ESP_FAIL;

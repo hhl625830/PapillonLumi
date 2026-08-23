@@ -9,7 +9,7 @@
 
 验收目标：
 
-- 手机能扫描到 `PAPILLON`。
+- 手机能扫描到 `PAPILLON-xxxxxx`，其中 `xxxxxx` 来自芯片 MAC。
 - 手机能连接设备。
 - 手机能订阅状态通知。
 - 手机能写入 HEX 命令控制蝴蝶灯效。
@@ -20,8 +20,10 @@
 设备名：
 
 ```text
-PAPILLON
+PAPILLON-xxxxxx
 ```
+
+每只蝴蝶烧录同一份固件，广播名尾号自动取芯片 MAC；调试时也可以直接按 Service UUID 查找。
 
 Service UUID：
 
@@ -67,7 +69,7 @@ papillon/docs/phase3_phone_validation.md
 
 1. 烧录固件并打开串口日志。
 2. 手机扫描 BLE 设备。
-3. 找到并连接 `PAPILLON`。
+3. 找到并连接 `PAPILLON-xxxxxx`。
 4. 找到 `9f7d0001-3d5a-4f6b-9f8d-8b6f3a2c0001` service。
 5. 对 `STATUS_NOTIFY` 开启 notify。
 6. 向 `COMMAND_WRITE` 写入 HEX 命令。
@@ -89,6 +91,8 @@ papillon/docs/phase3_phone_validation.md
 09        恢复默认状态
 0A LL HH  设置温度偏移，int16 little-endian，单位 0.01 C
 0B LL HH  设置湿度偏移，int16 little-endian，单位 0.01 %RH
+0C II LL HH RR GG BB  设置温度提示色段
+0D II LL HH RR GG BB  设置湿度提示色段
 ```
 
 示例：
@@ -110,6 +114,8 @@ papillon/docs/phase3_phone_validation.md
 0A 88 FF    温度偏移 -1.20 C
 0B F4 01    湿度偏移 +5.00 %RH
 0B 38 FF    湿度偏移 -2.00 %RH
+0D 00 58 1B 78 DC FF  湿度 <= 70.00 %RH 使用浅蓝
+0C 02 FF 7F FF 18 2C  温度最高档使用红色
 ```
 
 注意：固件底层仍保留 `BOARD_WS2812_MAX_BRIGHTNESS` 亮度限制，`06 FF` 不等于 WS2812 满功率白光。
@@ -118,10 +124,10 @@ papillon/docs/phase3_phone_validation.md
 
 `STATUS_NOTIFY` 每 2 秒上报一次，或命令触发后立即上报一次。
 
-阶段五后长度固定 14 字节。前 10 字节与旧版保持一致，后 4 字节用于同步当前校准偏移。
+阶段五后长度为 14 字节。当前固件升级为 v3 的 15 字节：前 14 字节与 v2 保持一致，Byte14 用于同步板载 2020 灯珠环境提示状态。
 
 ```text
-Byte0    协议版本，当前为 02
+Byte0    协议版本，当前为 03
 Byte1    灯效模式
 Byte2    亮度
 Byte3    A 侧当前 LED 编号，FF 表示无单颗编号
@@ -131,6 +137,7 @@ Byte7-8  校准后湿度 x100，uint16 little-endian
 Byte9    flags
 Byte10-11 温度偏移 x100，int16 little-endian
 Byte12-13 湿度偏移 x100，int16 little-endian
+Byte14   env alert flags，v3 新增
 ```
 
 灯效模式：
@@ -152,12 +159,22 @@ bit1  最近一次 HDC1080 读取成功
 bit2  BLE 已连接
 bit3  notify 已开启
 bit4  温湿度滤波值已准备好
+bit5  温度达到提示阈值，默认 >= 30 C
+bit6  湿度达到提示阈值，默认 >= 60 %RH
+```
+
+env alert flags：
+
+```text
+bit0  板载 2020 灯珠正在显示温度提示
+bit1  板载 2020 灯珠正在显示湿度提示
+bit2  板载 2020 灯珠处于超标后的 1 分钟快闪阶段
 ```
 
 示例解析：
 
 ```text
-02 02 FF 03 03 7B 09 10 17 1F FA 00 F4 01
+03 02 FF 03 03 7B 09 10 17 7F FA 00 F4 01 03
 ```
 
 含义：
@@ -245,7 +262,7 @@ calibrated=xx.xx C xx.xx %RH
 ```text
 偏移会保存到 ESP32-C3 NVS。
 断电重启后自动读取并应用。
-STATUS_NOTIFY v2 会把当前偏移同步给小程序。
+STATUS_NOTIFY v2/v3 会把当前偏移同步给小程序。
 ```
 
 ## 8. 串口关键日志
@@ -256,7 +273,7 @@ STATUS_NOTIFY v2 会把当前偏移同步给小程序。
 PAPILLON BLE phone debug firmware starting
 PAPILLON BLE service ready
 BLE host task started
-advertising as PAPILLON
+advertising as PAPILLON-xxxxxx
 HDC1080 raw=xx.xx C xx.xx %RH,
 filtered=xx.xx C xx.xx %RH,
 calibrated=xx.xx C xx.xx %RH

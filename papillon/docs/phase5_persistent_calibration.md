@@ -71,7 +71,7 @@ int16，单位 0.01
 
 ## 3. 状态包 v2
 
-阶段五将 `STATUS_NOTIFY` 从 v1 的 10 字节升级为 v2 的 14 字节。
+阶段五将 `STATUS_NOTIFY` 从 v1 的 10 字节升级为 v2 的 14 字节。当前固件继续升级为 v3 的 15 字节，用于追加环境提示灯效状态。
 
 前 10 字节保持兼容：
 
@@ -91,6 +91,7 @@ Byte9    flags
 ```text
 Byte10-11 temperature offset x100, int16 LE
 Byte12-13 humidity offset x100, int16 LE
+Byte14    v3 env alert flags
 ```
 
 小程序兼容：
@@ -98,6 +99,7 @@ Byte12-13 humidity offset x100, int16 LE
 ```text
 收到 10 字节状态包：按旧协议显示温湿度，但无法从设备同步偏移。
 收到 14 字节状态包：显示温湿度，并同步设备已保存偏移。
+收到 15 字节状态包：在 v2 基础上同步 2020 灯珠环境提示状态。
 ```
 
 ## 4. 小程序交互

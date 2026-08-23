@@ -10,8 +10,8 @@ extern "C" {
 #endif
 
 #define PAPILLON_BLE_DEVICE_NAME "PAPILLON"
-#define PAPILLON_BLE_STATUS_VERSION 2
-#define PAPILLON_BLE_STATUS_PACKET_LEN 14
+#define PAPILLON_BLE_STATUS_VERSION 3
+#define PAPILLON_BLE_STATUS_PACKET_LEN 15
 
 typedef enum {
     PAPILLON_BLE_MODE_OFF = 0,
@@ -34,6 +34,8 @@ typedef enum {
     PAPILLON_BLE_CMD_DEFAULT = 0x09,
     PAPILLON_BLE_CMD_SET_TEMPERATURE_OFFSET = 0x0a,
     PAPILLON_BLE_CMD_SET_HUMIDITY_OFFSET = 0x0b,
+    PAPILLON_BLE_CMD_SET_TEMPERATURE_COLOR_STOP = 0x0c,
+    PAPILLON_BLE_CMD_SET_HUMIDITY_COLOR_STOP = 0x0d,
 } papillon_ble_command_id_t;
 
 typedef struct {
@@ -42,6 +44,8 @@ typedef struct {
     uint8_t g;
     uint8_t b;
     uint8_t brightness;
+    uint8_t index;
+    int16_t upper_bound_x100;
     int16_t value_x100;
 } papillon_ble_command_t;
 
@@ -55,6 +59,7 @@ typedef struct {
     uint8_t flags;
     int16_t temperature_offset_x100;
     int16_t humidity_offset_x100;
+    uint8_t env_alert_flags;
 } papillon_ble_status_t;
 
 typedef void (*papillon_ble_command_cb_t)(const papillon_ble_command_t *command, void *ctx);

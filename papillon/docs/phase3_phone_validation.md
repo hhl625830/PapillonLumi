@@ -9,8 +9,8 @@
 
 通过标准：
 
-- 手机可以扫描到 `PAPILLON`。
-- 手机可以连接 `PAPILLON`。
+- 手机可以扫描到 `PAPILLON-xxxxxx`，其中 `xxxxxx` 来自芯片 MAC。
+- 手机可以连接 `PAPILLON-xxxxxx`。
 - 手机可以发现 PAPILLON 自定义 Service。
 - 手机可以订阅 `STATUS_NOTIFY`。
 - 手机可以收到 10 字节状态包。
@@ -33,7 +33,7 @@ LightBlue
 设备名：
 
 ```text
-PAPILLON
+PAPILLON-xxxxxx
 ```
 
 Service UUID：
@@ -70,7 +70,7 @@ COMMAND_WRITE UUID：
 PAPILLON BLE phone debug firmware starting
 PAPILLON BLE service ready
 BLE host task started
-advertising as PAPILLON
+advertising as PAPILLON-xxxxxx
 ```
 
 期望硬件：
@@ -94,12 +94,12 @@ Step 1: PASS / FAIL
 
 1. 打开 nRF Connect 或 LightBlue。
 2. 扫描 BLE 设备。
-3. 查找 `PAPILLON`。
+3. 查找 `PAPILLON-xxxxxx`。
 
 期望：
 
 ```text
-手机列表出现 PAPILLON。
+手机列表出现 PAPILLON-xxxxxx。
 ```
 
 通过记录：
@@ -114,7 +114,7 @@ RSSI：
 
 操作：
 
-1. 点击连接 `PAPILLON`。
+1. 点击连接 `PAPILLON-xxxxxx`。
 2. 等待服务发现完成。
 
 期望串口：
@@ -267,14 +267,14 @@ Step 6: PASS / FAIL
 
 1. 手机断开 BLE。
 2. 等待 3 秒。
-3. 重新扫描并连接 `PAPILLON`。
+3. 重新扫描并连接 `PAPILLON-xxxxxx`。
 4. 再次开启 notify。
 
 期望：
 
 ```text
 断开后串口出现 phone disconnected。
-设备重新 advertising as PAPILLON。
+设备重新 advertising as PAPILLON-xxxxxx。
 重连成功。
 notify 重新开启后继续收到状态包。
 ```
@@ -310,12 +310,12 @@ Step 7:
 
 ## 6. 常见问题判断
 
-### 扫描不到 PAPILLON
+### 扫描不到 PAPILLON-xxxxxx
 
 优先看串口是否有：
 
 ```text
-advertising as PAPILLON
+advertising as PAPILLON-xxxxxx
 ```
 
 如果没有，先排查 BLE 初始化。

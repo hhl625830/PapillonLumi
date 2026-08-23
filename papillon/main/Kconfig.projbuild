@@ -35,7 +35,7 @@ menu "Papillon Configuration"
 
     config PAPILLON_TEMPERATURE_WARN_C
         int "Temperature warning threshold in Celsius"
-        default 28
+        default 30
 
     config PAPILLON_TEMPERATURE_ALERT_C
         int "Temperature blink threshold in Celsius"

@@ -47,6 +47,12 @@ Both can be changed in `idf.py menuconfig` under `Papillon Configuration`.
 After provisioning, Wi-Fi credentials are stored in NVS and the device connects automatically on later boots.
 To provision again, erase NVS or flash with `idf.py erase-flash flash monitor`.
 
+## BLE Light Control
+
+- Light-control BLE advertises as `PAPILLON-xxxxxx`, where `xxxxxx` comes from the chip MAC.
+- The custom service UUID remains `9f7d0001-3d5a-4f6b-9f8d-8b6f3a2c0001`.
+- Multiple boards can use the same firmware image; phone-side tools should distinguish boards by BLE address / `deviceId`.
+
 ## Current Behavior
 
 - On boot, group A shows red and group B shows green briefly to verify wiring.
@@ -55,9 +61,8 @@ To provision again, erase NVS or flash with `idf.py erase-flash flash monitor`.
 - At minute `00`, non-quarter hours show one solid color.
 - At `12 / 3 / 6 / 9` hours, minute `00` shows a rainbow party effect.
 - HDC1080 is sampled every 2 seconds.
-- Temperature `>= 28 C` overrides normal effects with pink, ramping to red by `35 C`.
-- Temperature `>= 35 C` blinks red.
-- Humidity `>= 60% RH` overrides normal effects with light blue, ramping to deep blue by `85% RH`.
-- Humidity `>= 85% RH` blinks deep blue.
-- Temperature alert has priority over humidity alert when both are active.
-- The two blue LEDs blink at 1 Hz and fast flash three times at the start of each minute after time sync.
+- Temperature `>= 30 C` uses the board-mounted 2020 WS2812 LEDs for pink-to-red alerts.
+- Humidity `>= 60% RH` uses the board-mounted 2020 WS2812 LEDs for light-blue-to-deep-blue alerts.
+- Environmental alerts fast-flash for 1 minute, then switch to light breathing until values return normal.
+- When temperature and humidity are both high, the left wing shows temperature and the right wing shows humidity.
+- The two blue LEDs blink at 1 Hz heartbeat after time sync.

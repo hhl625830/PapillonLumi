@@ -10,7 +10,8 @@
 
 验证目标：
 
-- 手机扫描并连接 `PAPILLON`。
+- 手机扫描并连接 `PAPILLON-xxxxxx`，其中 `xxxxxx` 来自芯片 MAC。
+- 支持同时连接多只蝴蝶，按当前选中或全部已就绪设备同步灯效。
 - 自动发现 PAPILLON Service、状态通知通道和命令写入通道。
 - 实时显示温度、湿度、灯效模式、亮度、当前 LED 编号和状态 flags。
 - 一键切换默认、全灭、白光、逐颗、彩虹和演示灯效。
@@ -43,8 +44,10 @@ BLE 调试必须使用真机预览或真机调试。
 设备名：
 
 ```text
-PAPILLON
+PAPILLON-xxxxxx
 ```
+
+每只蝴蝶烧录同一份固件，广播名尾号自动取芯片 MAC；小程序内部仍按系统返回的 `deviceId` 区分连接和状态。
 
 Service UUID：
 
@@ -69,7 +72,8 @@ COMMAND_WRITE UUID：
 ```text
 v1 为 10 字节。
 v2 为 14 字节，Byte10-13 追加当前温度偏移和湿度偏移。
-小程序兼容 v1，但只有 v2 能在重连后自动同步设备已保存偏移。
+v3 为 15 字节，Byte14 追加板载 2020 灯珠环境提示状态。
+小程序兼容 v1/v2，但只有 v3 能区分“环境超标”和“灯珠正在提示/快闪阶段”。
 ```
 
 ## 4. 页面功能
@@ -116,7 +120,7 @@ AI/Design/PapillonMiniProgramUIDesignSystem.md
 期望：
 
 ```text
-设备广播名为 PAPILLON。
+设备广播名为 PAPILLON-xxxxxx。
 默认灯效启动。
 串口持续输出温湿度和 BLE 状态。
 ```
@@ -131,12 +135,12 @@ AI/Design/PapillonMiniProgramUIDesignSystem.md
 期望：
 
 ```text
-发现设备列表出现 PAPILLON。
+发现设备列表出现 PAPILLON-xxxxxx。
 ```
 
 ### Step 3：连接和订阅
 
-1. 点击发现列表中的 `PAPILLON`。
+1. 点击发现列表中的 `PAPILLON-xxxxxx`。
 2. 等待页面显示“已连接，可以调试”。
 
 期望：
@@ -214,10 +218,10 @@ AI/Design/PapillonMiniProgramUIDesignSystem.md
 阶段四/阶段五通过标准：
 
 ```text
-小程序能扫描到 PAPILLON。
-小程序能连接 PAPILLON。
+小程序能扫描到 PAPILLON-xxxxxx。
+小程序能连接 PAPILLON-xxxxxx。
 小程序能开启 STATUS_NOTIFY。
-小程序能解析 10 字节或 14 字节状态包。
+小程序能解析 10/14/15 字节状态包。
 小程序能显示温湿度和灯效状态。
 小程序按钮能改变蝴蝶灯效。
 小程序亮度滑条有效。
