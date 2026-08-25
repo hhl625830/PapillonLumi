@@ -476,3 +476,20 @@ esp_err_t nest_ble_central_request_current_status(void)
     int rc = request_status(device->conn_handle);
     return rc == 0 ? ESP_OK : ESP_FAIL;
 }
+
+esp_err_t nest_ble_central_set_current_brightness(uint8_t brightness)
+{
+    nest_device_t *device = nest_device_store_current();
+    if (!device || device->state != NEST_DEVICE_STATE_READY || device->command_val_handle == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t command[2] = { 0 };
+    size_t command_len = nest_papillon_encode_brightness_command(brightness, command, sizeof(command));
+    if (command_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int rc = ble_gattc_write_no_rsp_flat(device->conn_handle, device->command_val_handle, command, command_len);
+    return rc == 0 ? ESP_OK : ESP_FAIL;
+}

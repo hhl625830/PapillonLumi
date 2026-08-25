@@ -21,6 +21,8 @@ V0 scope:
 - Decode status packet v3.
 - Show the selected butterfly, MAC suffix, connection state, temperature,
   humidity, and alert dots on the LVGL 9 round-screen status page.
+- Read CST816 touch gestures for device switching, brightness adjustment, and
+  manual status refresh.
 
 Papillon Nest should remain a separate ESP-IDF project from the butterfly firmware.
 
@@ -45,3 +47,9 @@ Serial logs remain the first diagnostic surface for BLE behavior, while the
 round-screen LVGL page renders the current device snapshot. BLE callbacks do not
 call LVGL directly; `nest_ui.*` reads the device store and updates the screen on
 its own timer.
+
+V0.1 touch behavior:
+
+- Swipe left / right switches the selected butterfly.
+- Swipe up / down adjusts the selected butterfly brightness.
+- Tap, double tap, or long press refreshes the selected butterfly status.

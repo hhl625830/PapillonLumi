@@ -165,6 +165,34 @@ void nest_device_store_set_current(uint8_t slot)
     }
 }
 
+bool nest_device_store_select_next(int8_t direction)
+{
+    if (direction == 0) {
+        return false;
+    }
+
+    uint8_t current_slot = 0;
+    const nest_device_t *current = nest_device_store_current();
+    if (current) {
+        current_slot = current->slot;
+    }
+
+    for (uint8_t offset = 1; offset <= CONFIG_PAPILLON_NEST_MAX_DEVICES; ++offset) {
+        int16_t signed_slot = (int16_t)current_slot + (direction > 0 ? offset : -offset);
+        while (signed_slot < 0) {
+            signed_slot += CONFIG_PAPILLON_NEST_MAX_DEVICES;
+        }
+        uint8_t slot = (uint8_t)(signed_slot % CONFIG_PAPILLON_NEST_MAX_DEVICES);
+        if (s_devices[slot].in_use) {
+            s_current_slot = slot;
+            s_current_slot_valid = true;
+            return slot != current_slot;
+        }
+    }
+
+    return false;
+}
+
 void nest_device_store_mark_connecting(const ble_addr_t *addr)
 {
     nest_device_t *device = nest_device_store_find_by_addr(addr);

@@ -47,6 +47,7 @@
 #define NEST_TCA9554_INPUT_REG 0x00
 #define NEST_TCA9554_OUTPUT_REG 0x01
 #define NEST_TCA9554_CONFIG_REG 0x03
+#define NEST_TCA9554_EXIO_TOUCH_RST BIT(0)
 #define NEST_TCA9554_EXIO_LCD_RST BIT(1)
 
 #define NEST_LCD_BACKLIGHT_TIMER LEDC_TIMER_0
@@ -557,4 +558,12 @@ void nest_lcd_unlock(void)
 lv_display_t *nest_lcd_display(void)
 {
     return s_display;
+}
+
+esp_err_t nest_lcd_set_touch_reset(bool level)
+{
+    if (!s_tca9554) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return tca9554_set_bits(NEST_TCA9554_EXIO_TOUCH_RST, level);
 }

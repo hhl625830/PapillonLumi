@@ -17,6 +17,7 @@ bool nest_lcd_ready(void);
 bool nest_lcd_lock(uint32_t timeout_ms);
 void nest_lcd_unlock(void);
 lv_display_t *nest_lcd_display(void);
+esp_err_t nest_lcd_set_touch_reset(bool level);
 
 #ifdef __cplusplus
 }

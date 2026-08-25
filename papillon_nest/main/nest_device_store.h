@@ -55,6 +55,7 @@ nest_device_t *nest_device_store_first_discovered(void);
 nest_device_t *nest_device_store_current(void);
 uint8_t nest_device_store_connection_count(void);
 void nest_device_store_set_current(uint8_t slot);
+bool nest_device_store_select_next(int8_t direction);
 void nest_device_store_mark_connecting(const ble_addr_t *addr);
 void nest_device_store_mark_connected(uint16_t conn_handle, const ble_addr_t *addr);
 void nest_device_store_mark_ready(uint16_t conn_handle, uint16_t status_val_handle, uint16_t command_val_handle,

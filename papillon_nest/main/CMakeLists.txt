@@ -6,6 +6,7 @@ idf_component_register(
         "nest_papillon_protocol.c"
         "lcd_driver/esp_lcd_st77916/esp_lcd_st77916.c"
         "nest_lcd.c"
+        "nest_touch.c"
         "nest_ui.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES

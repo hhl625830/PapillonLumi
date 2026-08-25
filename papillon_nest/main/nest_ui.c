@@ -189,17 +189,17 @@ static void create_ui(void)
     lv_label_set_long_mode(s_view.device_name, LV_LABEL_LONG_DOT);
     lv_obj_align(s_view.device_name, LV_ALIGN_TOP_MID, 0, 24);
 
-    s_view.device_suffix = make_label(screen, &lv_font_montserrat_14, lv_color_hex(0x22C7B8));
+    s_view.device_suffix = make_label(screen, &lv_font_montserrat_20, lv_color_hex(0x22C7B8));
     lv_obj_set_width(s_view.device_suffix, 160);
     lv_obj_set_style_text_align(s_view.device_suffix, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_view.device_suffix, LV_LABEL_LONG_CLIP);
-    lv_obj_align(s_view.device_suffix, LV_ALIGN_TOP_MID, 0, 52);
+    lv_obj_align(s_view.device_suffix, LV_ALIGN_TOP_MID, 0, 50);
 
     s_view.temp_arc = make_arc(screen, 156, 210, lv_color_hex(0xFF6B6B));
-    lv_obj_align(s_view.temp_arc, LV_ALIGN_CENTER, -78, 8);
+    lv_obj_align(s_view.temp_arc, LV_ALIGN_CENTER, -78, -2);
 
     s_view.humidity_arc = make_arc(screen, 156, 210, lv_color_hex(0x6BB7FF));
-    lv_obj_align(s_view.humidity_arc, LV_ALIGN_CENTER, 78, 8);
+    lv_obj_align(s_view.humidity_arc, LV_ALIGN_CENTER, 78, -2);
 
     s_view.temp_value = make_label(screen, &lv_font_montserrat_24, lv_color_hex(0xF4F7FB));
     lv_obj_align_to(s_view.temp_value, s_view.temp_arc, LV_ALIGN_CENTER, 0, -6);
@@ -214,12 +214,12 @@ static void create_ui(void)
     lv_obj_align_to(s_view.humidity_dot, s_view.humidity_arc, LV_ALIGN_CENTER, 0, 46);
 
     s_view.state = make_label(screen, &lv_font_montserrat_14, lv_color_hex(0x98A2B3));
-    lv_obj_align(s_view.state, LV_ALIGN_BOTTOM_MID, 0, -44);
+    lv_obj_align(s_view.state, LV_ALIGN_BOTTOM_MID, 0, -58);
 
     int32_t start_x = -((CONFIG_PAPILLON_NEST_MAX_DEVICES - 1) * 22) / 2;
     for (uint8_t i = 0; i < CONFIG_PAPILLON_NEST_MAX_DEVICES; ++i) {
         s_view.slot_dots[i] = make_dot(screen, 10);
-        lv_obj_align(s_view.slot_dots[i], LV_ALIGN_BOTTOM_MID, start_x + i * 22, -22);
+        lv_obj_align(s_view.slot_dots[i], LV_ALIGN_BOTTOM_MID, start_x + i * 22, -36);
     }
 }
 
@@ -269,7 +269,7 @@ static void render_slot_dots(uint8_t selected_slot)
         bool in_use = device && device->in_use;
         set_slot_dot(s_view.slot_dots[i], in_use, in_use && i == selected_slot, device_temperature_alert(device),
                      device_humidity_alert(device), slot_color(i));
-        lv_obj_align(s_view.slot_dots[i], LV_ALIGN_BOTTOM_MID, start_x + i * 22, -22);
+        lv_obj_align(s_view.slot_dots[i], LV_ALIGN_BOTTOM_MID, start_x + i * 22, -36);
     }
 }
 
