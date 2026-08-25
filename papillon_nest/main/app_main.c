@@ -13,20 +13,17 @@
 
 static const char *TAG = "papillon_nest";
 
-#define NEST_MAIN_LOOP_PERIOD_MS 50
+#define NEST_MAIN_LOOP_PERIOD_MS 20
 #define NEST_STATUS_REFRESH_PERIOD_MS 5000
-#define NEST_BRIGHTNESS_STEP 24
+#define NEST_TOUCH_TAP_MAX_PX 22
+#define NEST_TOUCH_LONG_PRESS_MS 700
 
-static uint8_t clamp_brightness_step(uint8_t current, int16_t delta)
+static bool s_brightness_dragging;
+static bool s_swipe_active;
+
+static uint16_t abs_diff_u16(uint16_t a, uint16_t b)
 {
-    int16_t next = (int16_t)current + delta;
-    if (next < 8) {
-        return 8;
-    }
-    if (next > 255) {
-        return 255;
-    }
-    return (uint8_t)next;
+    return a > b ? a - b : b - a;
 }
 
 static void request_status_if_ready(void)
@@ -37,46 +34,137 @@ static void request_status_if_ready(void)
     }
 }
 
+static bool is_tap_release(const nest_touch_event_t *event)
+{
+    return event && event->duration_ms < NEST_TOUCH_LONG_PRESS_MS &&
+           abs_diff_u16(event->x, event->start_x) <= NEST_TOUCH_TAP_MAX_PX &&
+           abs_diff_u16(event->y, event->start_y) <= NEST_TOUCH_TAP_MAX_PX;
+}
+
+static void send_current_effect(const nest_ui_light_effect_t *effect)
+{
+    if (!effect) {
+        return;
+    }
+
+    esp_err_t ret = nest_ble_central_send_current_simple(effect->command_id);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "set current effect mode=%u command=0x%02x", effect->mode, effect->command_id);
+        request_status_if_ready();
+    } else if (ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "set current effect failed: %s", esp_err_to_name(ret));
+    }
+}
+
+static void send_current_color(const nest_ui_light_color_t *color)
+{
+    if (!color) {
+        return;
+    }
+
+    esp_err_t ret = nest_ble_central_set_current_color(color->r, color->g, color->b);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "set current color #%02x%02x%02x", color->r, color->g, color->b);
+        request_status_if_ready();
+    } else if (ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "set current color failed: %s", esp_err_to_name(ret));
+    }
+}
+
+static void send_current_brightness(uint8_t brightness)
+{
+    esp_err_t ret = nest_ble_central_set_current_brightness(brightness);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "set current brightness %u", brightness);
+        request_status_if_ready();
+    } else if (ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "set current brightness failed: %s", esp_err_to_name(ret));
+    }
+}
+
 static void handle_touch_event(const nest_touch_event_t *event)
 {
     if (!event || event->type == NEST_TOUCH_EVENT_NONE) {
         return;
     }
 
-    nest_device_t *current = nest_device_store_current();
-
     switch (event->type) {
-    case NEST_TOUCH_EVENT_SWIPE_LEFT:
-        if (nest_device_store_select_next(1)) {
-            ESP_LOGI(TAG, "selected next butterfly");
-            nest_ui_show_device_snapshot();
+    case NEST_TOUCH_EVENT_DOWN: {
+        uint8_t index = 0;
+        if (nest_ui_control_at(event->x, event->y, &index) == NEST_UI_CONTROL_BRIGHTNESS) {
+            uint8_t brightness = nest_ui_brightness_from_point(event->x, event->y);
+            s_brightness_dragging = true;
+            nest_ui_set_light_brightness(brightness);
+        }
+        break;
+    }
+
+    case NEST_TOUCH_EVENT_MOVE:
+        if (s_brightness_dragging) {
+            uint8_t brightness = nest_ui_brightness_from_point(event->x, event->y);
+            nest_ui_set_light_brightness(brightness);
+        }
+        break;
+
+    case NEST_TOUCH_EVENT_UP: {
+        if (s_swipe_active) {
+            s_swipe_active = false;
+            s_brightness_dragging = false;
+            break;
+        }
+
+        if (s_brightness_dragging) {
+            s_brightness_dragging = false;
+            send_current_brightness(nest_ui_get_light_brightness());
+            break;
+        }
+
+        if ((nest_ui_get_page() == NEST_UI_PAGE_EFFECT || nest_ui_get_page() == NEST_UI_PAGE_COLOR) &&
+            is_tap_release(event)) {
+            uint8_t index = 0;
+            nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
+            if (control == NEST_UI_CONTROL_EFFECT) {
+                send_current_effect(nest_ui_select_light_effect(index));
+            } else if (control == NEST_UI_CONTROL_COLOR) {
+                send_current_color(nest_ui_select_light_color(index));
+            } else {
+                request_status_if_ready();
+                nest_ui_show_device_snapshot();
+            }
+        } else if (nest_ui_get_page() == NEST_UI_PAGE_ENV && is_tap_release(event)) {
             request_status_if_ready();
+            nest_ui_show_device_snapshot();
+        }
+        break;
+    }
+
+    case NEST_TOUCH_EVENT_SWIPE_LEFT:
+        if (!s_brightness_dragging) {
+            s_swipe_active = true;
+            nest_ui_next_page(1);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_RIGHT:
-        if (nest_device_store_select_next(-1)) {
-            ESP_LOGI(TAG, "selected previous butterfly");
-            nest_ui_show_device_snapshot();
-            request_status_if_ready();
+        if (!s_brightness_dragging) {
+            s_swipe_active = true;
+            nest_ui_next_page(-1);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_UP:
-    case NEST_TOUCH_EVENT_SWIPE_DOWN: {
-        if (!current || !current->has_status) {
-            break;
-        }
-        uint8_t brightness =
-            clamp_brightness_step(current->status.brightness,
-                                  event->type == NEST_TOUCH_EVENT_SWIPE_UP ? NEST_BRIGHTNESS_STEP :
-                                                                               -NEST_BRIGHTNESS_STEP);
-        ESP_LOGI(TAG, "set current brightness %u", brightness);
-        if (nest_ble_central_set_current_brightness(brightness) == ESP_OK) {
-            request_status_if_ready();
+        if (!s_brightness_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
+            s_swipe_active = true;
+            send_current_effect(nest_ui_select_next_light_effect(1));
         }
         break;
-    }
+
+    case NEST_TOUCH_EVENT_SWIPE_DOWN:
+        if (!s_brightness_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
+            s_swipe_active = true;
+            send_current_effect(nest_ui_select_next_light_effect(-1));
+        }
+        break;
 
     case NEST_TOUCH_EVENT_SINGLE_CLICK:
     case NEST_TOUCH_EVENT_DOUBLE_CLICK:
@@ -114,6 +202,7 @@ void app_main(void)
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (now_ms - last_status_refresh_ms >= NEST_STATUS_REFRESH_PERIOD_MS) {
             nest_ui_show_device_snapshot();
+            (void)nest_ble_central_start_scan();
             request_status_if_ready();
             last_status_refresh_ms = now_ms;
         }

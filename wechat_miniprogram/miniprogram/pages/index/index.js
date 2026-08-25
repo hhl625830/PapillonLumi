@@ -10,7 +10,16 @@ const COMMANDS = {
   rainbow: [0x04],
   requestStatus: [0x07],
   demo: [0x08],
-  default: [0x09]
+  default: [0x09],
+  planetMercury: [0x0e],
+  planetVenus: [0x0f],
+  planetEarth: [0x10],
+  planetMars: [0x11],
+  planetJupiter: [0x12],
+  planetSaturn: [0x13],
+  planetUranus: [0x14],
+  planetNeptune: [0x15],
+  planetPluto: [0x16]
 }
 
 const MODE_TEXT = {
@@ -19,7 +28,16 @@ const MODE_TEXT = {
   2: '逐颗扫描',
   3: '彩虹',
   4: '演示',
-  5: '九星呼吸'
+  5: '九星呼吸',
+  6: '水星',
+  7: '金星',
+  8: '地球',
+  9: '火星',
+  10: '木星',
+  11: '土星',
+  12: '天王星',
+  13: '海王星',
+  14: '冥王星'
 }
 
 const PLANET_GLOW_SEQUENCE = [
@@ -60,7 +78,16 @@ const EFFECT_OPTIONS = [
   { command: 'full', mode: 1, name: '展翼', desc: '双翼全亮', dots: [sceneDot('月白', '#ffffff'), sceneDot('银白', '#f7f9fc'), sceneDot('暖白', '#fff8ec')] },
   { command: 'scan', mode: 2, name: '巡游', desc: '逐颗编号', dots: [sceneDot('暮蓝', '#172033'), sceneDot('雾灰', '#7b8493'), sceneDot('珊瑚', '#ff6b7a')] },
   { command: 'rainbow', mode: 3, name: '流彩', desc: '彩虹流动', dots: [sceneDot('红', '#ff3b4f'), sceneDot('橙', '#ffbe3d'), sceneDot('绿', '#38d66b'), sceneDot('青', '#34d9ef'), sceneDot('蓝', '#426dff'), sceneDot('紫', '#a64cff')] },
-  { command: 'demo', mode: 4, name: '飞舞', desc: '演示灯效', dots: [sceneDot('左翼', '#ff6b7a'), sceneDot('右翼', '#2dcdb5'), sceneDot('星光', '#a878ff')] }
+  { command: 'demo', mode: 4, name: '飞舞', desc: '演示灯效', dots: [sceneDot('左翼', '#ff6b7a'), sceneDot('右翼', '#2dcdb5'), sceneDot('星光', '#a878ff')] },
+  { command: 'planetMercury', mode: 6, name: '水星', desc: '银灰轨迹', dots: [sceneDot('水星', '#a4aebc')] },
+  { command: 'planetVenus', mode: 7, name: '金星', desc: '暖金呼吸', dots: [sceneDot('金星', '#ffdd9a')] },
+  { command: 'planetEarth', mode: 8, name: '地球', desc: '蓝色环行', dots: [sceneDot('地球', '#529cff')] },
+  { command: 'planetMars', mode: 9, name: '火星', desc: '珊瑚脉冲', dots: [sceneDot('火星', '#ff6f4e')] },
+  { command: 'planetJupiter', mode: 10, name: '木星', desc: '琥珀慢行', dots: [sceneDot('木星', '#ffb86f')] },
+  { command: 'planetSaturn', mode: 11, name: '土星', desc: '沙金光环', dots: [sceneDot('土星', '#eece8e')] },
+  { command: 'planetUranus', mode: 12, name: '天王星', desc: '青色掠过', dots: [sceneDot('天王星', '#68e1da')] },
+  { command: 'planetNeptune', mode: 13, name: '海王星', desc: '深蓝慢闪', dots: [sceneDot('海王星', '#4c76ff')] },
+  { command: 'planetPluto', mode: 14, name: '冥王星', desc: '紫色微光', dots: [sceneDot('冥王星', '#be96ff')] }
 ]
 
 const MODE_BY_COMMAND = {
@@ -69,11 +96,21 @@ const MODE_BY_COMMAND = {
   full: 1,
   scan: 2,
   rainbow: 3,
-  demo: 4
+  demo: 4,
+  planetMercury: 6,
+  planetVenus: 7,
+  planetEarth: 8,
+  planetMars: 9,
+  planetJupiter: 10,
+  planetSaturn: 11,
+  planetUranus: 12,
+  planetNeptune: 13,
+  planetPluto: 14
 }
 
 const RAINBOW_FRAME_MS = 60
 const DEMO_FRAME_MS = 120
+const PLANET_FRAME_MS = 90
 const DEFAULT_FRAME_MS = 80
 const DEFAULT_BREATH_FRAMES = 96
 const DEFAULT_BREATH_HALF_FRAMES = DEFAULT_BREATH_FRAMES / 2
@@ -114,6 +151,11 @@ const HUMIDITY_ALERT_COLORS = [
   { upper: 80, color: { r: 46, g: 140, b: 255 } },
   { upper: Infinity, color: { r: 0, g: 52, b: 210 } }
 ]
+
+const PLANET_BREATH_MIN = [18, 24, 20, 22, 18, 16, 18, 16, 14]
+const PLANET_BREATH_MAX = [108, 142, 132, 148, 120, 112, 126, 118, 104]
+const PLANET_SPEED = [5, 4, 3, 4, 2, 2, 3, 2, 1]
+const PLANET_TAIL = [2, 3, 4, 3, 5, 5, 4, 5, 3]
 
 const CONTROL_SCOPES = {
   active: 'active',
@@ -476,10 +518,41 @@ function defaultBreathState(frame) {
   }
 }
 
+function planetIndexFromMode(mode) {
+  return mode >= 6 && mode <= 14 ? mode - 6 : -1
+}
+
+function planetLedState(mode, side, index, frame, brightness) {
+  const planetIndex = planetIndexFromMode(mode)
+  const planet = PLANET_GLOW_SEQUENCE[planetIndex]
+  const wave = triangleWave(frame + planetIndex * 7, 64)
+  const baseValue = PLANET_BREATH_MIN[planetIndex] +
+    Math.round((PLANET_BREATH_MAX[planetIndex] - PLANET_BREATH_MIN[planetIndex]) * wave / 255)
+  let color = scaleRgbValue(planet, baseValue)
+
+  const headA = (frame * PLANET_SPEED[planetIndex] + planetIndex) % LED_COUNT_PER_WING
+  const headB = (LED_COUNT_PER_WING - 1) -
+    ((frame * PLANET_SPEED[planetIndex] + planetIndex * 2) % LED_COUNT_PER_WING)
+  const tail = PLANET_TAIL[planetIndex]
+
+  for (let i = 0; i <= tail; i += 1) {
+    const value = 255 - Math.round(i * 150 / (tail + 1))
+    const indexA = (headA + LED_COUNT_PER_WING - i) % LED_COUNT_PER_WING
+    const indexB = (headB + i) % LED_COUNT_PER_WING
+    if ((side === 'A' && index === indexA) || (side === 'B' && index === indexB)) {
+      color = scaleRgbValue(planet, value)
+      break
+    }
+  }
+
+  return { color: scaleRgb(color, brightness), active: true }
+}
+
 function planetOrbitState(mode, frame) {
-  const active = mode === 5
-  const breath = active ? defaultBreathState(frame) : null
-  const current = breath ? breath.planet : null
+  const planetIndex = planetIndexFromMode(mode)
+  const active = mode === 5 || planetIndex >= 0
+  const breath = mode === 5 ? defaultBreathState(frame) : null
+  const current = breath ? breath.planet : (planetIndex >= 0 ? PLANET_GLOW_SEQUENCE[planetIndex] : null)
 
   return {
     planetOrbitActive: active,
@@ -489,7 +562,7 @@ function planetOrbitState(mode, frame) {
       name: planet.name,
       icon: planetIconPath(planet.slug),
       style: planetNameStyle(planet),
-      active: !!breath && index === breath.colorIndex
+      active: (!!breath && index === breath.colorIndex) || planetIndex === index
     }))
   }
 }
@@ -1715,6 +1788,9 @@ Page({
     if (mode === 5) {
       return frameFromElapsed(this.data.effectStartedAt, DEFAULT_FRAME_MS)
     }
+    if (planetIndexFromMode(mode) >= 0) {
+      return frameFromElapsed(this.data.effectStartedAt, PLANET_FRAME_MS)
+    }
     return this.data.simFrame || 0
   },
 
@@ -1767,6 +1843,10 @@ Page({
       const active = (index + frame) % 3 === 0
       const sideShift = side === 'A' ? 0 : 180
       return { color: scaleRgb(active ? hsvToRgb((frame * 6 + index * 12 + sideShift) % 360, 100, 100) : offColor, active ? brightness : 70), active }
+    }
+
+    if (planetIndexFromMode(mode) >= 0) {
+      return planetLedState(mode, side, index, frame, brightness)
     }
 
     const color = defaultBreathState(frame).color
@@ -2114,5 +2194,14 @@ const MODE_TEXT_BY_COMMAND = {
   full: '白光全亮',
   scan: '逐颗扫描',
   rainbow: '彩虹',
-  demo: '演示灯效'
+  demo: '演示灯效',
+  planetMercury: '水星',
+  planetVenus: '金星',
+  planetEarth: '地球',
+  planetMars: '火星',
+  planetJupiter: '木星',
+  planetSaturn: '土星',
+  planetUranus: '天王星',
+  planetNeptune: '海王星',
+  planetPluto: '冥王星'
 }

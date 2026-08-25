@@ -11,6 +11,9 @@ extern "C" {
 
 typedef enum {
     NEST_TOUCH_EVENT_NONE = 0,
+    NEST_TOUCH_EVENT_DOWN,
+    NEST_TOUCH_EVENT_MOVE,
+    NEST_TOUCH_EVENT_UP,
     NEST_TOUCH_EVENT_SWIPE_UP,
     NEST_TOUCH_EVENT_SWIPE_DOWN,
     NEST_TOUCH_EVENT_SWIPE_LEFT,
@@ -24,6 +27,9 @@ typedef struct {
     nest_touch_event_type_t type;
     uint16_t x;
     uint16_t y;
+    uint16_t start_x;
+    uint16_t start_y;
+    uint32_t duration_ms;
     uint8_t points;
 } nest_touch_event_t;
 

@@ -48,6 +48,15 @@ size_t nest_papillon_encode_simple_command(nest_papillon_command_id_t id, uint8_
     case NEST_PAPILLON_CMD_REQUEST_STATUS:
     case NEST_PAPILLON_CMD_DEMO:
     case NEST_PAPILLON_CMD_DEFAULT:
+    case NEST_PAPILLON_CMD_PLANET_MERCURY:
+    case NEST_PAPILLON_CMD_PLANET_VENUS:
+    case NEST_PAPILLON_CMD_PLANET_EARTH:
+    case NEST_PAPILLON_CMD_PLANET_MARS:
+    case NEST_PAPILLON_CMD_PLANET_JUPITER:
+    case NEST_PAPILLON_CMD_PLANET_SATURN:
+    case NEST_PAPILLON_CMD_PLANET_URANUS:
+    case NEST_PAPILLON_CMD_PLANET_NEPTUNE:
+    case NEST_PAPILLON_CMD_PLANET_PLUTO:
         out[0] = (uint8_t)id;
         return 1;
 

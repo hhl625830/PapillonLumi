@@ -21,8 +21,8 @@ V0 scope:
 - Decode status packet v3.
 - Show the selected butterfly, MAC suffix, connection state, temperature,
   humidity, and alert dots on the LVGL 9 round-screen status page.
-- Read CST816 touch gestures for device switching, brightness adjustment, and
-  manual status refresh.
+- Read CST816 touch gestures and raw coordinates for page switching, light
+  scene control, quick color control, and brightness ring control.
 
 Papillon Nest should remain a separate ESP-IDF project from the butterfly firmware.
 
@@ -48,8 +48,39 @@ round-screen LVGL page renders the current device snapshot. BLE callbacks do not
 call LVGL directly; `nest_ui.*` reads the device store and updates the screen on
 its own timer.
 
-V0.1 touch behavior:
+V0.4 touch behavior:
 
-- Swipe left / right switches the selected butterfly.
-- Swipe up / down adjusts the selected butterfly brightness.
-- Tap, double tap, or long press refreshes the selected butterfly status.
+- Page 1 shows a watch-face style temperature and humidity status view.
+- Page 2 controls butterfly light effects with nine planet selectors.
+- Page 3 controls quick color and brightness only.
+- Swipe left / right cycles through the three pages.
+- On the effect page, tap a planet to send its matching planet effect command.
+- On the effect page, swipe up / down cycles the planet effect.
+- On the color page, tap the bottom dots to send the mini-program quick colors.
+- On the color page, drag the brightness ring; releasing sends command
+  `06 <brightness>`.
+- Tap on the environment page refreshes the selected butterfly status.
+- Boot shows a lightweight LVGL butterfly fly-through animation before the
+  current page remains active.
+
+V0.4 keeps the existing BLE command bytes and extends the simple command range
+for nine planet effects:
+
+- `01`: off
+- `02`: full white
+- `03`: scan
+- `04`: rainbow
+- `05 RR GG BB`: set color
+- `06 XX`: set brightness
+- `07`: request status
+- `08`: demo
+- `09`: default
+- `0E`: Mercury planet effect
+- `0F`: Venus planet effect
+- `10`: Earth planet effect
+- `11`: Mars planet effect
+- `12`: Jupiter planet effect
+- `13`: Saturn planet effect
+- `14`: Uranus planet effect
+- `15`: Neptune planet effect
+- `16`: Pluto planet effect

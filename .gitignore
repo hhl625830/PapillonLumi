@@ -8,6 +8,7 @@
 
 # ESP-IDF generated files. sdkconfig may contain local settings.
 papillon/build/
+papillon/build_v6_0_2/
 papillon/managed_components/
 papillon/dependencies.lock
 papillon/sdkconfig

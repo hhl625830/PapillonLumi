@@ -19,6 +19,7 @@
 #define NEST_TOUCH_ADDR 0x15
 
 #define CST816_REG_GESTURE_ID 0x01
+#define CST816_REG_TOUCH_DATA 0x02
 #define CST816_REG_VERSION 0x15
 #define CST816_REG_CHIP_ID 0xA7
 #define CST816_REG_DIS_AUTO_SLEEP 0xFE
@@ -28,11 +29,11 @@
 #define CST816_GESTURE_SWIPE_DOWN 0x02
 #define CST816_GESTURE_SWIPE_LEFT 0x03
 #define CST816_GESTURE_SWIPE_RIGHT 0x04
-#define CST816_GESTURE_SINGLE_CLICK 0x05
-#define CST816_GESTURE_DOUBLE_CLICK 0x0B
-#define CST816_GESTURE_LONG_PRESS 0x0C
 
+#define NEST_TOUCH_POLL_PERIOD_MS 20
 #define NEST_TOUCH_DEBOUNCE_MS 120
+#define NEST_TOUCH_SWIPE_MIN_PX 36
+#define NEST_TOUCH_MOVE_MIN_PX 2
 
 static const char *TAG = "nest_touch";
 
@@ -42,6 +43,31 @@ static volatile bool s_touch_irq;
 static bool s_ready;
 static nest_touch_event_type_t s_last_type;
 static int64_t s_last_event_ms;
+static int64_t s_last_poll_ms;
+static int64_t s_down_ms;
+static int64_t s_release_ms;
+static uint16_t s_down_x;
+static uint16_t s_down_y;
+static uint16_t s_last_x;
+static uint16_t s_last_y;
+static uint16_t s_min_x;
+static uint16_t s_max_x;
+static uint16_t s_min_y;
+static uint16_t s_max_y;
+static bool s_pressed;
+static bool s_release_pending;
+static bool s_swipe_emitted;
+static bool s_read_error_logged;
+static bool s_first_sample_logged;
+static uint16_t s_last_move_x;
+static uint16_t s_last_move_y;
+
+typedef struct {
+    bool pressed;
+    uint16_t x;
+    uint16_t y;
+    uint8_t points;
+} touch_sample_t;
 
 static void IRAM_ATTR touch_isr(void *arg)
 {
@@ -60,6 +86,48 @@ static esp_err_t touch_write_reg(uint8_t reg, uint8_t value)
     return i2c_master_transmit(s_touch_dev, payload, sizeof(payload), 100);
 }
 
+static esp_err_t read_touch_gesture(uint8_t *gesture)
+{
+    return touch_read_reg(CST816_REG_GESTURE_ID, gesture, 1);
+}
+
+static uint16_t abs_diff_u16(uint16_t a, uint16_t b)
+{
+    return a > b ? a - b : b - a;
+}
+
+static void reset_trace(uint16_t x, uint16_t y)
+{
+    s_down_x = x;
+    s_down_y = y;
+    s_last_x = x;
+    s_last_y = y;
+    s_min_x = x;
+    s_max_x = x;
+    s_min_y = y;
+    s_max_y = y;
+    s_last_move_x = x;
+    s_last_move_y = y;
+}
+
+static void update_trace(uint16_t x, uint16_t y)
+{
+    s_last_x = x;
+    s_last_y = y;
+    if (x < s_min_x) {
+        s_min_x = x;
+    }
+    if (x > s_max_x) {
+        s_max_x = x;
+    }
+    if (y < s_min_y) {
+        s_min_y = y;
+    }
+    if (y > s_max_y) {
+        s_max_y = y;
+    }
+}
+
 static nest_touch_event_type_t map_gesture(uint8_t gesture)
 {
     switch (gesture) {
@@ -71,16 +139,76 @@ static nest_touch_event_type_t map_gesture(uint8_t gesture)
         return NEST_TOUCH_EVENT_SWIPE_LEFT;
     case CST816_GESTURE_SWIPE_RIGHT:
         return NEST_TOUCH_EVENT_SWIPE_RIGHT;
-    case CST816_GESTURE_SINGLE_CLICK:
-        return NEST_TOUCH_EVENT_SINGLE_CLICK;
-    case CST816_GESTURE_DOUBLE_CLICK:
-        return NEST_TOUCH_EVENT_DOUBLE_CLICK;
-    case CST816_GESTURE_LONG_PRESS:
-        return NEST_TOUCH_EVENT_LONG_PRESS;
     case CST816_GESTURE_NONE:
     default:
         return NEST_TOUCH_EVENT_NONE;
     }
+}
+
+static esp_err_t read_touch_sample(touch_sample_t *sample)
+{
+    uint8_t data[5] = { 0 };
+    ESP_RETURN_ON_ERROR(touch_read_reg(CST816_REG_TOUCH_DATA, data, sizeof(data)), TAG, "read CST816 touch data failed");
+
+    uint8_t points = data[0] & 0x0F;
+    sample->pressed = points > 0;
+    sample->points = points > 1 ? 1 : points;
+    sample->x = (uint16_t)(((uint16_t)(data[1] & 0x0F) << 8) | data[2]);
+    sample->y = (uint16_t)(((uint16_t)(data[3] & 0x0F) << 8) | data[4]);
+
+    return ESP_OK;
+}
+
+static nest_touch_event_type_t classify_swipe(void)
+{
+    uint16_t range_x = s_max_x - s_min_x;
+    uint16_t range_y = s_max_y - s_min_y;
+
+    if (range_x < NEST_TOUCH_SWIPE_MIN_PX && range_y < NEST_TOUCH_SWIPE_MIN_PX) {
+        return NEST_TOUCH_EVENT_NONE;
+    }
+
+    if (range_x >= range_y) {
+        uint16_t right = abs_diff_u16(s_max_x, s_down_x);
+        uint16_t left = abs_diff_u16(s_min_x, s_down_x);
+        return right >= left ? NEST_TOUCH_EVENT_SWIPE_RIGHT : NEST_TOUCH_EVENT_SWIPE_LEFT;
+    }
+
+    uint16_t down = abs_diff_u16(s_max_y, s_down_y);
+    uint16_t up = abs_diff_u16(s_min_y, s_down_y);
+    return down >= up ? NEST_TOUCH_EVENT_SWIPE_DOWN : NEST_TOUCH_EVENT_SWIPE_UP;
+}
+
+static bool emit_touch_event(nest_touch_event_t *event, nest_touch_event_type_t type, uint16_t x, uint16_t y,
+                             uint8_t points, int64_t now_ms)
+{
+    if (type == NEST_TOUCH_EVENT_NONE) {
+        return false;
+    }
+
+    bool stream_event =
+        type == NEST_TOUCH_EVENT_DOWN || type == NEST_TOUCH_EVENT_MOVE || type == NEST_TOUCH_EVENT_UP;
+    if (!stream_event && type == s_last_type && now_ms - s_last_event_ms < NEST_TOUCH_DEBOUNCE_MS) {
+        return false;
+    }
+
+    event->type = type;
+    event->x = x;
+    event->y = y;
+    event->start_x = s_down_x;
+    event->start_y = s_down_y;
+    event->duration_ms = now_ms > s_down_ms ? (uint32_t)(now_ms - s_down_ms) : 0;
+    event->points = points;
+    if (!stream_event) {
+        s_last_type = type;
+        s_last_event_ms = now_ms;
+    }
+
+    if (type != NEST_TOUCH_EVENT_MOVE) {
+        ESP_LOGI(TAG, "touch event=%s x=%u y=%u points=%u", nest_touch_event_name(type), event->x, event->y,
+                 event->points);
+    }
+    return true;
 }
 
 esp_err_t nest_touch_init(void)
@@ -125,7 +253,7 @@ esp_err_t nest_touch_init(void)
                  chip_info[1], chip_info[2]);
     }
 
-    (void)touch_write_reg(CST816_REG_DIS_AUTO_SLEEP, 10);
+    (void)touch_write_reg(CST816_REG_DIS_AUTO_SLEEP, 1);
 
     gpio_config_t int_config = {
         .pin_bit_mask = 1ULL << NEST_TOUCH_PIN_INT,
@@ -136,15 +264,18 @@ esp_err_t nest_touch_init(void)
     };
     ESP_RETURN_ON_ERROR(gpio_config(&int_config), TAG, "configure touch INT failed");
 
-    esp_err_t isr_ret = gpio_install_isr_service(0);
-    if (isr_ret != ESP_OK && isr_ret != ESP_ERR_INVALID_STATE) {
-        ESP_RETURN_ON_ERROR(isr_ret, TAG, "install GPIO ISR service failed");
+    esp_err_t ret_isr = gpio_install_isr_service(0);
+    if (ret_isr != ESP_OK && ret_isr != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "GPIO ISR service unavailable: %s; touch will use polling", esp_err_to_name(ret_isr));
+    } else {
+        ret_isr = gpio_isr_handler_add(NEST_TOUCH_PIN_INT, touch_isr, NULL);
+        if (ret_isr != ESP_OK) {
+            ESP_LOGW(TAG, "touch INT handler unavailable: %s; touch will use polling", esp_err_to_name(ret_isr));
+        }
     }
-    ESP_RETURN_ON_ERROR(gpio_isr_handler_add(NEST_TOUCH_PIN_INT, touch_isr, NULL), TAG,
-                        "add touch ISR handler failed");
 
     s_ready = true;
-    ESP_LOGI(TAG, "CST816 touch ready on SDA=%d SCL=%d INT=%d", NEST_TOUCH_PIN_SDA, NEST_TOUCH_PIN_SCL,
+    ESP_LOGI(TAG, "CST816 touch ready on SDA=%d SCL=%d INT=%d with raw polling", NEST_TOUCH_PIN_SDA, NEST_TOUCH_PIN_SCL,
              NEST_TOUCH_PIN_INT);
     return ESP_OK;
 }
@@ -154,46 +285,104 @@ bool nest_touch_poll(nest_touch_event_t *event)
     if (event) {
         memset(event, 0, sizeof(*event));
     }
-    if (!s_ready || !event || !s_touch_irq) {
-        return false;
-    }
-
-    s_touch_irq = false;
-
-    uint8_t buf[6] = { 0 };
-    if (touch_read_reg(CST816_REG_GESTURE_ID, buf, sizeof(buf)) != ESP_OK) {
-        return false;
-    }
-
-    nest_touch_event_type_t type = map_gesture(buf[0]);
-    uint8_t points = buf[1];
-    if (type == NEST_TOUCH_EVENT_NONE && points == 0) {
+    if (!s_ready || !event) {
         return false;
     }
 
     int64_t now_ms = esp_timer_get_time() / 1000;
-    if (type != NEST_TOUCH_EVENT_NONE && type == s_last_type && now_ms - s_last_event_ms < NEST_TOUCH_DEBOUNCE_MS) {
+    if (!s_touch_irq && now_ms - s_last_poll_ms < NEST_TOUCH_POLL_PERIOD_MS) {
+        return false;
+    }
+    s_touch_irq = false;
+    s_last_poll_ms = now_ms;
+
+    touch_sample_t sample = { 0 };
+    esp_err_t ret = read_touch_sample(&sample);
+    if (ret != ESP_OK) {
+        if (!s_read_error_logged) {
+            ESP_LOGW(TAG, "CST816 touch read failed: %s", esp_err_to_name(ret));
+            s_read_error_logged = true;
+        }
+        return false;
+    }
+    s_read_error_logged = false;
+    if (!s_first_sample_logged) {
+        ESP_LOGI(TAG, "CST816 first raw sample points=%u x=%u y=%u int=%d", sample.points, sample.x, sample.y,
+                 gpio_get_level(NEST_TOUCH_PIN_INT));
+        s_first_sample_logged = true;
+    }
+
+    if (sample.pressed) {
+        if (!s_pressed) {
+            s_pressed = true;
+            s_down_ms = now_ms;
+            reset_trace(sample.x, sample.y);
+            ESP_LOGI(TAG, "touch down x=%u y=%u points=%u", sample.x, sample.y, sample.points);
+            return emit_touch_event(event, NEST_TOUCH_EVENT_DOWN, sample.x, sample.y, sample.points, now_ms);
+        } else {
+            update_trace(sample.x, sample.y);
+        }
+        s_release_pending = false;
+
+        uint8_t gesture = CST816_GESTURE_NONE;
+        if (!s_swipe_emitted && read_touch_gesture(&gesture) == ESP_OK) {
+            nest_touch_event_type_t gesture_type = map_gesture(gesture);
+            if (gesture_type != NEST_TOUCH_EVENT_NONE) {
+                s_swipe_emitted = true;
+                ESP_LOGI(TAG, "touch hw gesture=0x%02x", gesture);
+                return emit_touch_event(event, gesture_type, sample.x, sample.y, sample.points, now_ms);
+            }
+        }
+
+        if (!s_swipe_emitted) {
+            nest_touch_event_type_t swipe = classify_swipe();
+            if (swipe != NEST_TOUCH_EVENT_NONE) {
+                s_swipe_emitted = true;
+                ESP_LOGI(TAG, "touch swipe trace start=(%u,%u) end=(%u,%u) range=(%u,%u)", s_down_x, s_down_y,
+                         s_last_x, s_last_y, s_max_x - s_min_x, s_max_y - s_min_y);
+                return emit_touch_event(event, swipe, s_last_x, s_last_y, sample.points, now_ms);
+            }
+        }
+
+        if (abs_diff_u16(sample.x, s_last_move_x) >= NEST_TOUCH_MOVE_MIN_PX ||
+            abs_diff_u16(sample.y, s_last_move_y) >= NEST_TOUCH_MOVE_MIN_PX) {
+            s_last_move_x = sample.x;
+            s_last_move_y = sample.y;
+            return emit_touch_event(event, NEST_TOUCH_EVENT_MOVE, sample.x, sample.y, sample.points, now_ms);
+        }
+
         return false;
     }
 
-    event->type = type;
-    event->points = points;
-    event->x = (uint16_t)(((uint16_t)(buf[2] & 0x0F) << 8) | buf[3]);
-    event->y = (uint16_t)(((uint16_t)(buf[4] & 0x0F) << 8) | buf[5]);
-
-    if (type != NEST_TOUCH_EVENT_NONE) {
-        s_last_type = type;
-        s_last_event_ms = now_ms;
+    if (!s_pressed) {
+        return false;
     }
 
-    ESP_LOGI(TAG, "touch event=%s x=%u y=%u points=%u", nest_touch_event_name(type), event->x, event->y,
-             event->points);
-    return type != NEST_TOUCH_EVENT_NONE;
+    if (!s_release_pending) {
+        s_release_pending = true;
+        s_release_ms = now_ms;
+        return false;
+    }
+
+    if (now_ms == s_release_ms) {
+        return false;
+    }
+
+    s_pressed = false;
+    s_release_pending = false;
+    s_swipe_emitted = false;
+    return emit_touch_event(event, NEST_TOUCH_EVENT_UP, s_last_x, s_last_y, 0, now_ms);
 }
 
 const char *nest_touch_event_name(nest_touch_event_type_t type)
 {
     switch (type) {
+    case NEST_TOUCH_EVENT_DOWN:
+        return "down";
+    case NEST_TOUCH_EVENT_MOVE:
+        return "move";
+    case NEST_TOUCH_EVENT_UP:
+        return "up";
     case NEST_TOUCH_EVENT_SWIPE_UP:
         return "swipe_up";
     case NEST_TOUCH_EVENT_SWIPE_DOWN:

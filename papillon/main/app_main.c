@@ -22,6 +22,7 @@
 #define SCAN_FRAME_MS 180
 #define RAINBOW_FRAME_MS 60
 #define DEMO_FRAME_MS 120
+#define PLANET_FRAME_MS 90
 #define DEFAULT_FRAME_MS 80
 #define IDLE_DEFAULT_TIMEOUT_MS (5u * 60u * 1000u)
 #define DEFAULT_BREATH_FRAMES 96
@@ -85,10 +86,23 @@ typedef struct {
 static const char *TAG = "papillon_app";
 
 static void render_current_mode(void);
+static uint8_t triangle_wave_u8(uint32_t frame, uint32_t frames);
 static bool set_env_color_stop(env_color_stop_t stops[ENV_COLOR_STOP_COUNT], uint8_t index, int16_t upper_bound_x100,
                                rgb_t color);
 
 static const rgb_t s_default_galaxy_colors[] = {
+    { .r = 164, .g = 174, .b = 188 },  // Mercury
+    { .r = 255, .g = 221, .b = 154 },  // Venus
+    { .r = 82, .g = 156, .b = 255 },   // Earth
+    { .r = 255, .g = 111, .b = 78 },   // Mars
+    { .r = 255, .g = 184, .b = 111 },  // Jupiter
+    { .r = 238, .g = 206, .b = 142 },  // Saturn
+    { .r = 104, .g = 225, .b = 218 },  // Uranus
+    { .r = 76, .g = 118, .b = 255 },   // Neptune
+    { .r = 190, .g = 150, .b = 255 },  // Pluto
+};
+
+static const rgb_t s_planet_colors[] = {
     { .r = 164, .g = 174, .b = 188 },  // Mercury
     { .r = 255, .g = 221, .b = 154 },  // Venus
     { .r = 82, .g = 156, .b = 255 },   // Earth
@@ -112,6 +126,7 @@ static uint8_t s_current_led_b = INVALID_LED_INDEX;
 static size_t s_scan_index;
 static uint16_t s_rainbow_frame;
 static uint16_t s_demo_frame;
+static uint16_t s_planet_frame;
 static uint32_t s_default_frame;
 static uint32_t s_idle_elapsed_ms;
 static uint32_t s_env_alert_frame;
@@ -635,7 +650,33 @@ static void reset_effect_phase(void)
     s_scan_index = 0;
     s_rainbow_frame = 0;
     s_demo_frame = 0;
+    s_planet_frame = 0;
     s_default_frame = 0;
+}
+
+static bool mode_is_planet(papillon_ble_mode_t mode)
+{
+    return mode >= PAPILLON_BLE_MODE_PLANET_MERCURY && mode <= PAPILLON_BLE_MODE_PLANET_PLUTO;
+}
+
+static uint8_t planet_index_for_mode(papillon_ble_mode_t mode)
+{
+    if (!mode_is_planet(mode)) {
+        return 0;
+    }
+    return (uint8_t)(mode - PAPILLON_BLE_MODE_PLANET_MERCURY);
+}
+
+static bool planet_mode_for_command(papillon_ble_command_id_t command_id, papillon_ble_mode_t *mode)
+{
+    if (command_id < PAPILLON_BLE_CMD_PLANET_MERCURY || command_id > PAPILLON_BLE_CMD_PLANET_PLUTO) {
+        return false;
+    }
+    if (mode) {
+        *mode = (papillon_ble_mode_t)(PAPILLON_BLE_MODE_PLANET_MERCURY +
+                                      (command_id - PAPILLON_BLE_CMD_PLANET_MERCURY));
+    }
+    return true;
 }
 
 static void set_mode(papillon_ble_mode_t mode)
@@ -736,7 +777,13 @@ static void handle_command(const papillon_ble_command_t *command)
         break;
 
     default:
-        ESP_LOGW(TAG, "unknown command 0x%02x", command->id);
+        papillon_ble_mode_t planet_mode;
+        if (planet_mode_for_command((papillon_ble_command_id_t)command->id, &planet_mode)) {
+            set_mode(planet_mode);
+            ESP_LOGI(TAG, "command PLANET mode=%u", (unsigned)planet_mode);
+        } else {
+            ESP_LOGW(TAG, "unknown command 0x%02x", command->id);
+        }
         break;
     }
 
@@ -828,6 +875,45 @@ static void render_demo_frame(void)
     s_current_led_a = INVALID_LED_INDEX;
     s_current_led_b = INVALID_LED_INDEX;
     ++s_demo_frame;
+}
+
+static void render_planet_frame(void)
+{
+    static const uint8_t s_planet_breath_min[] = { 18, 24, 20, 22, 18, 16, 18, 16, 14 };
+    static const uint8_t s_planet_breath_max[] = { 108, 142, 132, 148, 120, 112, 126, 118, 104 };
+    static const uint8_t s_planet_speed[] = { 5, 4, 3, 4, 2, 2, 3, 2, 1 };
+    static const uint8_t s_planet_tail[] = { 2, 3, 4, 3, 5, 5, 4, 5, 3 };
+
+    uint8_t planet = planet_index_for_mode(s_mode);
+    uint8_t wave = triangle_wave_u8(s_planet_frame + planet * 7, 64);
+    uint8_t floor = s_planet_breath_min[planet];
+    uint8_t ceiling = s_planet_breath_max[planet];
+    uint8_t base_value = floor + (uint16_t)(ceiling - floor) * wave / 255;
+    rgb_t base = apply_app_brightness(scale_rgb_value(s_planet_colors[planet], base_value));
+
+    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        s_group_a[i] = base;
+        s_group_b[i] = base;
+    }
+
+    uint8_t head_a = (uint8_t)((s_planet_frame * s_planet_speed[planet] + planet) % BOARD_WS2812_LEDS_PER_GROUP);
+    uint8_t head_b =
+        (uint8_t)((BOARD_WS2812_LEDS_PER_GROUP - 1) -
+                  ((s_planet_frame * s_planet_speed[planet] + planet * 2) % BOARD_WS2812_LEDS_PER_GROUP));
+    uint8_t tail = s_planet_tail[planet];
+
+    for (uint8_t i = 0; i <= tail; ++i) {
+        uint8_t value = (uint8_t)(255 - (uint16_t)i * 150 / (tail + 1));
+        rgb_t spark = apply_app_brightness(scale_rgb_value(s_planet_colors[planet], value));
+        uint8_t index_a = (head_a + BOARD_WS2812_LEDS_PER_GROUP - i) % BOARD_WS2812_LEDS_PER_GROUP;
+        uint8_t index_b = (head_b + i) % BOARD_WS2812_LEDS_PER_GROUP;
+        s_group_a[index_a] = spark;
+        s_group_b[index_b] = spark;
+    }
+
+    s_current_led_a = head_a;
+    s_current_led_b = head_b;
+    ++s_planet_frame;
 }
 
 static void render_default_frame(void)
@@ -975,6 +1061,16 @@ static uint32_t frame_interval_ms(void)
         return RAINBOW_FRAME_MS;
     case PAPILLON_BLE_MODE_DEMO:
         return DEMO_FRAME_MS;
+    case PAPILLON_BLE_MODE_PLANET_MERCURY:
+    case PAPILLON_BLE_MODE_PLANET_VENUS:
+    case PAPILLON_BLE_MODE_PLANET_EARTH:
+    case PAPILLON_BLE_MODE_PLANET_MARS:
+    case PAPILLON_BLE_MODE_PLANET_JUPITER:
+    case PAPILLON_BLE_MODE_PLANET_SATURN:
+    case PAPILLON_BLE_MODE_PLANET_URANUS:
+    case PAPILLON_BLE_MODE_PLANET_NEPTUNE:
+    case PAPILLON_BLE_MODE_PLANET_PLUTO:
+        return PLANET_FRAME_MS;
     case PAPILLON_BLE_MODE_DEFAULT:
         return DEFAULT_FRAME_MS;
     default:
@@ -1013,6 +1109,18 @@ static void render_current_mode(void)
 
     case PAPILLON_BLE_MODE_DEFAULT:
         render_default_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_PLANET_MERCURY:
+    case PAPILLON_BLE_MODE_PLANET_VENUS:
+    case PAPILLON_BLE_MODE_PLANET_EARTH:
+    case PAPILLON_BLE_MODE_PLANET_MARS:
+    case PAPILLON_BLE_MODE_PLANET_JUPITER:
+    case PAPILLON_BLE_MODE_PLANET_SATURN:
+    case PAPILLON_BLE_MODE_PLANET_URANUS:
+    case PAPILLON_BLE_MODE_PLANET_NEPTUNE:
+    case PAPILLON_BLE_MODE_PLANET_PLUTO:
+        render_planet_frame();
         break;
 
     default:

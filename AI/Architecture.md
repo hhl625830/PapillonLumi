@@ -96,3 +96,38 @@ app_main.c
 | `PAPILLON_TEMPERATURE_ALERT_C` | 35 | 温度告警 |
 | `PAPILLON_HUMIDITY_WARN_PERCENT` | 60 | 湿度预警 |
 | `PAPILLON_HUMIDITY_ALERT_PERCENT` | 85 | 湿度告警 |
+
+## 7. Papillon Nest V0 交互中枢
+
+`papillon_nest/` 是独立于蝴蝶固件的 ESP-IDF 6.0.2 工程，目标硬件为
+Waveshare ESP32-S3-Touch-LCD-1.85。
+
+当前中枢端模块边界：
+
+| 模块 | 职责 |
+| --- | --- |
+| `nest_lcd.c` | ST77916 屏幕、背光、LVGL 9 tick/task 和 TCA9554 reset 控制 |
+| `nest_touch.c` | CST816 I2C 原始触摸坐标、down/move/up 事件和滑动事件 |
+| `nest_ble_central.c` | NimBLE Central 扫描、连接、GATT 发现、状态订阅和命令写入 |
+| `nest_device_store.c` | 按 BLE MAC 区分蝴蝶，保存当前设备、连接句柄和最新状态 |
+| `nest_papillon_protocol.c` | 复用小程序/蝴蝶固件 BLE 协议的状态解析和命令编码 |
+| `nest_ui.c` | LVGL 三页 UI：温湿度页、灯效页、颜色亮度页和开机动画 |
+| `app_main.c` | 主循环调度，触摸事件到 BLE 命令的映射 |
+
+当前 V0.4 在小程序已验证的核心灯控基础上，扩展出九行星单字节灯效命令：
+
+- 场景命令：`01` 收翼、`02` 展翼、`03` 巡游、`04` 流彩、`08` 飞舞、`09` 星栖。
+- 行星命令：`0E` 水星、`0F` 金星、`10` 地球、`11` 火星、`12` 木星、`13` 土星、`14` 天王星、`15` 海王星、`16` 冥王星。
+- 快捷颜色：沿用小程序 6 个快捷色，通过 `05 RR GG BB` 下发。
+- 亮度：沿用小程序亮度环角度映射，触摸释放时通过 `06 XX` 下发。
+- 状态刷新：通过 `07` 请求当前状态，状态包仍为 v3。
+
+V0.4 UI 采用圆屏三页循环：
+
+- 第 1 页：Apple Watch 风格圆形表盘，显示温度/湿度弧线、指针和数值。
+- 第 2 页：九大行星布局，点击任一行星下发对应行星灯效，上下滑循环切换。
+- 第 3 页：快捷色和亮度环，点击底部色点，拖动亮度环，释放时下发亮度。
+- 开机阶段通过纯 LVGL 对象显示一次蝴蝶飞过动画，不引入额外图片资源。
+
+多蝴蝶仍由 `nest_device_store` 以芯片 MAC 区分；当前交互策略先收敛为单蝴蝶控制，
+多设备批量控制和当前设备锁定 UI 后续单独设计。

@@ -96,6 +96,20 @@ static int request_status(uint16_t conn_handle)
     return ble_gattc_write_no_rsp_flat(conn_handle, device->command_val_handle, command, command_len);
 }
 
+static esp_err_t write_current_command(const uint8_t *command, size_t command_len)
+{
+    nest_device_t *device = nest_device_store_current();
+    if (!device || device->state != NEST_DEVICE_STATE_READY || device->command_val_handle == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!command || command_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int rc = ble_gattc_write_no_rsp_flat(device->conn_handle, device->command_val_handle, command, command_len);
+    return rc == 0 ? ESP_OK : ESP_FAIL;
+}
+
 static int subscribe_complete_cb(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr,
                                  void *arg)
 {
@@ -477,19 +491,23 @@ esp_err_t nest_ble_central_request_current_status(void)
     return rc == 0 ? ESP_OK : ESP_FAIL;
 }
 
+esp_err_t nest_ble_central_send_current_simple(nest_papillon_command_id_t id)
+{
+    uint8_t command[1] = { 0 };
+    size_t command_len = nest_papillon_encode_simple_command(id, command, sizeof(command));
+    return command_len > 0 ? write_current_command(command, command_len) : ESP_ERR_INVALID_ARG;
+}
+
 esp_err_t nest_ble_central_set_current_brightness(uint8_t brightness)
 {
-    nest_device_t *device = nest_device_store_current();
-    if (!device || device->state != NEST_DEVICE_STATE_READY || device->command_val_handle == 0) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
     uint8_t command[2] = { 0 };
     size_t command_len = nest_papillon_encode_brightness_command(brightness, command, sizeof(command));
-    if (command_len == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
+    return command_len > 0 ? write_current_command(command, command_len) : ESP_ERR_INVALID_ARG;
+}
 
-    int rc = ble_gattc_write_no_rsp_flat(device->conn_handle, device->command_val_handle, command, command_len);
-    return rc == 0 ? ESP_OK : ESP_FAIL;
+esp_err_t nest_ble_central_set_current_color(uint8_t r, uint8_t g, uint8_t b)
+{
+    uint8_t command[4] = { 0 };
+    size_t command_len = nest_papillon_encode_color_command(r, g, b, command, sizeof(command));
+    return command_len > 0 ? write_current_command(command, command_len) : ESP_ERR_INVALID_ARG;
 }
