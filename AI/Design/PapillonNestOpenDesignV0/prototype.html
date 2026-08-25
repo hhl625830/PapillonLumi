@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PAPILLON Nest Prototype</title>
+    <link rel="stylesheet" href="design-system.css">
+    <style>
+      body {
+        background: #eef1f5;
+      }
+
+      .prototype-shell {
+        display: grid;
+        grid-template-columns: minmax(280px, 360px) minmax(360px, 1fr) minmax(280px, 360px);
+        gap: 28px;
+        width: min(1280px, calc(100vw - 40px));
+        min-height: 100vh;
+        margin: 0 auto;
+        padding: 28px 0;
+        align-items: center;
+      }
+
+      .proto-panel {
+        display: grid;
+        gap: 20px;
+        padding: 24px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: #fff;
+      }
+
+      .proto-title {
+        margin: 0;
+        color: var(--ink);
+        font-size: 26px;
+        font-weight: 780;
+        line-height: 1.08;
+      }
+
+      .proto-subtitle {
+        margin: 0;
+        color: var(--ink);
+        font-size: 21px;
+        font-weight: 740;
+        line-height: 1.16;
+      }
+
+      .device-list {
+        display: grid;
+        gap: 10px;
+      }
+
+      .device-button {
+        display: grid;
+        grid-template-columns: 14px 1fr auto;
+        gap: 12px;
+        align-items: center;
+        width: 100%;
+        min-height: 64px;
+        padding: 12px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: #fff;
+        color: var(--ink);
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .device-button[aria-pressed="true"] {
+        border-color: currentColor;
+        box-shadow: inset 0 0 0 1px currentColor;
+      }
+
+      .device-color {
+        width: 10px;
+        height: 34px;
+        border-radius: 3px;
+        background: currentColor;
+      }
+
+      .device-copy {
+        display: grid;
+        gap: 3px;
+        min-width: 0;
+      }
+
+      .device-copy strong {
+        overflow: hidden;
+        font-size: 15px;
+        font-weight: 760;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .device-copy span {
+        color: var(--ink-faint);
+        font-size: 12px;
+        font-weight: 620;
+      }
+
+      .device-state {
+        color: var(--ink-soft);
+        font-size: 12px;
+        font-weight: 720;
+      }
+
+      .device-area {
+        display: grid;
+        place-items: center;
+        min-height: 620px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: #fff;
+      }
+
+      .hardware-base {
+        display: grid;
+        place-items: center;
+        width: min(520px, 86vw);
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background: #1a1f29;
+        box-shadow: 0 34px 80px rgba(16, 19, 26, 0.2);
+      }
+
+      .proto-controls {
+        display: grid;
+        gap: 12px;
+      }
+
+      .control-row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 12px;
+        padding: 14px 0;
+        border-top: 1px solid var(--line-soft);
+      }
+
+      .control-row:first-child {
+        border-top: 0;
+      }
+
+      .control-row label {
+        display: grid;
+        gap: 4px;
+      }
+
+      .control-row strong {
+        font-size: 14px;
+        font-weight: 760;
+      }
+
+      .control-row span {
+        color: var(--ink-faint);
+        font-size: 12px;
+      }
+
+      input[type="range"] {
+        width: 150px;
+        accent-color: var(--ink);
+      }
+
+      .mode-toggle {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        padding: 4px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--paper);
+      }
+
+      .mode-toggle button {
+        min-height: 36px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--ink-soft);
+        font-size: 13px;
+        font-weight: 720;
+        cursor: pointer;
+      }
+
+      .mode-toggle button.active {
+        background: #fff;
+        color: var(--ink);
+        box-shadow: 0 1px 2px rgba(16, 19, 26, 0.08);
+      }
+
+      @media (max-width: 1080px) {
+        .prototype-shell {
+          grid-template-columns: 1fr;
+        }
+
+        .device-area {
+          min-height: 460px;
+          order: -1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="prototype-shell">
+      <aside class="proto-panel">
+        <div class="text-stack small">
+          <p class="label">Devices</p>
+          <h1 class="proto-title">当前设备固定</h1>
+          <p class="caption">点击或键盘切换设备。状态流只更新数据，不自动抢占主屏。</p>
+        </div>
+        <div class="device-list" id="deviceList"></div>
+      </aside>
+
+      <section class="device-area" aria-label="PAPILLON Nest interactive prototype">
+        <div class="hardware-base">
+          <div class="nest-screen" id="nestScreen">
+            <div class="screen-top">
+              <div class="screen-name" id="screenName">PAPILLON</div>
+              <div class="screen-suffix" id="screenSuffix">420D9E</div>
+            </div>
+            <div class="screen-metrics">
+              <div class="metric temp">
+                <div class="metric-value" id="tempValue">31C</div>
+                <div class="metric-label">TEMP</div>
+              </div>
+              <div class="metric humidity">
+                <div class="metric-value" id="humidityValue">67%</div>
+                <div class="metric-label">RH</div>
+              </div>
+            </div>
+            <div class="screen-bottom">
+              <div class="device-dots" id="screenDots"></div>
+              <div class="mini-status" id="screenState">ready</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="proto-panel">
+        <div class="text-stack small">
+          <p class="label">Simulation</p>
+          <h2 class="proto-subtitle">温湿度状态</h2>
+        </div>
+
+        <div class="proto-controls">
+          <div class="control-row">
+            <label for="tempRange">
+              <strong>温度</strong>
+              <span>30C 以上进入红色提醒</span>
+            </label>
+            <input id="tempRange" type="range" min="18" max="38" value="31">
+          </div>
+          <div class="control-row">
+            <label for="humidityRange">
+              <strong>湿度</strong>
+              <span>60% 以上进入蓝色提醒</span>
+            </label>
+            <input id="humidityRange" type="range" min="35" max="82" value="67">
+          </div>
+        </div>
+
+        <div class="text-stack small">
+          <p class="label">Scope</p>
+          <div class="mode-toggle" aria-label="Control scope">
+            <button class="active" type="button" id="scopeCurrent">当前</button>
+            <button type="button" id="scopeAll">全部</button>
+          </div>
+        </div>
+
+        <div class="split-list">
+          <div class="split-row">
+            <strong>左侧</strong>
+            <span>温度固定在左，不和湿度轮换。</span>
+          </div>
+          <div class="split-row">
+            <strong>右侧</strong>
+            <span>湿度固定在右，同时超标时各自表达。</span>
+          </div>
+          <div class="split-row">
+            <strong>底部</strong>
+            <span>其他设备只通过点位提示，不抢主视图。</span>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <script>
+      const devices = [
+        { name: "PAPILLON", suffix: "420D9E", accent: "#22c7b8", temp: 31, humidity: 67, state: "ready" },
+        { name: "PAPILLON", suffix: "92F1A8", accent: "#ff5d6c", temp: 29, humidity: 72, state: "humidity" },
+        { name: "PAPILLON", suffix: "0F28C7", accent: "#f5c84c", temp: 26, humidity: 48, state: "ready" }
+      ];
+
+      let selected = 0;
+      let scope = "current";
+
+      const list = document.querySelector("#deviceList");
+      const dots = document.querySelector("#screenDots");
+      const screen = document.querySelector("#nestScreen");
+      const screenName = document.querySelector("#screenName");
+      const screenSuffix = document.querySelector("#screenSuffix");
+      const tempValue = document.querySelector("#tempValue");
+      const humidityValue = document.querySelector("#humidityValue");
+      const screenState = document.querySelector("#screenState");
+      const tempRange = document.querySelector("#tempRange");
+      const humidityRange = document.querySelector("#humidityRange");
+      const scopeCurrent = document.querySelector("#scopeCurrent");
+      const scopeAll = document.querySelector("#scopeAll");
+
+      function renderDeviceList() {
+        list.innerHTML = "";
+        devices.forEach((device, index) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "device-button";
+          button.style.color = device.accent;
+          button.setAttribute("aria-pressed", String(index === selected));
+          button.innerHTML = `
+            <span class="device-color"></span>
+            <span class="device-copy">
+              <strong>${device.name}</strong>
+              <span>${device.suffix}</span>
+            </span>
+            <span class="device-state">${device.state}</span>
+          `;
+          button.addEventListener("click", () => {
+            selected = index;
+            tempRange.value = devices[selected].temp;
+            humidityRange.value = devices[selected].humidity;
+            render();
+          });
+          list.appendChild(button);
+        });
+      }
+
+      function renderDots() {
+        dots.innerHTML = "";
+        devices.forEach((device, index) => {
+          const dot = document.createElement("span");
+          dot.className = "device-dot";
+          if (index === selected) dot.classList.add("selected");
+          dot.style.color = device.accent;
+          dot.style.background = device.accent;
+          if (device.humidity >= 60 && index !== selected) {
+            dot.style.background = "linear-gradient(90deg, #333b48 0 45%, #5ab7ff 45% 100%)";
+          }
+          if (device.temp >= 30 && index !== selected) {
+            dot.style.background = "linear-gradient(90deg, #ff5d6c 0 50%, #333b48 50% 100%)";
+          }
+          dots.appendChild(dot);
+        });
+      }
+
+      function render() {
+        const device = devices[selected];
+        screenName.textContent = device.name;
+        screenSuffix.textContent = device.suffix;
+        screenSuffix.style.color = device.accent;
+        tempValue.textContent = `${device.temp}C`;
+        humidityValue.textContent = `${device.humidity}%`;
+        screenState.textContent = scope === "all" ? "all" : device.state;
+        screen.classList.toggle("is-alerting", device.temp >= 30 || device.humidity >= 60);
+        renderDeviceList();
+        renderDots();
+      }
+
+      tempRange.addEventListener("input", (event) => {
+        devices[selected].temp = Number(event.target.value);
+        devices[selected].state = devices[selected].temp >= 30 || devices[selected].humidity >= 60 ? "alert" : "ready";
+        render();
+      });
+
+      humidityRange.addEventListener("input", (event) => {
+        devices[selected].humidity = Number(event.target.value);
+        devices[selected].state = devices[selected].temp >= 30 || devices[selected].humidity >= 60 ? "alert" : "ready";
+        render();
+      });
+
+      scopeCurrent.addEventListener("click", () => {
+        scope = "current";
+        scopeCurrent.classList.add("active");
+        scopeAll.classList.remove("active");
+        render();
+      });
+
+      scopeAll.addEventListener("click", () => {
+        scope = "all";
+        scopeAll.classList.add("active");
+        scopeCurrent.classList.remove("active");
+        render();
+      });
+
+      window.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowRight") {
+          selected = (selected + 1) % devices.length;
+        }
+        if (event.key === "ArrowLeft") {
+          selected = (selected + devices.length - 1) % devices.length;
+        }
+        tempRange.value = devices[selected].temp;
+        humidityRange.value = devices[selected].humidity;
+        render();
+      });
+
+      render();
+    </script>
+  </body>
+</html>

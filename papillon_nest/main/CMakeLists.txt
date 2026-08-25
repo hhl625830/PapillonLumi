@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "nest_ble_central.c"
+        "nest_device_store.c"
+        "nest_papillon_protocol.c"
+        "lcd_driver/esp_lcd_st77916/esp_lcd_st77916.c"
+        "nest_lcd.c"
+        "nest_ui.c"
+    INCLUDE_DIRS "."
+    PRIV_REQUIRES
+        bt
+        driver
+        esp_driver_gpio
+        esp_driver_i2c
+        esp_driver_ledc
+        esp_driver_spi
+        esp_lcd
+        esp_timer
+        heap
+        lvgl
+        nvs_flash
+)

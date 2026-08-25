@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PAPILLON Nest Landing</title>
+    <link rel="stylesheet" href="design-system.css">
+    <style>
+      .hero {
+        min-height: calc(100vh - 96px);
+        display: grid;
+        align-items: center;
+        padding: 36px 0 80px;
+      }
+
+      .hero-copy {
+        max-width: 680px;
+      }
+
+      .hero-actions {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .product-board {
+        position: absolute;
+        right: 10px;
+        bottom: -18px;
+        width: 170px;
+        opacity: 0.94;
+        filter: drop-shadow(0 16px 26px rgba(16, 19, 26, 0.16));
+      }
+
+      .landing-band {
+        border-top: 1px solid var(--line);
+      }
+
+      .principles {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: var(--space-6);
+      }
+
+      .principle {
+        display: grid;
+        gap: var(--space-3);
+        padding-top: var(--space-5);
+        border-top: 2px solid var(--ink);
+      }
+
+      .principle:nth-child(2) {
+        border-top-color: var(--coral);
+      }
+
+      .principle:nth-child(3) {
+        border-top-color: var(--blue);
+      }
+
+      .flow {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1px;
+        border: 1px solid var(--line);
+        background: var(--line);
+      }
+
+      .flow-step {
+        min-height: 210px;
+        padding: 22px;
+        background: var(--paper-strong);
+      }
+
+      .flow-step .number {
+        margin-bottom: 42px;
+        color: var(--ink-faint);
+        font-size: 12px;
+        font-weight: 760;
+      }
+
+      .screen-pair {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-6);
+        align-items: center;
+      }
+
+      .lcd-note {
+        display: grid;
+        gap: 16px;
+      }
+
+      @media (max-width: 920px) {
+        .hero {
+          min-height: auto;
+        }
+
+        .principles,
+        .flow,
+        .screen-pair {
+          grid-template-columns: 1fr;
+        }
+
+        .product-board {
+          width: 132px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="page-shell site-nav">
+      <a class="brand-lockup" href="landing.html" aria-label="PAPILLON Nest">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>PAPILLON Nest</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="prototype.html">Prototype</a>
+        <a href="deck.html">Deck</a>
+        <a href="DESIGN.md">DESIGN.md</a>
+      </nav>
+      <a class="button secondary" href="prototype.html">Open prototype</a>
+    </header>
+
+    <main>
+      <section class="page-shell hero">
+        <div class="two-up">
+          <div class="text-stack hero-copy">
+            <h1 class="h1">PAPILLON Nest</h1>
+            <p class="body">一个放在桌面的电子蝴蝶中枢。它固定当前设备，用颜色区分温度与湿度，并把多只蝴蝶的状态收敛到一块 360 x 360 圆屏。</p>
+            <div class="hero-actions">
+              <a class="button" href="prototype.html">查看交互原型</a>
+              <a class="button secondary" href="deck.html">查看设计 deck</a>
+            </div>
+          </div>
+          <div class="product-stage">
+            <div class="nest-object">
+              <div class="nest-screen is-alerting" aria-label="PAPILLON Nest screen mock">
+                <div class="screen-top">
+                  <div class="screen-name">PAPILLON</div>
+                  <div class="screen-suffix">420D9E</div>
+                </div>
+                <div class="screen-metrics">
+                  <div class="metric temp">
+                    <div class="metric-value">31C</div>
+                    <div class="metric-label">TEMP</div>
+                  </div>
+                  <div class="metric humidity">
+                    <div class="metric-value">67%</div>
+                    <div class="metric-label">RH</div>
+                  </div>
+                </div>
+                <div class="screen-bottom">
+                  <div class="device-dots">
+                    <span class="device-dot mint selected"></span>
+                    <span class="device-dot coral"></span>
+                    <span class="device-dot yellow"></span>
+                  </div>
+                  <div class="mini-status">ready</div>
+                </div>
+              </div>
+              <img class="product-board" src="../../../wechat_miniprogram/miniprogram/assets/papillon_board.png" alt="PAPILLON butterfly PCB">
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="landing-band">
+        <div class="page-shell section">
+          <div class="text-stack" style="max-width: 760px;">
+            <p class="label">Design intent</p>
+            <h2 class="h2">让中枢稳定，不让界面跳来跳去。</h2>
+          </div>
+          <div class="principles" style="margin-top: 52px;">
+            <article class="principle">
+              <h3 class="h3">设备身份固定</h3>
+              <p class="body">使用芯片 MAC 作为真实主键。扫描、连接、上报状态都不能自动切换当前设备。</p>
+            </article>
+            <article class="principle">
+              <h3 class="h3">温度在左</h3>
+              <p class="body">粉到红只表达温度。数值越高颜色越深，超阈值先快闪，再转入轻呼吸。</p>
+            </article>
+            <article class="principle">
+              <h3 class="h3">湿度在右</h3>
+              <p class="body">浅蓝到深蓝只表达湿度。多个设备同时告警时，底部设备点提示，不抢主屏。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="page-shell section">
+        <div class="screen-pair">
+          <div class="product-stage" style="min-height: 440px;">
+            <div class="nest-screen">
+              <div class="screen-top">
+                <div class="screen-name">PAPILLON</div>
+                <div class="screen-suffix" style="color: var(--coral);">92F1A8</div>
+              </div>
+              <div class="screen-metrics">
+                <div class="metric temp">
+                  <div class="metric-value">29C</div>
+                  <div class="metric-label">TEMP</div>
+                </div>
+                <div class="metric humidity">
+                  <div class="metric-value">72%</div>
+                  <div class="metric-label">RH</div>
+                </div>
+              </div>
+              <div class="screen-bottom">
+                <div class="device-dots">
+                  <span class="device-dot mint"></span>
+                  <span class="device-dot coral selected"></span>
+                  <span class="device-dot yellow"></span>
+                </div>
+                <div class="mini-status">humidity</div>
+              </div>
+            </div>
+          </div>
+          <div class="lcd-note">
+            <p class="label">Interaction model</p>
+            <h2 class="h2">主界面只服务当前蝴蝶。</h2>
+            <p class="body">其他蝴蝶的状态进入底部设备点。用户主动左右滑动后，主屏才切换设备。这样 BLE 状态流再频繁，也不会把用户正在看的设备冲掉。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="landing-band">
+        <div class="page-shell section">
+          <div class="text-stack" style="max-width: 760px;">
+            <p class="label">System flow</p>
+            <h2 class="h2">从设备发现到状态提示，只保留四个动作。</h2>
+          </div>
+          <div class="flow" style="margin-top: 48px;">
+            <div class="flow-step">
+              <div class="number">01</div>
+              <h3 class="h3">发现</h3>
+              <p class="body">扫描 PAPILLON 设备，读取 MAC 后缀。</p>
+            </div>
+            <div class="flow-step">
+              <div class="number">02</div>
+              <h3 class="h3">固定</h3>
+              <p class="body">保持 selected device，不被连接事件覆盖。</p>
+            </div>
+            <div class="flow-step">
+              <div class="number">03</div>
+              <h3 class="h3">显示</h3>
+              <p class="body">左温度，右湿度，底部多设备。</p>
+            </div>
+            <div class="flow-step">
+              <div class="number">04</div>
+              <h3 class="h3">提醒</h3>
+              <p class="body">快闪一分钟，随后转轻呼吸。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

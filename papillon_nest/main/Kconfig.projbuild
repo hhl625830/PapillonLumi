@@ -1,0 +1,16 @@
+menu "Papillon Nest Configuration"
+
+    config PAPILLON_NEST_MAX_DEVICES
+        int "Maximum tracked butterfly devices"
+        default 3
+        range 1 6
+
+    config PAPILLON_NEST_DEVICE_PREFIX
+        string "Papillon BLE device name prefix"
+        default "PAPILLON-"
+
+    config PAPILLON_NEST_AUTO_CONNECT_FIRST
+        bool "Auto-connect first discovered butterfly"
+        default y
+
+endmenu

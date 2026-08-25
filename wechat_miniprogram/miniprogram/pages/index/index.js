@@ -942,6 +942,26 @@ Page({
     })
   },
 
+  refreshDeviceRows(sessions, callback) {
+    const sessionList = Object.values(sessions)
+    const activeDeviceId = this.data.activeDeviceId
+    const readyCount = sessionList.filter(item => item.ready).length
+    const connectedCount = sessionList.filter(item => item.connected).length
+
+    this.setData({
+      deviceSessions: sessions,
+      devices: sessionList.map(item => deviceRowFromSession(item, activeDeviceId)),
+      readyDeviceCount: readyCount,
+      connectedDeviceCount: connectedCount,
+      controlScopeAllEnabled: readyCount > 1,
+      connectionPillText: connectedCount > 1 ? `${connectedCount} 已连接` : (connectedCount > 0 ? '已连接' : '未连接')
+    }, () => {
+      if (typeof callback === 'function') {
+        callback()
+      }
+    })
+  },
+
   updateSession(deviceId, updater, callback) {
     if (!deviceId) {
       return
@@ -1359,17 +1379,25 @@ Page({
       humidityOffset
     }
 
-    this.updateSession(deviceId, item => {
-      item.status = nextStatus
-      item.flags = parsedFlags
-      item.brightnessDraft = brightness
-      item.temperatureOffset = temperatureOffset
-      item.humidityOffset = humidityOffset
-      item.temperatureOffsetText = offsetTextFromX100(temperatureOffsetX100, '°C')
-      item.humidityOffsetText = offsetTextFromX100(humidityOffsetX100, '%RH')
-      item.offsetSyncText = hasOffsets ? '已从设备同步' : '固件未上报偏移'
-      item.effectStartedAt = shouldResetEffectClock ? Date.now() : item.effectStartedAt
-    })
+    const sessions = { ...this.data.deviceSessions }
+    const nextSession = sessions[deviceId] || createDeviceSession({ deviceId })
+    nextSession.status = nextStatus
+    nextSession.flags = parsedFlags
+    nextSession.brightnessDraft = brightness
+    nextSession.temperatureOffset = temperatureOffset
+    nextSession.humidityOffset = humidityOffset
+    nextSession.temperatureOffsetText = offsetTextFromX100(temperatureOffsetX100, '°C')
+    nextSession.humidityOffsetText = offsetTextFromX100(humidityOffsetX100, '%RH')
+    nextSession.offsetSyncText = hasOffsets ? '已从设备同步' : '固件未上报偏移'
+    nextSession.effectStartedAt = shouldResetEffectClock ? Date.now() : nextSession.effectStartedAt
+    sessions[deviceId] = nextSession
+
+    const activeDeviceId = this.data.activeDeviceId || deviceId
+    if (deviceId === activeDeviceId) {
+      this.syncSessionsToView(sessions, activeDeviceId)
+    } else {
+      this.refreshDeviceRows(sessions)
+    }
 
     this.addLog(`${session.name} 状态 ${bufferToHex(buffer)}`)
   },

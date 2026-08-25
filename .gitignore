@@ -12,6 +12,14 @@ papillon/managed_components/
 papillon/dependencies.lock
 papillon/sdkconfig
 papillon/sdkconfig.old
+papillon_nest/build/
+papillon_nest/managed_components/
+papillon_nest/dependencies.lock
+papillon_nest/sdkconfig
+papillon_nest/sdkconfig.old
+papillon_nest/.ccache/
+papillon_nest/.clangd
+papillon_nest/.vscode/
 
 # WeChat developer local preferences.
 wechat_miniprogram/project.private.config.json

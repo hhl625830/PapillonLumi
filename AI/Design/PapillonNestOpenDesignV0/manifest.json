@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "od-design-system-project/v1",
+  "id": "papillon-nest-apple-v0",
+  "name": "PAPILLON Nest Apple V0",
+  "category": "Media & Consumer",
+  "description": "A local-first OpenDesign package for PAPILLON Nest deck, prototype, and landing artifacts.",
+  "source": {
+    "type": "local",
+    "origin": "PAPILLON repository"
+  },
+  "files": {
+    "design": "DESIGN.md",
+    "tokens": "tokens.css"
+  }
+}

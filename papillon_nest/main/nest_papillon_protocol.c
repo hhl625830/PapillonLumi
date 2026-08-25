@@ -1,0 +1,81 @@
+#include "nest_papillon_protocol.h"
+
+#include <string.h>
+
+static int16_t read_i16_le(const uint8_t *data)
+{
+    return (int16_t)((uint16_t)data[0] | ((uint16_t)data[1] << 8));
+}
+
+static uint16_t read_u16_le(const uint8_t *data)
+{
+    return (uint16_t)data[0] | ((uint16_t)data[1] << 8);
+}
+
+bool nest_papillon_decode_status(const uint8_t *data, size_t len, nest_papillon_status_t *status)
+{
+    if (!data || !status || len < NEST_PAPILLON_STATUS_PACKET_LEN || data[0] != NEST_PAPILLON_STATUS_VERSION) {
+        return false;
+    }
+
+    memset(status, 0, sizeof(*status));
+    status->version = data[0];
+    status->mode = data[1];
+    status->brightness = data[2];
+    status->current_led_a = data[3];
+    status->current_led_b = data[4];
+    status->temperature_c_x100 = read_i16_le(&data[5]);
+    status->humidity_percent_x100 = read_u16_le(&data[7]);
+    status->flags = data[9];
+    status->temperature_offset_x100 = read_i16_le(&data[10]);
+    status->humidity_offset_x100 = read_i16_le(&data[12]);
+    status->env_alert_flags = data[14];
+
+    return true;
+}
+
+size_t nest_papillon_encode_simple_command(nest_papillon_command_id_t id, uint8_t *out, size_t out_len)
+{
+    if (!out || out_len < 1) {
+        return 0;
+    }
+
+    switch (id) {
+    case NEST_PAPILLON_CMD_OFF:
+    case NEST_PAPILLON_CMD_FULL_WHITE:
+    case NEST_PAPILLON_CMD_SCAN:
+    case NEST_PAPILLON_CMD_RAINBOW:
+    case NEST_PAPILLON_CMD_REQUEST_STATUS:
+    case NEST_PAPILLON_CMD_DEMO:
+    case NEST_PAPILLON_CMD_DEFAULT:
+        out[0] = (uint8_t)id;
+        return 1;
+
+    default:
+        return 0;
+    }
+}
+
+size_t nest_papillon_encode_brightness_command(uint8_t brightness, uint8_t *out, size_t out_len)
+{
+    if (!out || out_len < 2) {
+        return 0;
+    }
+
+    out[0] = NEST_PAPILLON_CMD_SET_BRIGHTNESS;
+    out[1] = brightness;
+    return 2;
+}
+
+size_t nest_papillon_encode_color_command(uint8_t r, uint8_t g, uint8_t b, uint8_t *out, size_t out_len)
+{
+    if (!out || out_len < 4) {
+        return 0;
+    }
+
+    out[0] = NEST_PAPILLON_CMD_SET_COLOR;
+    out[1] = r;
+    out[2] = g;
+    out[3] = b;
+    return 4;
+}

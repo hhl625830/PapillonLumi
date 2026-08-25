@@ -1,0 +1,478 @@
+#include "nest_ble_central.h"
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_check.h"
+#include "esp_log.h"
+#include "host/ble_gap.h"
+#include "host/ble_gatt.h"
+#include "host/ble_hs.h"
+#include "host/ble_hs_mbuf.h"
+#include "host/ble_uuid.h"
+#include "host/util/util.h"
+#include "nest_device_store.h"
+#include "nest_papillon_protocol.h"
+#include "nest_ui.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "nvs_flash.h"
+#include "os/os_mbuf.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+#ifndef CONFIG_PAPILLON_NEST_DEVICE_PREFIX
+#define CONFIG_PAPILLON_NEST_DEVICE_PREFIX "PAPILLON-"
+#endif
+
+static const char *TAG = "nest_ble";
+
+static const ble_uuid128_t s_service_uuid =
+    BLE_UUID128_INIT(0x01, 0x00, 0x2c, 0x3a, 0x6f, 0x8b, 0x8d, 0x9f, 0x6b, 0x4f, 0x5a, 0x3d, 0x01, 0x00, 0x7d,
+                     0x9f);
+static const ble_uuid128_t s_status_uuid =
+    BLE_UUID128_INIT(0x01, 0x00, 0x2c, 0x3a, 0x6f, 0x8b, 0x8d, 0x9f, 0x6b, 0x4f, 0x5a, 0x3d, 0x02, 0x00, 0x7d,
+                     0x9f);
+static const ble_uuid128_t s_command_uuid =
+    BLE_UUID128_INIT(0x01, 0x00, 0x2c, 0x3a, 0x6f, 0x8b, 0x8d, 0x9f, 0x6b, 0x4f, 0x5a, 0x3d, 0x03, 0x00, 0x7d,
+                     0x9f);
+
+static uint8_t s_own_addr_type;
+static bool s_scanning;
+static bool s_connecting;
+
+static int nest_ble_gap_event(struct ble_gap_event *event, void *arg);
+
+static esp_err_t init_nvs_once(void)
+{
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    return ret;
+}
+
+static bool adv_name_matches(const struct ble_hs_adv_fields *fields, char *name, size_t name_len)
+{
+    const uint8_t *raw_name = fields->name;
+    uint8_t raw_name_len = fields->name_len;
+
+    if (!raw_name || raw_name_len == 0 || raw_name_len >= name_len) {
+        return false;
+    }
+
+    memcpy(name, raw_name, raw_name_len);
+    name[raw_name_len] = '\0';
+    return strncmp(name, CONFIG_PAPILLON_NEST_DEVICE_PREFIX, strlen(CONFIG_PAPILLON_NEST_DEVICE_PREFIX)) == 0;
+}
+
+static bool adv_has_papillon_service(const struct ble_hs_adv_fields *fields)
+{
+    for (uint8_t i = 0; i < fields->num_uuids128; ++i) {
+        if (ble_uuid_cmp(&fields->uuids128[i].u, &s_service_uuid.u) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static int request_status(uint16_t conn_handle)
+{
+    nest_device_t *device = nest_device_store_find_by_conn(conn_handle);
+    if (!device || device->command_val_handle == 0) {
+        return BLE_HS_ENOTCONN;
+    }
+
+    uint8_t command[1] = { 0 };
+    size_t command_len = nest_papillon_encode_simple_command(NEST_PAPILLON_CMD_REQUEST_STATUS, command, sizeof(command));
+    if (command_len == 0) {
+        return BLE_HS_EINVAL;
+    }
+
+    return ble_gattc_write_no_rsp_flat(conn_handle, device->command_val_handle, command, command_len);
+}
+
+static int subscribe_complete_cb(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr,
+                                 void *arg)
+{
+    (void)attr;
+    (void)arg;
+
+    if (error->status != 0) {
+        ESP_LOGW(TAG, "subscribe status failed: conn=%u status=%d", conn_handle, error->status);
+        return 0;
+    }
+
+    ESP_LOGI(TAG, "status subscribed: conn=%u", conn_handle);
+    nest_device_t *device = nest_device_store_find_by_conn(conn_handle);
+    if (device && device->status_val_handle && device->command_val_handle && device->status_ccc_handle) {
+        nest_device_store_mark_ready(conn_handle, device->status_val_handle, device->command_val_handle,
+                                    device->status_ccc_handle);
+        nest_ui_on_device_updated(device);
+    }
+
+    int rc = request_status(conn_handle);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "request status failed: rc=%d", rc);
+    }
+    return 0;
+}
+
+static int descriptor_disc_cb(uint16_t conn_handle, const struct ble_gatt_error *error, uint16_t chr_val_handle,
+                              const struct ble_gatt_dsc *dsc, void *arg)
+{
+    (void)chr_val_handle;
+    (void)arg;
+
+    if (error->status == BLE_HS_EDONE) {
+        return 0;
+    }
+
+    if (error->status != 0) {
+        ESP_LOGW(TAG, "descriptor discovery failed: status=%d", error->status);
+        return 0;
+    }
+
+    if (ble_uuid_cmp(&dsc->uuid.u, BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_CFG_UUID16)) != 0) {
+        return 0;
+    }
+
+    nest_device_t *device = nest_device_store_find_by_conn(conn_handle);
+    if (!device) {
+        return BLE_HS_ENOTCONN;
+    }
+
+    device->status_ccc_handle = dsc->handle;
+    uint8_t value[2] = { 0x01, 0x00 };
+    int rc = ble_gattc_write_flat(conn_handle, device->status_ccc_handle, value, sizeof(value), subscribe_complete_cb,
+                                  NULL);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "start subscribe write failed: rc=%d", rc);
+    }
+
+    return 0;
+}
+
+static void discover_status_descriptor(uint16_t conn_handle)
+{
+    nest_device_t *device = nest_device_store_find_by_conn(conn_handle);
+    if (!device || device->status_val_handle == 0 || device->service_end_handle == 0) {
+        ESP_LOGW(TAG, "cannot discover status descriptor, missing handles");
+        return;
+    }
+
+    uint16_t end_handle = device->service_end_handle;
+    if (device->command_def_handle > device->status_val_handle) {
+        end_handle = device->command_def_handle - 1;
+    }
+
+    int rc = ble_gattc_disc_all_dscs(conn_handle, device->status_val_handle, end_handle, descriptor_disc_cb, NULL);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "start descriptor discovery failed: rc=%d", rc);
+    }
+}
+
+static int characteristic_disc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                                  const struct ble_gatt_chr *chr, void *arg)
+{
+    (void)arg;
+    nest_device_t *device = nest_device_store_find_by_conn(conn_handle);
+    if (!device) {
+        return BLE_HS_ENOTCONN;
+    }
+
+    if (error->status == BLE_HS_EDONE) {
+        if (device->status_val_handle && device->command_val_handle) {
+            ESP_LOGI(TAG, "characteristics ready: %s", device->name);
+            discover_status_descriptor(conn_handle);
+        } else {
+            ESP_LOGW(TAG, "missing characteristic handles for %s", device->name);
+        }
+        return 0;
+    }
+
+    if (error->status != 0) {
+        ESP_LOGW(TAG, "characteristic discovery failed: status=%d", error->status);
+        return 0;
+    }
+
+    if (ble_uuid_cmp(&chr->uuid.u, &s_status_uuid.u) == 0) {
+        device->status_def_handle = chr->def_handle;
+        device->status_val_handle = chr->val_handle;
+        ESP_LOGI(TAG, "status char handle=%u", device->status_val_handle);
+    } else if (ble_uuid_cmp(&chr->uuid.u, &s_command_uuid.u) == 0) {
+        device->command_def_handle = chr->def_handle;
+        device->command_val_handle = chr->val_handle;
+        ESP_LOGI(TAG, "command char handle=%u", device->command_val_handle);
+    }
+
+    return 0;
+}
+
+static int service_disc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                           const struct ble_gatt_svc *service, void *arg)
+{
+    (void)arg;
+
+    if (error->status == BLE_HS_EDONE) {
+        return 0;
+    }
+
+    if (error->status != 0) {
+        ESP_LOGW(TAG, "service discovery failed: status=%d", error->status);
+        return 0;
+    }
+
+    ESP_LOGI(TAG, "found Papillon service start=%u end=%u", service->start_handle, service->end_handle);
+    nest_device_t *device = nest_device_store_find_by_conn(conn_handle);
+    if (device) {
+        device->service_end_handle = service->end_handle;
+    }
+    int rc = ble_gattc_disc_all_chrs(conn_handle, service->start_handle, service->end_handle, characteristic_disc_cb,
+                                     NULL);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "start characteristic discovery failed: rc=%d", rc);
+    }
+
+    return 0;
+}
+
+static void connect_device(const ble_addr_t *addr)
+{
+    if (!addr || s_connecting) {
+        return;
+    }
+
+    if (s_scanning) {
+        ble_gap_disc_cancel();
+        s_scanning = false;
+    }
+
+    struct ble_gap_conn_params conn_params = {
+        .scan_itvl = 0x0010,
+        .scan_window = 0x0010,
+        .itvl_min = 24,
+        .itvl_max = 40,
+        .latency = 0,
+        .supervision_timeout = 256,
+        .min_ce_len = 0,
+        .max_ce_len = 0,
+    };
+
+    nest_device_store_mark_connecting(addr);
+    s_connecting = true;
+
+    int rc = ble_gap_connect(s_own_addr_type, addr, 30000, &conn_params, nest_ble_gap_event, NULL);
+    if (rc != 0) {
+        s_connecting = false;
+        ESP_LOGW(TAG, "connect failed to start: rc=%d", rc);
+    }
+}
+
+static void maybe_connect_first(nest_device_t *device)
+{
+#if CONFIG_PAPILLON_NEST_AUTO_CONNECT_FIRST
+    if (device && !s_connecting && device->state == NEST_DEVICE_STATE_DISCOVERED &&
+        nest_device_store_connection_count() < CONFIG_PAPILLON_NEST_MAX_DEVICES) {
+        ESP_LOGI(TAG, "auto-connect %s", device->name);
+        connect_device(&device->addr);
+    }
+#else
+    (void)device;
+#endif
+}
+
+static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+
+    switch (event->type) {
+    case BLE_GAP_EVENT_DISC: {
+        struct ble_hs_adv_fields fields;
+        char name[NEST_DEVICE_NAME_LEN] = { 0 };
+        int rc = ble_hs_adv_parse_fields(&fields, event->disc.data, event->disc.length_data);
+        if (rc != 0) {
+            return 0;
+        }
+
+        bool name_match = adv_name_matches(&fields, name, sizeof(name));
+        bool service_match = adv_has_papillon_service(&fields);
+        if (!name_match && !service_match) {
+            return 0;
+        }
+
+        nest_device_t *device = nest_device_store_upsert(&event->disc.addr, name_match ? name : NULL, event->disc.rssi);
+        if (device) {
+            ESP_LOGI(TAG, "found %s rssi=%d", device->name, device->rssi);
+            nest_ui_on_device_updated(device);
+            maybe_connect_first(device);
+        }
+        return 0;
+    }
+
+    case BLE_GAP_EVENT_DISC_COMPLETE:
+        s_scanning = false;
+        ESP_LOGI(TAG, "scan complete, reason=%d", event->disc_complete.reason);
+        nest_ble_central_start_scan();
+        return 0;
+
+    case BLE_GAP_EVENT_CONNECT:
+        s_connecting = false;
+        if (event->connect.status != 0) {
+            ESP_LOGW(TAG, "connection failed: status=%d", event->connect.status);
+            nest_ble_central_start_scan();
+            return 0;
+        }
+
+        struct ble_gap_conn_desc desc;
+        int rc = ble_gap_conn_find(event->connect.conn_handle, &desc);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "connection descriptor lookup failed: rc=%d", rc);
+            ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            nest_ble_central_start_scan();
+            return 0;
+        }
+
+        ESP_LOGI(TAG, "connected, handle=%u", event->connect.conn_handle);
+        nest_device_store_mark_connected(event->connect.conn_handle, &desc.peer_ota_addr);
+        rc = ble_gattc_disc_svc_by_uuid(event->connect.conn_handle, &s_service_uuid.u, service_disc_cb, NULL);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "start service discovery failed: rc=%d", rc);
+        }
+        nest_ble_central_start_scan();
+        return 0;
+
+    case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGI(TAG, "disconnected, handle=%u reason=%d", event->disconnect.conn.conn_handle,
+                 event->disconnect.reason);
+        nest_device_store_mark_disconnected(event->disconnect.conn.conn_handle);
+        nest_ble_central_start_scan();
+        return 0;
+
+    case BLE_GAP_EVENT_NOTIFY_RX: {
+        uint8_t data[NEST_PAPILLON_STATUS_PACKET_LEN] = { 0 };
+        uint16_t len = 0;
+        int rc = ble_hs_mbuf_to_flat(event->notify_rx.om, data, sizeof(data), &len);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "status flatten failed: rc=%d", rc);
+            return 0;
+        }
+
+        nest_papillon_status_t status;
+        if (!nest_papillon_decode_status(data, len, &status)) {
+            ESP_LOGW(TAG, "ignore invalid status packet len=%u", len);
+            return 0;
+        }
+
+        nest_device_store_update_status(event->notify_rx.conn_handle, &status);
+        nest_device_t *device = nest_device_store_find_by_conn(event->notify_rx.conn_handle);
+        if (device) {
+            nest_ui_on_device_updated(device);
+        }
+        return 0;
+    }
+
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "mtu updated handle=%u value=%u", event->mtu.conn_handle, event->mtu.value);
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+static void nest_ble_on_reset(int reason)
+{
+    ESP_LOGE(TAG, "BLE reset, reason=%d", reason);
+}
+
+static void nest_ble_on_sync(void)
+{
+    int rc = ble_hs_util_ensure_addr(0);
+    assert(rc == 0);
+
+    rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "infer own address type failed: rc=%d", rc);
+        return;
+    }
+
+    uint8_t addr[6] = { 0 };
+    rc = ble_hs_id_copy_addr(s_own_addr_type, addr, NULL);
+    if (rc == 0) {
+        ESP_LOGI(TAG, "nest address: %02x:%02x:%02x:%02x:%02x:%02x", addr[5], addr[4], addr[3], addr[2], addr[1],
+                 addr[0]);
+    }
+
+    nest_ble_central_start_scan();
+}
+
+static void nest_ble_host_task(void *param)
+{
+    (void)param;
+    ESP_LOGI(TAG, "NimBLE host task started");
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+esp_err_t nest_ble_central_init(void)
+{
+    ESP_RETURN_ON_ERROR(init_nvs_once(), TAG, "init NVS failed");
+    ESP_RETURN_ON_ERROR(nimble_port_init(), TAG, "init NimBLE failed");
+
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+
+    ble_hs_cfg.reset_cb = nest_ble_on_reset;
+    ble_hs_cfg.sync_cb = nest_ble_on_sync;
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_sc = 0;
+
+    nimble_port_freertos_init(nest_ble_host_task);
+    return ESP_OK;
+}
+
+esp_err_t nest_ble_central_start_scan(void)
+{
+    if (s_scanning || s_connecting) {
+        return ESP_OK;
+    }
+
+    if (nest_device_store_connection_count() >= CONFIG_PAPILLON_NEST_MAX_DEVICES) {
+        return ESP_OK;
+    }
+
+    struct ble_gap_disc_params disc_params = {
+        .filter_duplicates = 1,
+        .passive = 0,
+        .itvl = 0x0010,
+        .window = 0x0010,
+        .limited = 0,
+        .filter_policy = 0,
+    };
+
+    int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &disc_params, nest_ble_gap_event, NULL);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "start scan failed: rc=%d", rc);
+        return ESP_FAIL;
+    }
+
+    s_scanning = true;
+    ESP_LOGI(TAG, "scanning for %s", CONFIG_PAPILLON_NEST_DEVICE_PREFIX);
+    return ESP_OK;
+}
+
+esp_err_t nest_ble_central_request_current_status(void)
+{
+    nest_device_t *device = nest_device_store_current();
+    if (!device || device->state != NEST_DEVICE_STATE_READY) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    int rc = request_status(device->conn_handle);
+    return rc == 0 ? ESP_OK : ESP_FAIL;
+}

@@ -19,6 +19,7 @@ PAPILLON 不只作为一个产品保存，还作为以后硬件 + 固件 + AI �
 | 固件工程 | `papillon/` | ESP-IDF 工程，目标 ESP32-C3 |
 | 硬件工程 | `Hardware/` | 原理图、PCB、库、3D、规格书和外形资料 |
 | AI 工程师目录 | `AI/` | 协作规则、架构、决策、调试历史、审查清单 |
+| 多蝴蝶与蝶巢方案 | `AI/Design/PapillonMultiButterflyNestV0.md` | 多只电子蝴蝶身份、温湿度灯光语言和智能硬件中枢 V0 |
 | 版本记录 | `CHANGELOG.md` | 项目演进历史 |
 | 当前任务 | `TODO.md` | 待确认、待实现、待验证事项 |
 | 项目经验 | `LESSONS.md` | 可复用知识沉淀 |
