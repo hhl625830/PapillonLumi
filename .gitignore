@@ -25,6 +25,11 @@ papillon_nest/.vscode/
 # WeChat developer local preferences.
 wechat_miniprogram/project.private.config.json
 
+# AI tool runtime data and asset backups.
+.workbuddy/
+.assets_backup/
+assets_planet_backup/
+
 # Hardware vendor libraries and 3D/mechanical assets are archived outside Git.
 Hardware/Library/
 Hardware/PCB/3d/
