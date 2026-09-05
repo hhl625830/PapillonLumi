@@ -33,7 +33,7 @@
 联调前把蝴蝶日志开到 Debug：
 
 ```sh
-cd /Users/huhonglin/Documents/papillon_project/papillon
+cd /Users/huhonglin/Documents/PapillonLumi/papillon-wing
 export IDF_PATH="/Users/huhonglin/.espressif/v6.0.2/esp-idf"
 export IDF_PYTHON_ENV_PATH="/Users/huhonglin/.espressif/tools/python/v6.0.2/venv"
 source "${IDF_PATH}/export.sh"

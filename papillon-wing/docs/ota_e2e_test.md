@@ -139,7 +139,7 @@ cp firmware_manifest.json ota_server/firmware_manifest.json
 启动服务器：
 
 ```bash
-cd /Users/huhonglin/Documents/papillon_project/papillon
+cd /Users/huhonglin/Documents/PapillonLumi/papillon-wing
 python3 -m http.server 8070 --bind 0.0.0.0 --directory ota_server
 ```
 

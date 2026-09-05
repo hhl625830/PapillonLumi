@@ -20,7 +20,7 @@
 ## 2. 小程序目录
 
 ```text
-/Users/huhonglin/Documents/papillon_project/wechat_miniprogram
+/Users/huhonglin/Documents/PapillonLumi/wechat_miniprogram
 ```
 
 主要页面：

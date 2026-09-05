@@ -19,7 +19,7 @@ PapillonLumi 是一个蝴蝶形态的灯光产品，同时也是第一个 AI 管
 ## 2. 当前目录结构
 
 ```text
-papillon_project/
+PapillonLumi/
 ├── README.md
 ├── PROJECT.md
 ├── CHANGELOG.md
