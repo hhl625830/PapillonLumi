@@ -8,6 +8,14 @@
     "navigationBarTextStyle": "black",
     "backgroundColor": "#f8fafc"
   },
-  "style": "v2",
+  "requiredPrivateInfos": [
+    "getLocation"
+  ],
+  "permission": {
+    "scope.userLocation": {
+      "desc": "用于获取所在城市并计算当地日出日落时间"
+    }
+  },
+  "lazyCodeLoading": "requiredComponents",
   "sitemapLocation": "sitemap.json"
 }

@@ -57,6 +57,8 @@ size_t nest_papillon_encode_simple_command(nest_papillon_command_id_t id, uint8_
     case NEST_PAPILLON_CMD_PLANET_URANUS:
     case NEST_PAPILLON_CMD_PLANET_NEPTUNE:
     case NEST_PAPILLON_CMD_PLANET_PLUTO:
+    case NEST_PAPILLON_CMD_MUSIC_MODE:
+    case NEST_PAPILLON_CMD_WAVE:
         out[0] = (uint8_t)id;
         return 1;
 
@@ -87,4 +89,15 @@ size_t nest_papillon_encode_color_command(uint8_t r, uint8_t g, uint8_t b, uint8
     out[2] = g;
     out[3] = b;
     return 4;
+}
+
+size_t nest_papillon_encode_music_energy(uint8_t energy, uint8_t *out, size_t out_len)
+{
+    if (!out || out_len < 2) {
+        return 0;
+    }
+
+    out[0] = NEST_PAPILLON_CMD_MUSIC_ENERGY;
+    out[1] = energy;
+    return 2;
 }

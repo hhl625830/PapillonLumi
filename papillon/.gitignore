@@ -12,6 +12,11 @@ dependencies.lock
 .vscode/launch.json
 .vscode/settings.json
 
+# Firmware version stamping (auto-generated each build).
+/firmware_build_number
+/main/firmware_version.h
+/firmware_manifest.json
+
 # Cadence/Allegro temporary files and logs.
 *.dwl
 *.dwl2

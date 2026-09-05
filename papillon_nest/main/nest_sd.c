@@ -1,0 +1,194 @@
+/*
+ * nest_sd - TF card mount and audio track discovery (SDMMC 1-bit).
+ */
+
+#include "nest_sd.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "driver/sdmmc_host.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
+
+static const char *TAG = "nest_sd";
+
+#define NEST_SD_MOUNT_POINT "/sdcard"
+
+/* ESP32-S3-Touch-LCD-1.85C V2 wiring; CS is on TCA9554 EXIO3 and unused. */
+#define NEST_SD_PIN_CLK GPIO_NUM_14
+#define NEST_SD_PIN_CMD GPIO_NUM_17
+#define NEST_SD_PIN_D0 GPIO_NUM_16
+
+typedef struct {
+    char name[NEST_SD_NAME_LEN]; /* display name, no path, no extension */
+    char path[NEST_SD_NAME_LEN + 16];
+    uint32_t size;
+} nest_sd_track_t;
+
+typedef struct {
+    bool ready;
+    size_t count;
+    nest_sd_track_t tracks[NEST_SD_MAX_TRACKS];
+} nest_sd_state_t;
+
+static nest_sd_state_t s_sd;
+
+static bool has_audio_extension(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot) {
+        return false;
+    }
+    char ext[8];
+    size_t len = strlen(dot + 1);
+    if (len == 0 || len >= sizeof(ext)) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        ext[i] = (char)tolower((unsigned char)dot[1 + i]);
+    }
+    ext[len] = '\0';
+    return strcmp(ext, "mp3") == 0 || strcmp(ext, "wav") == 0;
+}
+
+/* FATFS without LFN yields 8.3 short names; with LFN enabled anything goes.
+ * Keep names trimmed to NEST_SD_NAME_LEN-1 chars for the UI. */
+static void copy_trimmed(char *dst, size_t dst_len, const char *src)
+{
+    size_t i = 0;
+    for (; src[i] != '\0' && i < dst_len - 1; i++) {
+        dst[i] = src[i];
+    }
+    dst[i] = '\0';
+}
+
+static void scan_root(void)
+{
+    s_sd.count = 0;
+    DIR *dir = opendir(NEST_SD_MOUNT_POINT);
+    if (!dir) {
+        ESP_LOGW(TAG, "cannot open %s for scanning", NEST_SD_MOUNT_POINT);
+        return;
+    }
+
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && s_sd.count < NEST_SD_MAX_TRACKS) {
+        if (ent->d_type != DT_REG && ent->d_type != DT_UNKNOWN) {
+            continue;
+        }
+        if (!has_audio_extension(ent->d_name)) {
+            continue;
+        }
+
+        nest_sd_track_t *track = &s_sd.tracks[s_sd.count];
+        char full_path[300]; /* mount point + 255-byte FATFS name limit + slack */
+        snprintf(full_path, sizeof(full_path), "%s/%s", NEST_SD_MOUNT_POINT, ent->d_name);
+        if (strlen(full_path) >= sizeof(track->path)) {
+            ESP_LOGD(TAG, "skipping long name: %s", ent->d_name);
+            continue;
+        }
+
+        struct stat st;
+        if (stat(full_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            track->size = (uint32_t)st.st_size;
+        } else {
+            continue; /* not a regular file */
+        }
+
+        /* Display name: strip extension, replace '_' with ' '. */
+        size_t name_len = strlen(ent->d_name);
+        const char *dot = strrchr(ent->d_name, '.');
+        size_t base_len = dot ? (size_t)(dot - ent->d_name) : name_len;
+        if (base_len >= NEST_SD_NAME_LEN) {
+            base_len = NEST_SD_NAME_LEN - 1;
+        }
+        for (size_t i = 0; i < base_len; i++) {
+            char c = ent->d_name[i];
+            track->name[i] = (c == '_') ? ' ' : c;
+        }
+        track->name[base_len] = '\0';
+
+        copy_trimmed(track->path, sizeof(track->path), full_path);
+        s_sd.count++;
+    }
+    closedir(dir);
+
+    ESP_LOGI(TAG, "found %u playable track(s) on the card", (unsigned)s_sd.count);
+}
+
+esp_err_t nest_sd_init(void)
+{
+    memset(&s_sd, 0, sizeof(s_sd));
+
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    /* 1-bit bus is plenty for MP3 streaming and avoids the expander CS. */
+    host.flags &= ~SDMMC_HOST_FLAG_8BIT;
+    host.flags &= ~SDMMC_HOST_FLAG_4BIT;
+
+    sdmmc_slot_config_t slot = {
+        .clk = NEST_SD_PIN_CLK,
+        .cmd = NEST_SD_PIN_CMD,
+        .d0 = NEST_SD_PIN_D0,
+        .d1 = GPIO_NUM_NC,
+        .d2 = GPIO_NUM_NC,
+        .d3 = GPIO_NUM_NC,
+        .d4 = GPIO_NUM_NC,
+        .d5 = GPIO_NUM_NC,
+        .d6 = GPIO_NUM_NC,
+        .d7 = GPIO_NUM_NC,
+        .cd = SDMMC_SLOT_NO_CD,
+        .wp = SDMMC_SLOT_NO_WP,
+        .width = 1,
+        .flags = 0,
+    };
+
+    esp_vfs_fat_sdmmc_mount_config_t mount_cfg = {
+        .format_if_mount_failed = false,
+        .max_files = 4,
+        .allocation_unit_size = 16 * 1024,
+        .disk_status_check_enable = false,
+        .use_one_fat = false,
+    };
+
+    sdmmc_card_t *card = NULL;
+    esp_err_t ret = esp_vfs_fat_sdmmc_mount(NEST_SD_MOUNT_POINT, &host, &slot, &mount_cfg, &card);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "SD mount failed: %s (no card, or card not FAT32?)", esp_err_to_name(ret));
+        return ret;
+    }
+
+    sdmmc_card_print_info(stdout, card);
+    s_sd.ready = true;
+    scan_root();
+    return ESP_OK;
+}
+
+bool nest_sd_is_ready(void)
+{
+    return s_sd.ready;
+}
+
+size_t nest_sd_track_count(void)
+{
+    return s_sd.count;
+}
+
+const char *nest_sd_track_name(size_t index)
+{
+    return (index < s_sd.count) ? s_sd.tracks[index].name : "";
+}
+
+const char *nest_sd_track_path(size_t index)
+{
+    return (index < s_sd.count) ? s_sd.tracks[index].path : "";
+}
+
+uint32_t nest_sd_track_size(size_t index)
+{
+    return (index < s_sd.count) ? s_sd.tracks[index].size : 0;
+}

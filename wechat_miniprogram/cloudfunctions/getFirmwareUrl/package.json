@@ -1,0 +1,9 @@
+{
+  "name": "getFirmwareUrl",
+  "version": "1.0.0",
+  "description": "PAPILLON 电子蝴蝶 OTA 固件分发: 返回云存储里的固件临时 HTTPS URL + 版本/校验信息",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}

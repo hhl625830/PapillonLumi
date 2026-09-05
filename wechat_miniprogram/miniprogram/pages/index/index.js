@@ -2,6 +2,67 @@ const DEVICE_NAME = 'PAPILLON'
 const SERVICE_UUID = '9f7d0001-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const STATUS_UUID = '9f7d0002-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const COMMAND_UUID = '9f7d0003-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 命令应答通知：[cmd_id][ack_status][latency_ms u16 LE]
+const ACK_UUID = '9f7d0004-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 设备身份只读：[major][minor][patch][hw_model][boot_reason][uptime u32 LE][3 reserved]
+const DEVICE_INFO_UUID = '9f7d0005-3d5a-4f6b-9f8d-8b6f3a2c0001'
+const WIFI_CRED_UUID = '9f7d0006-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 固件版本只读：[version_code u32 LE][major][minor][patch][build u16 LE][3 reserved]
+const FW_VERSION_UUID = '9f7d0007-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 设备按 phase3_3_ota.md 从 CONFIG_PAPILLON_OTA_URL 拉取固件；此处固件 URL 由
+// 后台在写入 NVS/构建时注入，小程序侧仅负责触发 0x19。latestVersion 同样来自
+// 后台 manifest，这里给一个保底占位。
+const OTA_CMD = [0x19]
+const OTA_LATEST_VERSION = '1.2.0'
+// 单包内容字节数。默认 MTU 23 → ATT 负载 20 字节；首片额外多带 1 字节 total 头
+// （共 16 字节），留 4 字节裕度以兼容 MTU 较低的基础库
+const WIFI_CRED_CHUNK_PAYLOAD = 15
+const WIFI_CRED_MAX_LEN = 128
+// 触发 OTA 后等待设备断 BLE 去连 Wi-Fi 的时长
+const OTA_REBOOT_WAIT_MS = 4000
+// 整段升级流程的最长等待
+const OTA_TIMEOUT_MS = 90000
+// 日出 / 日落
+const SUNRISE_CMD = [0x1b]
+const SUNSET_CMD = [0x1c]
+const SUN_WINDOW_MINUTES = 45
+const SUN_TICK_MS = 60000
+const SUN_AUTO_TRIGGER_GRACE_MS = SUN_TICK_MS * 2
+const SUN_ARC_MIN_PERCENT = 10
+const SUN_ARC_MAX_PERCENT = 90
+// sunrise-sunset.org 经纬度默认上海。wx.cloud 未开通时走手动入口
+const SUN_DEFAULT_LOCATION = { name: '上海市', lat: 31.2304, lng: 121.4737 }
+const SUN_CLOUD_FUNCTION_NAME = 'getSunTimes'
+
+// 城市名缓存：同一城市只逆地址解析一次，命中缓存就跳过高德逆地址解析（省每日配额）
+const SUN_CITY_CACHE_KEY = 'papillon_sun_city_cache'
+const SUN_CITY_CACHE_TOLERANCE_DEG = 0.25 // 约 28km 视作同一座城市——用户在整个城区内移动都不会再调高德
+
+function getCachedSunCity(lat, lng) {
+  try {
+    const cache = wx.getStorageSync(SUN_CITY_CACHE_KEY)
+    if (!cache || typeof cache !== 'object' || !cache.name) {
+      return ''
+    }
+    const dLat = Math.abs(Number(cache.lat) - lat)
+    const dLng = Math.abs(Number(cache.lng) - lng)
+    if (dLat <= SUN_CITY_CACHE_TOLERANCE_DEG && dLng <= SUN_CITY_CACHE_TOLERANCE_DEG) {
+      return cache.name
+    }
+    return ''
+  } catch (e) {
+    return ''
+  }
+}
+
+function setCachedSunCity(name, lat, lng) {
+  try {
+    wx.setStorageSync(SUN_CITY_CACHE_KEY, { name, lat, lng, ts: Date.now() })
+  } catch (e) {
+    // 写入失败不影响主流程
+  }
+}
 
 const COMMANDS = {
   off: [0x01],
@@ -19,7 +80,36 @@ const COMMANDS = {
   planetSaturn: [0x13],
   planetUranus: [0x14],
   planetNeptune: [0x15],
-  planetPluto: [0x16]
+  planetPluto: [0x16],
+  sunrise: [0x1b],
+  sunset: [0x1c],
+  complementary: [0x1a],
+  music: [0x1d],
+  wave: [0x1f]
+}
+
+/* 需要携带参数的命令（固件 papillon_ble_parse_command 对长度有严格校验）。
+ * 这里按固件约定集中登记，供带参写入处直接取 cmdId，避免各处散落魔法数字。 */
+const PARAM_COMMANDS = {
+  0x05: { name: 'setColor', len: 4, desc: '[0x05][r][g][b]' },
+  0x06: { name: 'setBrightness', len: 2, desc: '[0x06][value]' },
+  0x0a: { name: 'setTemperatureOffset', len: 3, desc: '[0x0a][int16 LE x100]' },
+  0x0b: { name: 'setHumidityOffset', len: 3, desc: '[0x0b][int16 LE x100]' },
+  0x0c: { name: 'setTemperatureColorStop', len: 7, desc: '[0x0c][index][int16 LE x100][r][g][b]' },
+  0x0d: { name: 'setHumidityColorStop', len: 7, desc: '[0x0d][index][int16 LE x100][r][g][b]' },
+  0x17: { name: 'setTemperatureWarnC', len: 2, desc: '[0x17][celsius]' },
+  0x18: { name: 'setHumidityWarnPercent', len: 2, desc: '[0x18][percent]' },
+  0x1e: { name: 'setMusicEnergy', len: 2, desc: '[0x1e][energy 0-255]' }
+}
+
+// 固件 papillon_ble_ack_status_t
+const ACK_STATUS_TEXT = {
+  0x00: '执行成功',
+  0x01: '长度错误',
+  0x02: '取值越界',
+  0x03: '无效命令',
+  0x04: '被拒绝',
+  0x05: '设备未就绪'
 }
 
 const MODE_TEXT = {
@@ -37,7 +127,12 @@ const MODE_TEXT = {
   11: '土星',
   12: '天王星',
   13: '海王星',
-  14: '冥王星'
+  14: '冥王星',
+  15: '互补色',
+  16: '日出',
+  17: '日落',
+  18: '音乐',
+  19: '波浪'
 }
 
 const PLANET_GLOW_SEQUENCE = [
@@ -57,38 +152,53 @@ function sceneDot(name, css) {
 }
 
 function planetIconPath(slug) {
-  return `/assets/planet_${slug}.png`
+  return `/assets/assets_planet_backup/planet_${slug}.png`
 }
 
-function planetNameStyle(planet) {
-  if (!planet) {
-    return ''
-  }
-  return [
-    `color:${planet.css}`,
-    `border-color:rgba(${planet.r}, ${planet.g}, ${planet.b}, 0.34)`,
-    `background:rgba(${planet.r}, ${planet.g}, ${planet.b}, 0.12)`,
-    `box-shadow:0 0 18rpx rgba(${planet.r}, ${planet.g}, ${planet.b}, 0.18)`
-  ].join(';')
-}
-
-const EFFECT_OPTIONS = [
-  { command: 'default', mode: 5, name: '星栖', desc: '九星轻呼吸', dots: PLANET_GLOW_SEQUENCE.map(item => sceneDot(item.name, item.css)) },
+const BASIC_EFFECT_OPTIONS = [
   { command: 'off', mode: 0, name: '收翼', desc: '全部熄灭', dots: [sceneDot('暗光', '#cbd5e1')] },
   { command: 'full', mode: 1, name: '展翼', desc: '双翼全亮', dots: [sceneDot('月白', '#ffffff'), sceneDot('银白', '#f7f9fc'), sceneDot('暖白', '#fff8ec')] },
-  { command: 'scan', mode: 2, name: '巡游', desc: '逐颗编号', dots: [sceneDot('暮蓝', '#172033'), sceneDot('雾灰', '#7b8493'), sceneDot('珊瑚', '#ff6b7a')] },
   { command: 'rainbow', mode: 3, name: '流彩', desc: '彩虹流动', dots: [sceneDot('红', '#ff3b4f'), sceneDot('橙', '#ffbe3d'), sceneDot('绿', '#38d66b'), sceneDot('青', '#34d9ef'), sceneDot('蓝', '#426dff'), sceneDot('紫', '#a64cff')] },
   { command: 'demo', mode: 4, name: '飞舞', desc: '演示灯效', dots: [sceneDot('左翼', '#ff6b7a'), sceneDot('右翼', '#2dcdb5'), sceneDot('星光', '#a878ff')] },
-  { command: 'planetMercury', mode: 6, name: '水星', desc: '银灰轨迹', dots: [sceneDot('水星', '#a4aebc')] },
-  { command: 'planetVenus', mode: 7, name: '金星', desc: '暖金呼吸', dots: [sceneDot('金星', '#ffdd9a')] },
-  { command: 'planetEarth', mode: 8, name: '地球', desc: '蓝色环行', dots: [sceneDot('地球', '#529cff')] },
-  { command: 'planetMars', mode: 9, name: '火星', desc: '珊瑚脉冲', dots: [sceneDot('火星', '#ff6f4e')] },
-  { command: 'planetJupiter', mode: 10, name: '木星', desc: '琥珀慢行', dots: [sceneDot('木星', '#ffb86f')] },
-  { command: 'planetSaturn', mode: 11, name: '土星', desc: '沙金光环', dots: [sceneDot('土星', '#eece8e')] },
-  { command: 'planetUranus', mode: 12, name: '天王星', desc: '青色掠过', dots: [sceneDot('天王星', '#68e1da')] },
-  { command: 'planetNeptune', mode: 13, name: '海王星', desc: '深蓝慢闪', dots: [sceneDot('海王星', '#4c76ff')] },
-  { command: 'planetPluto', mode: 14, name: '冥王星', desc: '紫色微光', dots: [sceneDot('冥王星', '#be96ff')] }
+  { command: 'scan', mode: 2, name: '巡游', desc: '逐颗编号', dots: [sceneDot('暮蓝', '#172033'), sceneDot('雾灰', '#7b8493'), sceneDot('珊瑚', '#ff6b7a')] },
+  { command: 'default', mode: 5, name: '星栖', desc: '九星轻呼吸', dots: PLANET_GLOW_SEQUENCE.map(item => sceneDot(item.name, item.css)) }
 ]
+
+const PLANET_EFFECT_OPTIONS = [
+  { command: 'planetMercury', mode: 6, name: '水星', icon: planetIconPath('mercury') },
+  { command: 'planetVenus', mode: 7, name: '金星', icon: planetIconPath('venus') },
+  { command: 'planetEarth', mode: 8, name: '地球', icon: planetIconPath('earth') },
+  { command: 'planetMars', mode: 9, name: '火星', icon: planetIconPath('mars') },
+  { command: 'planetJupiter', mode: 10, name: '木星', icon: planetIconPath('jupiter') },
+  { command: 'planetSaturn', mode: 11, name: '土星', icon: planetIconPath('saturn') },
+  { command: 'planetUranus', mode: 12, name: '天王星', icon: planetIconPath('uranus') },
+  { command: 'planetNeptune', mode: 13, name: '海王星', icon: planetIconPath('neptune') },
+  { command: 'planetPluto', mode: 14, name: '冥王星', icon: planetIconPath('pluto') }
+]
+
+// 太阳系排布按截图手工摆位，保留九大行星按钮命令不变。
+const PLANET_ORBIT_CENTER_X = 351
+const PLANET_ORBIT_CENTER_Y = 420
+const PLANET_COL = [
+  { size: 82,  x:  0.04, y: -0.44 }, // 水星
+  { size: 116, x:  0.42, y:  0.33 }, // 金星
+  { size: 116, x: -0.54, y: -0.03 }, // 地球
+  { size: 112, x:  0.58, y: -0.29 }, // 火星
+  { size: 138, x: -0.12, y:  0.63 }, // 木星
+  { size: 150, x: -0.44, y: -0.58 }, // 土星
+  { size: 116, x:  0.76, y:  0.20 }, // 天王星
+  { size: 116, x: -0.77, y:  0.36 }, // 海王星
+  { size: 88,  x:  0.40, y: -0.78 }  // 冥王星
+]
+
+PLANET_EFFECT_OPTIONS.forEach((item, index) => {
+  const p = PLANET_COL[index] || { size: 120, x: 0, y: 0 }
+  const x = PLANET_ORBIT_CENTER_X + p.x * 351
+  const y = PLANET_ORBIT_CENTER_Y + p.y * 420
+  item.orbitStyle = `left: ${Math.round(x)}rpx; top: ${Math.round(y)}rpx; width: ${p.size}rpx; height: ${p.size}rpx;`
+  item.iconStyle = `width: ${p.size}rpx; height: ${p.size}rpx;`
+  item.color = (PLANET_GLOW_SEQUENCE[index] && PLANET_GLOW_SEQUENCE[index].css) || '#529cff'
+})
 
 const MODE_BY_COMMAND = {
   default: 5,
@@ -140,16 +250,25 @@ const ENV_ALERT_FLAGS = {
   fastFlash: 0x04
 }
 
+// 状态包第 15 字节的 Wi-Fi 配置反馈位（固件 papillon_ble.c 写入）。
+// 让小程序无需看串口日志，也能知道"电子蝴蝶的网络是否配置成功"。
+const WIFI_STATUS = {
+  credReceived: 0x01,
+  connected: 0x02,
+  credSaved: 0x04,
+  error: 0x08
+}
+
 const TEMPERATURE_ALERT_COLORS = [
-  { upper: 33, color: { r: 255, g: 150, b: 190 } },
-  { upper: 35, color: { r: 255, g: 76, b: 119 } },
-  { upper: Infinity, color: { r: 255, g: 24, b: 44 } }
+  { upper: 33, color: { r: 255, g: 180, b: 142 } },
+  { upper: 35, color: { r: 255, g: 122, b: 102 } },
+  { upper: Infinity, color: { r: 255, g: 88, b: 71 } }
 ]
 
 const HUMIDITY_ALERT_COLORS = [
-  { upper: 70, color: { r: 120, g: 220, b: 255 } },
-  { upper: 80, color: { r: 46, g: 140, b: 255 } },
-  { upper: Infinity, color: { r: 0, g: 52, b: 210 } }
+  { upper: 70, color: { r: 127, g: 223, b: 196 } },
+  { upper: 80, color: { r: 43, g: 196, b: 164 } },
+  { upper: Infinity, color: { r: 26, g: 159, b: 132 } }
 ]
 
 const PLANET_BREATH_MIN = [18, 24, 20, 22, 18, 16, 18, 16, 14]
@@ -323,6 +442,20 @@ function humidityStateTone(value, ready) {
   return 'comfort'
 }
 
+// 湿度档位映射到图标色彩变体：normal 薄荷（舒适）、cool 深紫蓝（偏低/偏干）、warm 珊瑚（偏高/警告）
+function humidityIconTier(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return 'normal'
+  }
+  if (value < 40) {
+    return 'cool'
+  }
+  if (value >= 70) {
+    return 'warm'
+  }
+  return 'normal'
+}
+
 function environmentStateText(temperatureText, humidityText, ready) {
   if (!ready) {
     return '等待温湿度'
@@ -331,6 +464,30 @@ function environmentStateText(temperatureText, humidityText, ready) {
     return '环境舒适'
   }
   return `${temperatureText} · ${humidityText}`
+}
+
+function gaugeStyle(percent) {
+  const value = clampNumber(percent, 0, 100)
+  return `width: ${Math.round(value)}%;`
+}
+
+function gaugeMarkerStyle(percent) {
+  const value = clampNumber(percent, 0, 100)
+  return `left: ${Math.round(value)}%;`
+}
+
+function temperatureGaugePercent(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return 0
+  }
+  return clampNumber(((value - 10) / 30) * 100, 0, 100)
+}
+
+function humidityGaugePercent(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return 0
+  }
+  return clampNumber(value, 0, 100)
 }
 
 function boardLightSummaryText(flags, hasStatus) {
@@ -548,25 +705,6 @@ function planetLedState(mode, side, index, frame, brightness) {
   return { color: scaleRgb(color, brightness), active: true }
 }
 
-function planetOrbitState(mode, frame) {
-  const planetIndex = planetIndexFromMode(mode)
-  const active = mode === 5 || planetIndex >= 0
-  const breath = mode === 5 ? defaultBreathState(frame) : null
-  const current = breath ? breath.planet : (planetIndex >= 0 ? PLANET_GLOW_SEQUENCE[planetIndex] : null)
-
-  return {
-    planetOrbitActive: active,
-    currentPlanetName: current ? current.name : '星栖',
-    currentPlanetStyle: planetNameStyle(current),
-    planetOrbitDots: PLANET_GLOW_SEQUENCE.map((planet, index) => ({
-      name: planet.name,
-      icon: planetIconPath(planet.slug),
-      style: planetNameStyle(planet),
-      active: (!!breath && index === breath.colorIndex) || planetIndex === index
-    }))
-  }
-}
-
 function ledPackageStyle(position) {
   return [
     `left:${position.x}%`,
@@ -693,6 +831,578 @@ function describeProperties(properties) {
   return names.length ? names.join(' / ') : '未知'
 }
 
+function createDefaultOtaState() {
+  return {
+    capable: false,
+    unsupported: false,
+    busy: false,
+    state: 'idle',
+    ssid: '',
+    password: '',
+    passwordVisible: false,
+    firmwareUrl: '',
+    firmwareUrlDisplay: '设备内置升级地址，无需填写',
+    latestVersion: OTA_LATEST_VERSION,
+    deviceVersion: '未知',
+    outdated: false,
+    progressPercent: 0,
+    progressTitle: '准备升级',
+    progressFillClass: '',
+    detail: '升级时会临时连接 Wi-Fi'
+  }
+}
+
+function createDefaultSunState() {
+  return {
+    lat: String(SUN_DEFAULT_LOCATION.lat),
+    lng: String(SUN_DEFAULT_LOCATION.lng),
+    locationName: SUN_DEFAULT_LOCATION.name,
+    locating: false,
+    fetching: false,
+    fetched: false,
+    errorText: '',
+    sunriseText: '--:--',
+    sunsetText: '--:--',
+    sunriseIso: '',
+    sunsetIso: '',
+    sunDateKey: '',
+    dayLengthText: '',
+    dayLengthSeconds: 0,
+    windowLabel: '未在日出日落窗口',
+    windowKey: 'none',
+    inSunriseWindow: false,
+    inSunsetWindow: false,
+    minutesToSunrise: null,
+    minutesToSunset: null,
+    cloudAvailable: typeof wx !== 'undefined' && !!wx.cloud,
+    lastFetchedAt: 0,
+    isManual: false,
+    guardEnabled: false,
+    guardArmedAt: 0,
+    settingsOpen: false,
+    autoTriggered: {}
+  }
+}
+
+function pad(n) {
+  return String(n).padStart(2, '0')
+}
+
+function formatUptime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0))
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (days > 0) {
+    return `${days} 天 ${hours} 小时`
+  }
+  if (hours > 0) {
+    return `${hours} 小时 ${pad(minutes)} 分`
+  }
+  if (minutes > 0) {
+    return `${minutes} 分 ${pad(secs)} 秒`
+  }
+  return `${secs} 秒`
+}
+
+// 把状态包里的 Wi-Fi 配置位翻译成一句话，给用户在 OTA 面板直接看到结果。
+function buildWifiStatusText(credReceived, connected, credSaved, error) {
+  if (error && !credReceived) {
+    return '凭据无效，请检查 SSID / 密码'
+  }
+  if (error) {
+    return 'Wi-Fi 连接失败，请检查密码或信号'
+  }
+  if (connected) {
+    return credSaved ? '本次升级已联网，凭据已保存' : '本次升级已联网'
+  }
+  if (credSaved) {
+    return '凭据已保存'
+  }
+  if (credReceived) {
+    return '已收到 Wi-Fi 凭据'
+  }
+  return '未配置'
+}
+
+function buildWifiStatusTone(credReceived, connected, credSaved, error) {
+  if (error) {
+    return 'err'
+  }
+  if (connected) {
+    return 'ok'
+  }
+  if (credReceived || credSaved) {
+    return 'pending'
+  }
+  return 'idle'
+}
+
+// Wi-Fi 配置状态标识：把状态包第 15 字节的 4 个配置位映射成三步进度条。
+// 约定（对应固件 papillon_ble.c 的 WIFI_STATUS 位）：
+//   stage 0 未配置 / stage 1 已收到凭据 / stage 2 凭据已写入保存 / stage 3 已联网
+// 每一步的取值：todo（未开始）active（进行中，琥珀色脉冲）done（完成，绿色）error（失败，红色）
+function buildWifiSteps(credReceived, connected, credSaved, error) {
+  let stage = 0
+  if (connected) {
+    stage = 3
+  } else if (credSaved) {
+    stage = 2
+  } else if (credReceived) {
+    stage = 1
+  }
+
+  const defs = [
+    { key: 'send', label: '凭据下发' },
+    { key: 'save', label: '写入保存' },
+    { key: 'online', label: '联网成功' }
+  ]
+  const states = defs.map((def, index) => {
+    const order = index + 1
+    if (connected) {
+      return 'done'
+    }
+    if (error) {
+      // 失败定位到第一个未完成的步骤：没收到凭据 = 下发失败，没保存 = 保存失败，其余 = 联网失败
+      if (order <= stage) {
+        return 'done'
+      }
+      return order === stage + 1 ? 'error' : 'todo'
+    }
+    if (stage === 0) {
+      return 'todo'
+    }
+    if (order <= stage) {
+      return 'done'
+    }
+    return order === stage + 1 ? 'active' : 'todo'
+  })
+
+  return defs.map((def, index) => ({
+    key: def.key,
+    label: def.label,
+    state: states[index],
+    // 节点之间的连线：左侧节点完成且右侧节点已推进时点亮
+    lineState: index < defs.length - 1
+      ? (states[index] === 'done' && states[index + 1] !== 'todo' ? (states[index + 1] === 'done' ? 'done' : 'active') : 'todo')
+      : ''
+  }))
+}
+
+function formatTimeOfDay(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return '--:--'
+  }
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function formatDateKey(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return ''
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function addDaysToDateKey(dateKey, days) {
+  if (!dateKey || typeof dateKey !== 'string' || !Number.isFinite(days)) {
+    return ''
+  }
+  const parts = dateKey.split('-').map(item => Number(item))
+  if (parts.length !== 3 || parts.some(item => !Number.isFinite(item))) {
+    return ''
+  }
+  const date = new Date(parts[0], parts[1] - 1, parts[2])
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+  date.setDate(date.getDate() + days)
+  return formatDateKey(date)
+}
+
+function parseSunIso(iso) {
+  if (!iso || typeof iso !== 'string') {
+    return null
+  }
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) {
+    return null
+  }
+  return date
+}
+
+function formatDayLength(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return ''
+  }
+  const totalMinutes = Math.round(seconds / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  return `${hours} 小时 ${pad(minutes)} 分`
+}
+
+function sunWaitText(minutes) {
+  if (!Number.isFinite(minutes)) {
+    return '等待时间'
+  }
+  if (minutes < 0) {
+    return '今天已过'
+  }
+  if (minutes < 60) {
+    return `${minutes} 分钟后`
+  }
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest ? `${hours} 小时 ${rest} 分后` : `${hours} 小时后`
+}
+
+function resolveSunFetchDateKey(state, now) {
+  const todayKey = formatDateKey(now)
+  const sourceDateKey = state && typeof state.sunDateKey === 'string' ? state.sunDateKey : ''
+  if (!todayKey) {
+    return ''
+  }
+  if (!sourceDateKey) {
+    return todayKey
+  }
+  if (sourceDateKey < todayKey) {
+    return todayKey
+  }
+  if (sourceDateKey > todayKey) {
+    return sourceDateKey
+  }
+  const sunrise = parseSunIso(state.sunriseIso)
+  const sunset = parseSunIso(state.sunsetIso)
+  if (sunrise && sunset && now.getTime() >= sunset.getTime()) {
+    return addDaysToDateKey(todayKey, 1) || todayKey
+  }
+  return todayKey
+}
+
+function buildSunViewState(state, now, canControl = false) {
+  const sunrise = parseSunIso(state.sunriseIso)
+  const sunset = parseSunIso(state.sunsetIso)
+  const todayKey = formatDateKey(now)
+  const sourceDateKey = typeof state.sunDateKey === 'string' ? state.sunDateKey : ''
+  const fetchDateKey = resolveSunFetchDateKey(state, now)
+  const dataStale = !!sourceDateKey && !!todayKey && sourceDateKey < todayKey
+  let windowKey = 'none'
+  let windowLabel = '未在日出日落窗口'
+  let inSunriseWindow = false
+  let inSunsetWindow = false
+  let minutesToSunrise = null
+  let minutesToSunset = null
+  let primaryEvent = 'sunrise'
+  let primaryEventText = '日出'
+  let primaryTimeText = '--:--'
+  let companionTimeText = '日落：--:--'
+  let nextEventText = '获取今日时间后可开启守候'
+  let arcPercent = 88
+  let arcTop = 137
+  let dayEnded = false
+
+  if (sunrise && sunset) {
+    const diff = (target) => Math.round((target.getTime() - now.getTime()) / 60000)
+    const nowMs = now.getTime()
+    const winMs = SUN_WINDOW_MINUTES * 60000
+    inSunriseWindow = nowMs >= sunrise.getTime() && nowMs < sunrise.getTime() + winMs
+    inSunsetWindow = nowMs >= sunset.getTime() && nowMs < sunset.getTime() + winMs
+    if (inSunriseWindow && inSunsetWindow) {
+      windowKey = 'both'
+      windowLabel = '日出 + 日落窗口重叠'
+    } else if (inSunriseWindow) {
+      windowKey = 'sunrise'
+      windowLabel = `日出 ${SUN_WINDOW_MINUTES} 分钟播放窗口`
+    } else if (inSunsetWindow) {
+      windowKey = 'sunset'
+      windowLabel = `日落 ${SUN_WINDOW_MINUTES} 分钟播放窗口`
+    } else {
+      windowLabel = `距日出 ${diff(sunrise)} 分钟，距日落 ${diff(sunset)} 分钟`
+    }
+    minutesToSunrise = diff(sunrise)
+    minutesToSunset = diff(sunset)
+    const candidates = [
+      { event: 'sunrise', label: '日出', date: sunrise, minutes: minutesToSunrise },
+      { event: 'sunset', label: '日落', date: sunset, minutes: minutesToSunset }
+    ].filter(item => item.minutes >= 0)
+    if (candidates.length) {
+      const next = candidates.sort((a, b) => a.minutes - b.minutes)[0]
+      primaryEvent = next.event
+      primaryEventText = next.label
+      primaryTimeText = formatTimeOfDay(next.date)
+      nextEventText = `${next.label} ${sunWaitText(next.minutes)}`
+    } else {
+      dayEnded = true
+      primaryEvent = 'sunrise'
+      primaryEventText = '日出'
+      primaryTimeText = formatTimeOfDay(sunrise)
+      nextEventText = dataStale ? '先重新获取今天时间' : '获取明日时间后继续守候'
+    }
+    companionTimeText = primaryEvent === 'sunrise'
+      ? `日落：${formatTimeOfDay(sunset)}`
+      : `日出：${formatTimeOfDay(sunrise)}`
+    if (sunset.getTime() > sunrise.getTime()) {
+      const dayProgress = ((nowMs - sunrise.getTime()) / (sunset.getTime() - sunrise.getTime())) * 100
+      arcPercent = clampNumber(dayProgress, SUN_ARC_MIN_PERCENT, SUN_ARC_MAX_PERCENT)
+      const curve = Math.sin((arcPercent / 100) * Math.PI)
+      arcTop = dayProgress >= 0 && dayProgress <= 100
+        ? Math.round(132 - curve * 88)
+        : Math.round(118 + curve * 62)
+    } else {
+      arcPercent = primaryEvent === 'sunrise' ? SUN_ARC_MIN_PERCENT : SUN_ARC_MAX_PERCENT
+      const curve = Math.sin((arcPercent / 100) * Math.PI)
+      arcTop = Math.round(132 - curve * 88)
+    }
+  }
+
+  const guardEnabled = !!state.guardEnabled
+  const guardReady = !!state.fetched && guardEnabled && !!canControl
+  const guardText = !state.fetched
+    ? '未获取时间'
+    : (dayEnded ? (dataStale ? '时间已过期' : '今日已结束') : (guardEnabled ? (canControl ? '小程序守候中' : '等待电子蝴蝶连接') : '未开启守候'))
+  const guardDetailText = dayEnded
+    ? (dataStale
+    ? '当前保存的是昨天的时间，先重新获取今天的日出日落。'
+    : '今天的日出和日落都已经过去。点“获取明日时间”后继续守候。')
+    : (guardReady
+    ? '保持小程序在前台，并保持电子蝴蝶连接。到点后自动播放 45 分钟。'
+    : (guardEnabled ? '重新连接电子蝴蝶，并保持小程序在前台，到点后自动播放 45 分钟。' : '获取今日时间后，点“开启守候”。小程序在前台保持连接时才会到点自动播放。'))
+  const guardButtonText = dayEnded
+    ? (dataStale ? '重新获取' : '获取明日时间')
+    : (!state.fetched
+    ? '开启守候'
+    : (guardEnabled ? '停止守候' : '开启守候'))
+  const guardButtonDisabled = !state.fetched || (!dayEnded && !canControl && !guardEnabled)
+  const fetchButtonText = state.fetched
+    ? (fetchDateKey > todayKey ? '获取明日时间' : '重新获取今日时间')
+    : '获取今日时间'
+
+  return {
+    lat: state.lat,
+    lng: state.lng,
+    locationName: state.locationName,
+    locating: !!state.locating,
+    fetching: !!state.fetching,
+    fetched: !!state.fetched,
+    errorText: state.errorText || '',
+    sunriseText: sunrise ? formatTimeOfDay(sunrise) : '--:--',
+    sunsetText: sunset ? formatTimeOfDay(sunset) : '--:--',
+    dayLengthText: state.dayLengthText || (state.dayLengthSeconds ? formatDayLength(state.dayLengthSeconds) : ''),
+    dayLengthSeconds: state.dayLengthSeconds || 0,
+    windowKey,
+    windowLabel,
+    inSunriseWindow,
+    inSunsetWindow,
+    minutesToSunrise,
+    minutesToSunset,
+    sunDateKey: sourceDateKey,
+    cloudAvailable: !!state.cloudAvailable,
+    lastFetchedAt: state.lastFetchedAt || 0,
+    isManual: !!state.isManual,
+    guardEnabled,
+    guardArmedAt: state.guardArmedAt || 0,
+    guardReady,
+    guardText,
+    guardDetailText,
+    guardButtonText,
+    guardButtonDisabled,
+    fetchButtonText,
+    primaryEvent,
+    primaryEventText,
+    primaryTimeText,
+    companionTimeText,
+    nextEventText,
+    dayEnded,
+    arcDotStyle: `left: ${Math.round(arcPercent)}%; top: ${arcTop}rpx;`,
+    settingsOpen: !!state.settingsOpen
+  }
+}
+
+function fetchSunTimesViaCloud(lat, lng, dateKey, resolveCity) {
+  return new Promise((resolve, reject) => {
+    if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.callFunction !== 'function') {
+      reject({
+        errMsg: '当前基础库不支持云函数',
+        reason: 'cloud_unavailable'
+      })
+      return
+    }
+    wx.cloud.callFunction({
+      name: SUN_CLOUD_FUNCTION_NAME,
+      data: { lat, lng, date: dateKey || '', resolveCity: !!resolveCity },
+      success: res => {
+        const payload = res && res.result ? res.result : null
+        if (!payload || !payload.sunrise || !payload.sunset) {
+          reject({ errMsg: '云函数未返回日出日落数据' })
+          return
+        }
+        resolve({
+          sunrise: payload.sunrise,
+          sunset: payload.sunset,
+          dayLength: typeof payload.day_length === 'string' ? payload.day_length : '',
+          locationName: typeof payload.locationName === 'string' ? payload.locationName : '',
+          locationDebug: typeof payload.locationDebug === 'string' ? payload.locationDebug : ''
+        })
+      },
+      fail: err => {
+        const raw = (err && (err.errMsg || err.message)) || '云函数调用失败'
+        const notFound = raw.indexOf('FUNCTION_NOT_FOUND') >= 0 ||
+          raw.indexOf('FunctionName parameter could not be found') >= 0
+        reject({
+          errMsg: raw,
+          reason: notFound ? 'function_not_found' : 'cloud_call_failed'
+        })
+      }
+    })
+  })
+}
+
+function sunFetchErrorText(err) {
+  const reason = err && err.reason
+  if (reason === 'function_not_found') {
+    return '云函数 getSunTimes 还没部署'
+  }
+  if (reason === 'cloud_unavailable') {
+    return '当前基础库不支持云函数'
+  }
+  return '日出日落时间获取失败'
+}
+
+function computeDayLengthSeconds(sunriseIso, sunsetIso, now) {
+  const sunrise = parseSunIso(sunriseIso)
+  const sunset = parseSunIso(sunsetIso)
+  if (!sunrise || !sunset) {
+    return 0
+  }
+  if (sunset.getTime() < sunrise.getTime()) {
+    // 跨越 0 点的极昼极夜地区：sunset 加 1 天
+    return Math.round((sunset.getTime() + 24 * 3600 * 1000 - sunrise.getTime()) / 1000)
+  }
+  return Math.round((sunset.getTime() - sunrise.getTime()) / 1000)
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').split('.').map(item => Number(item) || 0)
+  const pb = String(b || '0.0.0').split('.').map(item => Number(item) || 0)
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0)
+    if (diff !== 0) {
+      return diff
+    }
+  }
+  return 0
+}
+
+function buildOtaBadge(capable, unsupported) {
+  if (capable) {
+    return '可升级'
+  }
+  if (unsupported) {
+    return '需升级固件'
+  }
+  return '等待设备'
+}
+
+function buildOtaViewState(session, input, currentWifi) {
+  const capable = !!(session && session.otaCapable)
+  const unsupported = !!(session && session.otaUnsupported)
+  const deviceVersion = session && session.status ? session.status.deviceVersion : '未知'
+  const flags = (session && session.flags) || createDefaultFlags()
+  const wifiStatusText = buildWifiStatusText(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError)
+  const wifiStatusTone = buildWifiStatusTone(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError)
+  const ssid = (input && input.ssid) || ''
+  const password = (input && input.password) || ''
+  const state = (session && session.otaState) || 'idle'
+  const canSubmit = capable && !!(session && session.otaBusy) === false && state !== 'success' && !!ssid && password.length >= 8
+  return {
+    capable,
+    unsupported,
+    busy: !!(session && session.otaBusy),
+    state,
+    ssid,
+    password,
+    passwordVisible: !!(input && input.passwordVisible),
+    firmwareUrl: (session && session.otaFirmwareUrl) || '',
+    firmwareUrlDisplay: session && session.otaFirmwareUrl ? `v${OTA_LATEST_VERSION} · 已绑定升级通道` : `v${OTA_LATEST_VERSION} · 设备内置地址`,
+    latestVersion: OTA_LATEST_VERSION,
+    deviceVersion,
+    deviceVersionText: isValidSemver(deviceVersion) ? `v${deviceVersion}` : '待读取',
+    // 版本未知（未读到 FW_VERSION 特征）时不能判定为"可升级"，避免误导
+    outdated: isValidSemver(deviceVersion) && compareSemver(deviceVersion, OTA_LATEST_VERSION) < 0,
+    wifiStatusText,
+    wifiStatusTone,
+    wifiSteps: buildWifiSteps(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError),
+    progressPercent: (session && Number.isFinite(session.otaProgress)) ? session.otaProgress : 0,
+    progressTitle: (session && session.otaProgressTitle) || '准备升级',
+    progressFillClass: (session && session.otaProgressFillClass) || '',
+    detail: (session && session.otaProgressDetail) || (currentWifi ? `手机当前 Wi-Fi：${currentWifi}` : '点击「填入手机当前 Wi-Fi」可一键带入'),
+    canSubmit
+  }
+}
+
+function encodeWifiCredentials(ssid, password) {
+  const ssidBytes = stringToUtf8Bytes(ssid || '')
+  const passBytes = stringToUtf8Bytes(password || '')
+  const total = ssidBytes.length + 1 + passBytes.length
+  if (total <= 0 || total > WIFI_CRED_MAX_LEN) {
+    return null
+  }
+  const buffer = new Uint8Array(total + 1)
+  buffer[0] = total
+  let offset = 1
+  ssidBytes.forEach(item => {
+    buffer[offset] = item
+    offset += 1
+  })
+  buffer[offset] = 0
+  offset += 1
+  passBytes.forEach(item => {
+    buffer[offset] = item
+    offset += 1
+  })
+  return buffer
+}
+
+function stringToUtf8Bytes(text) {
+  const encoded = encodeURIComponent(text || '')
+  const bytes = []
+  let cursor = 0
+  while (cursor < encoded.length) {
+    const char = encoded.charAt(cursor)
+    if (char === '%' && cursor + 2 < encoded.length) {
+      bytes.push(parseInt(encoded.substr(cursor + 1, 2), 16))
+      cursor += 3
+    } else {
+      bytes.push(char.charCodeAt(0))
+      cursor += 1
+    }
+  }
+  return bytes
+}
+
+function chunkWifiCredentials(buffer) {
+  // 设备端约定（firmware papillon_ble.c handle_wifi_cred_write）：
+  //   首片 = [1 字节 total][内容...]，后续片 = 纯内容续接，累计收满 total 字节即算完整。
+  // 因此必须从 buffer 下标 0 开始切，首片必须带上 total 头字节。
+  // 旧实现从 cursor=1 起切，把 total 字节丢了 —— 设备会把 SSID 首字节当 total，
+  // 随即判 total > WIFI_CRED_MAX_LEN 中断写入，导致 OTA 永远连不上 Wi-Fi。
+  const result = []
+  const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
+  const total = view.byteLength
+  let cursor = 0
+  while (cursor < total) {
+    // 首片多带 1 字节 total 头，仍控制在单包 ATT 负载内（默认 MTU 23）
+    const budget = cursor === 0 ? WIFI_CRED_CHUNK_PAYLOAD + 1 : WIFI_CRED_CHUNK_PAYLOAD
+    const end = Math.min(cursor + budget, total)
+    // 必须转 ArrayBuffer：wx.writeBLECharacteristicValue 在新版基础库严格校验
+    // value 类型，传 Uint8Array 视图会判 parameter error（iOS 真机必踩）。
+    // 用 .slice() 复制出独立的 ArrayBuffer，避免下游拿到整个底层 buffer。
+    result.push(view.subarray(cursor, end).slice().buffer)
+    cursor = end
+  }
+  return result
+}
+
 function createDefaultFlags() {
   return {
     sensorAvailable: false,
@@ -704,7 +1414,14 @@ function createDefaultFlags() {
     humidityWarning: false,
     temperatureAlertActive: false,
     humidityAlertActive: false,
-    envAlertFastFlash: false
+    envAlertFastFlash: false,
+    wifiCredReceived: false,
+    wifiConnected: false,
+    wifiCredSaved: false,
+    wifiError: false,
+    // 派生状态：flag-row 上的「Wi-Fi」徽章使用，避免 WXML 写复杂三元
+    wifiReady: false,
+    wifiPending: false
   }
 }
 
@@ -726,6 +1443,12 @@ function createDefaultStatus() {
     humidityStateText: '等待',
     temperatureStateTone: 'waiting',
     humidityStateTone: 'waiting',
+    humidityIconTier: 'normal',
+    temperatureIconTier: 'normal',
+    temperatureGaugeStyle: 'width: 0%;',
+    temperatureGaugeMarkerStyle: 'left: 0%;',
+    humidityGaugeStyle: 'width: 0%;',
+    humidityGaugeMarkerStyle: 'left: 0%;',
     environmentStateText: '等待温湿度',
     boardLightText: '等待状态',
     blueLed1Text: '等待',
@@ -736,8 +1459,24 @@ function createDefaultStatus() {
     flags: 0,
     filterReady: false,
     temperatureOffset: 0,
-    humidityOffset: 0
+    humidityOffset: 0,
+    deviceVersion: '未知',
+    wifiStatusText: '未配置'
   }
+}
+
+function isValidSemver(text) {
+  return /^\d+(\.\d+){1,2}$/.test(String(text || '').trim())
+}
+
+function formatDeviceVersion(version) {
+  if (!Number.isFinite(version) || version <= 0) {
+    return '未知'
+  }
+  const major = Math.floor(version / 10000)
+  const minor = Math.floor((version % 10000) / 100)
+  const patch = version % 100
+  return `${major}.${minor}.${patch}`
 }
 
 function cloneColor(color) {
@@ -749,33 +1488,58 @@ function cloneColor(color) {
 }
 
 function createDeviceSession(device = {}) {
-  return {
-    deviceId: device.deviceId || '',
-    name: device.name || DEVICE_NAME,
-    RSSI: device.RSSI || 0,
-    connected: false,
-    connecting: false,
-    ready: false,
-    serviceId: '',
-    statusCharacteristicId: '',
-    commandCharacteristicId: '',
-    commandWriteType: 'write',
-    commandSupportsWrite: false,
-    commandSupportsNoResponse: false,
-    commandPropertiesText: '--',
-    status: createDefaultStatus(),
-    flags: createDefaultFlags(),
-    brightnessDraft: 255,
-    selectedColor: { r: 255, g: 255, b: 255 },
-    temperatureOffset: 0,
-    humidityOffset: 0,
-    temperatureOffsetText: '--',
-    humidityOffsetText: '--',
-    offsetSyncText: '等待设备状态',
-    effectStartedAt: Date.now(),
-    lastSeenAt: Date.now()
+    return {
+      deviceId: device.deviceId || '',
+      name: device.name || DEVICE_NAME,
+      RSSI: device.RSSI || 0,
+      connected: false,
+      connecting: false,
+      ready: false,
+      serviceId: '',
+      statusCharacteristicId: '',
+      commandCharacteristicId: '',
+      commandWriteType: 'write',
+      commandSupportsWrite: false,
+      commandSupportsNoResponse: false,
+      commandPropertiesText: '--',
+      wifiCredCharacteristicId: '',
+      wifiCredWriteType: '',
+      ackCharacteristicId: '',
+      ackSupported: false,
+      ackEnabled: false,
+      deviceInfoCharacteristicId: '',
+      fwVersionCharacteristicId: '',
+      fwVersionCode: 0,
+      fwBuild: 0,
+      deviceInfoText: '',
+      deviceUptimeSeconds: 0,
+      otaCapable: false,
+      otaUnsupported: false,
+      temperature: null,
+      humidity: null,
+      otaState: 'idle',
+      otaProgress: 0,
+      otaProgressTitle: '',
+      otaProgressDetail: '',
+      otaProgressFillClass: '',
+      otaFirmwareUrl: '',
+      otaStartedAt: 0,
+      otaWifiCredSent: false,
+      otaBaselineVersion: 0,
+      otaBaselineFwCode: 0,
+      status: createDefaultStatus(),
+      flags: createDefaultFlags(),
+      brightnessDraft: 255,
+      selectedColor: { r: 255, g: 255, b: 255 },
+      temperatureOffset: 0,
+      humidityOffset: 0,
+      temperatureOffsetText: '--',
+      humidityOffsetText: '--',
+      offsetSyncText: '等待设备状态',
+      effectStartedAt: Date.now(),
+      lastSeenAt: Date.now()
+    }
   }
-}
 
 function resetSessionConnection(session) {
   session.connected = false
@@ -788,6 +1552,19 @@ function resetSessionConnection(session) {
   session.commandSupportsWrite = false
   session.commandSupportsNoResponse = false
   session.commandPropertiesText = '--'
+  session.wifiCredCharacteristicId = ''
+  session.wifiCredWriteType = ''
+  session.ackCharacteristicId = ''
+  session.ackSupported = false
+  session.ackEnabled = false
+  session.deviceInfoCharacteristicId = ''
+  session.fwVersionCharacteristicId = ''
+  session.fwVersionCode = 0
+  session.fwBuild = 0
+  session.deviceInfoText = ''
+  session.deviceUptimeSeconds = 0
+  session.otaCapable = false
+  session.otaUnsupported = false
 }
 
 function sessionStateText(session) {
@@ -827,6 +1604,13 @@ function controlScopeText(scope, readyCount) {
   return '当前'
 }
 
+function computeCurrentPlanetColor(mode) {
+  if (typeof mode !== 'number') return '#2369b4'
+  const idx = mode - 6
+  if (idx < 0 || idx >= PLANET_EFFECT_OPTIONS.length) return '#2369b4'
+  return PLANET_EFFECT_OPTIONS[idx].color || '#2369b4'
+}
+
 function syncIdleText(scope, readyCount, ready) {
   if (!ready) {
     return '待连接'
@@ -846,11 +1630,10 @@ Page({
     controlScope: CONTROL_SCOPES.active,
     controlScopeText: '当前',
     controlScopeAllEnabled: false,
-    connectionText: '未连接',
+    connectionText: '',
     connectionPillText: '未连接',
     scanButtonText: '扫描 PAPILLON',
     devices: [],
-    deviceSessions: {},
     activeDeviceId: '',
     activeDeviceName: DEVICE_NAME,
     deviceId: '',
@@ -867,7 +1650,8 @@ Page({
     selectedColorText: '#FFFFFF',
     lightSyncState: 'idle',
     lightSyncText: '待连接',
-    effectOptions: EFFECT_OPTIONS,
+    basicEffectOptions: BASIC_EFFECT_OPTIONS,
+    planetEffectOptions: PLANET_EFFECT_OPTIONS,
     pendingCommand: '',
     quickColors: QUICK_COLORS,
     paletteHue: 0,
@@ -877,13 +1661,8 @@ Page({
     brightnessDegrees: brightnessDegrees(255),
     brightnessRingStyle: brightnessRingStyle(255),
     brightnessRingMarkerStyle: brightnessRingMarkerStyle(255),
-    simFrame: 0,
     effectStartedAt: 0,
     boardLedDots: [],
-    planetOrbitActive: false,
-    currentPlanetName: '星栖',
-    currentPlanetStyle: '',
-    planetOrbitDots: planetOrbitState(5, 0).planetOrbitDots,
     blueLedDots: BLUE_LED_POSITIONS.map(position => ({
       id: position.id,
       active: false,
@@ -900,32 +1679,803 @@ Page({
       ...createDefaultStatus()
     },
     flags: createDefaultFlags(),
-    logs: []
+    logs: [],
+    ota: createDefaultOtaState(),
+    sun: createDefaultSunState()
+  },
+
+  onShareAppMessage() {
+    return {
+      title: 'PAPILLON 智能灯板 · 用手机控制你的蝴蝶灯',
+      path: '/pages/index/index?from=share',
+      imageUrl: '/assets/papillon_board.png'
+    }
+  },
+
+  onShareTimeline() {
+    return {
+      title: 'PAPILLON 智能灯板 · 蓝牙控制灯效与温湿度',
+      query: 'from=timeline',
+      imageUrl: '/assets/papillon_board.png'
+    }
+  },
+
+  track(event, data) {
+    if (typeof wx.reportEvent === 'function') {
+      try {
+        wx.reportEvent(event, data || {})
+      } catch (e) {
+        // 埋点异常不影响主流程
+      }
+    }
   },
 
   onLoad() {
-    wx.onBLECharacteristicValueChange(this.handleBleValueChange.bind(this))
-    wx.onBluetoothAdapterStateChange(this.handleAdapterStateChange.bind(this))
-    wx.onBLEConnectionStateChange(this.handleConnectionStateChange.bind(this))
-    this.setData({ effectStartedAt: Date.now() }, () => {
-      this.refreshSimulation()
+    // 构建标记：用于在 Console 确认工具里跑的是最新代码包
+    console.log('[PAPILLON] UI build 2026-09-04-r20 (温湿度区间已合并至蝴蝶下方仪表)')
+    // 会话数据仅逻辑层使用，不放入 data，避免每次 setData 向视图层传输大对象
+    this.sessions = {}
+    this._otaInput = { ssid: '', password: '' }
+    this._sunState = createDefaultSunState()
+    this._sunTickTimer = null
+    this._pageVisible = true
+    this._pageVisibleSince = Date.now()
+
+    // 防御性 try/catch：任何一个 throw 不会击穿 onLoad，且能精确定位到出错的调用
+    this._safeRun('register BLE listeners', () => {
+      wx.onBLECharacteristicValueChange(this.handleBleValueChange.bind(this))
+      wx.onBluetoothAdapterStateChange(this.handleAdapterStateChange.bind(this))
+      wx.onBLEConnectionStateChange(this.handleConnectionStateChange.bind(this))
     })
+    this._safeRun('maybeInitCloud', () => this.maybeInitCloud())
+    this._safeRun('initial setData', () => {
+      this.setData({
+        effectStartedAt: Date.now(),
+        sun: buildSunViewState(this._sunState, new Date(), this.data.canControl)
+      }, () => {
+        this._safeRun('refreshSimulation', () => this.refreshSimulation())
+      })
+    })
+    this._safeRun('startSimulationTimer', () => this.startSimulationTimer())
+    this._safeRun('startSunTickTimer', () => this.startSunTickTimer())
+    this._safeRun('pickSunLocation', () => this.pickSunLocation({ silent: true }))
+  },
+
+  // 调试辅助：把异常打 addLog（会出现在开发者工具 Console + 真机 vConsole）
+  _safeRun(label, fn) {
+    try {
+      fn()
+    } catch (err) {
+      const detail = (err && (err.stack || err.message || err.errMsg)) || String(err)
+      console.error(`[onLoad] ${label} failed:`, err)
+      this.addLog(`[${label}] 出错：${detail}`)
+      try {
+        wx.showToast({ title: `${label} 出错`, icon: 'none' })
+      } catch (e) {}
+    }
+  },
+
+  maybeInitCloud() {
+    if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.init !== 'function') {
+      this.addLog('当前基础库不支持 wx.cloud，日出日落需手动输入或走后台接口')
+      return
+    }
+    try {
+      wx.cloud.init({ traceUser: true })
+      this._sunState.cloudAvailable = true
+      this.setData({ 'sun.cloudAvailable': true })
+      this.addLog('云开发已初始化，使用 getSunTimes 获取日出日落')
+    } catch (err) {
+      this._sunState.cloudAvailable = false
+      this.setData({ 'sun.cloudAvailable': false })
+      this.addLog(`云开发初始化失败：${(err && err.errMsg) || '未知错误'}`)
+    }
+  },
+
+  startSunTickTimer() {
+    if (this._sunTickTimer || this._unloaded) {
+      return
+    }
+    this._sunTickTimer = setInterval(() => {
+      if (this._pageVisible) {
+        this.tickSunWindow()
+      }
+    }, SUN_TICK_MS)
+  },
+
+  stopSunTickTimer() {
+    if (this._sunTickTimer) {
+      clearInterval(this._sunTickTimer)
+      this._sunTickTimer = null
+    }
+  },
+
+  tickSunWindow() {
+    if (!this._sunState) {
+      return
+    }
+    const now = new Date()
+    const next = buildSunViewState(this._sunState, now, this.data.canControl)
+    this.setData({ sun: next })
+    this.maybeAutoTriggerSunEffect(next, now)
+  },
+
+  onShow() {
+    this._pageVisible = true
+    this._pageVisibleSince = Date.now()
+    this.refreshSimulation()
+    this.startSimulationTimer()
+    this.startSunTickTimer()
+    this.tickSunWindow()
+  },
+
+  onHide() {
+    this._pageVisible = false
+    this._pageVisibleSince = 0
+    this.stopSimulationTimer()
+    this.stopSunTickTimer()
+  },
+
+  startSimulationTimer() {
+    if (this.simulationTimer || this._unloaded) {
+      return
+    }
     this.simulationTimer = setInterval(() => {
       this.refreshSimulation()
     }, SIMULATION_INTERVAL_MS)
   },
 
-  onUnload() {
+  stopSimulationTimer() {
     if (this.simulationTimer) {
       clearInterval(this.simulationTimer)
       this.simulationTimer = null
     }
+  },
+
+  onOtaSsidInput(event) {
+    if (!this._otaInput) {
+      this._otaInput = { ssid: '', password: '' }
+    }
+    this._otaInput.ssid = event.detail.value
+    this.setData({
+      'ota.ssid': this._otaInput.ssid,
+      'ota.canSubmit': this.canSubmitOta()
+    })
+  },
+
+  onOtaPasswordInput(event) {
+    if (!this._otaInput) {
+      this._otaInput = { ssid: '', password: '', passwordVisible: false }
+    }
+    this._otaInput.password = event.detail.value
+    this.setData({
+      'ota.password': this._otaInput.password,
+      'ota.canSubmit': this.canSubmitOta()
+    })
+  },
+
+  // 切换 Wi-Fi 密码输入框的明文/密文显示
+  onOtaPasswordToggle() {
+    const next = !this.data.ota.passwordVisible
+    this.setData({ 'ota.passwordVisible': next })
+    if (!this._otaInput) {
+      this._otaInput = { ssid: '', password: '', passwordVisible: next }
+    } else {
+      this._otaInput.passwordVisible = next
+    }
+  },
+
+  canSubmitOta() {
+    const ota = this.data.ota
+    if (!ota || !ota.capable || ota.busy || ota.state === 'success') {
+      return false
+    }
+    return !!(ota.ssid && ota.password && ota.password.length >= 8)
+  },
+
+  onSunLatInput(event) {
+    this._sunState.lat = event.detail.value
+    this.setData({ 'sun.lat': this._sunState.lat })
+  },
+
+  onSunLngInput(event) {
+    this._sunState.lng = event.detail.value
+    this.setData({ 'sun.lng': this._sunState.lng })
+  },
+
+  toggleSunSettings() {
+    if (!this._sunState) {
+      return
+    }
+    this._sunState.settingsOpen = !this._sunState.settingsOpen
+    this.setData({ 'sun.settingsOpen': this._sunState.settingsOpen })
+  },
+
+  applySunDefaultLocation() {
+    this._sunState.lat = String(SUN_DEFAULT_LOCATION.lat)
+    this._sunState.lng = String(SUN_DEFAULT_LOCATION.lng)
+    this._sunState.locationName = SUN_DEFAULT_LOCATION.name
+    this._sunState.locating = false
+    this.setData({
+      'sun.lat': this._sunState.lat,
+      'sun.lng': this._sunState.lng,
+      'sun.locationName': this._sunState.locationName,
+      'sun.locating': false,
+      'sun.errorText': ''
+    })
+  },
+
+  syncSunCityName(locationName) {
+    const nextName = typeof locationName === 'string' && locationName.trim() ? locationName.trim() : ''
+    if (!nextName) {
+      return
+    }
+    this._sunState.locationName = nextName
+    this.setData({ 'sun.locationName': nextName })
+  },
+
+  pickSunLocation(options = {}) {
+    if (!this._sunState) {
+      return
+    }
+    if (!wx.getLocation) {
+      if (!options.silent) {
+        wx.showToast({ title: '需要微信授权位置', icon: 'none', duration: 1200 })
+      }
+      return
+    }
+    this._sunState.locating = true
+    this.setData({ 'sun.locating': true })
+    wx.getLocation({
+      type: 'gcj02',
+      success: res => {
+        const lat = Number(((res && res.latitude) || 0).toFixed(4))
+        const lng = Number(((res && res.longitude) || 0).toFixed(4))
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+          this._sunState.locating = false
+          this.setData({ 'sun.locating': false })
+          if (!options.silent) {
+            wx.showToast({ title: '定位失败', icon: 'none', duration: 1200 })
+          }
+          return
+        }
+        this._sunState.lat = String(lat)
+        this._sunState.lng = String(lng)
+        this._sunState.locationName = '城市识别中'
+        this._sunState.locating = false
+        this.setData({
+          'sun.lat': String(lat),
+          'sun.lng': String(lng),
+          'sun.locationName': this._sunState.locationName,
+          'sun.locating': false
+        })
+        this.addLog(`定位成功：(${lat}, ${lng})`)
+        this.fetchSunTimesNow()
+      },
+      fail: err => {
+        this._sunState.locating = false
+        this.setData({ 'sun.locating': false })
+        if (!options.silent) {
+          wx.showToast({ title: (err && err.errMsg) || '未授权位置', icon: 'none', duration: 1200 })
+        }
+      }
+    })
+  },
+
+  toggleSunGuard() {
+    if (!this._sunState) {
+      return
+    }
+    if (!this._sunState.fetched) {
+      this.fetchSunTimesNow()
+      return
+    }
+    const current = buildSunViewState(this._sunState, new Date(), this.data.canControl)
+    if (current.dayEnded) {
+      this.fetchSunTimesNow()
+      return
+    }
+    this._sunState.guardEnabled = !this._sunState.guardEnabled
+    this._sunState.guardArmedAt = this._sunState.guardEnabled ? Date.now() : 0
+    const next = buildSunViewState(this._sunState, new Date(), this.data.canControl)
+    this.setData({ sun: next })
+    this.addLog(this._sunState.guardEnabled
+      ? '已开启小程序日出/日落守候：前台保持连接，到点自动下发'
+      : '已停止小程序日出/日落守候')
+  },
+
+  fetchSunTimesNow() {
+    if (!this._sunState) {
+      return
+    }
+    const lat = Number(this._sunState.lat)
+    const lng = Number(this._sunState.lng)
+    const now = new Date()
+    const dateKey = resolveSunFetchDateKey(this._sunState, now) || formatDateKey(now)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      this._sunState.errorText = '经纬度格式无效'
+      this.setData({ 'sun.errorText': this._sunState.errorText })
+      wx.showToast({ title: '经纬度格式无效', icon: 'none', duration: 1200 })
+      return
+    }
+
+    this._sunState.fetching = true
+    this._sunState.errorText = ''
+    this.setData({
+      'sun.fetching': true,
+      'sun.errorText': ''
+    })
+
+    // 城市名缓存：命中则沿用缓存文字，本次不触发高德逆地址解析（省每日配额）
+    const cachedCity = getCachedSunCity(lat, lng)
+    const resolveCity = !cachedCity
+    if (cachedCity) {
+      this._sunState.locationName = cachedCity
+    }
+
+    fetchSunTimesViaCloud(lat, lng, dateKey, resolveCity)
+      .then(res => {
+        this._sunState.fetching = false
+        this._sunState.fetched = true
+        this._sunState.isManual = false
+        this._sunState.guardEnabled = false
+        this._sunState.guardArmedAt = 0
+        this._sunState.sunDateKey = dateKey
+        this._sunState.sunriseIso = res.sunrise
+        this._sunState.sunsetIso = res.sunset
+        this.syncSunCityName(cachedCity || res.locationName)
+        if (res.locationName) {
+          setCachedSunCity(res.locationName, lat, lng)
+        }
+        if (!cachedCity && !res.locationName && this._sunState.locationName === '城市识别中') {
+          this._sunState.locationName = '已定位'
+          this.setData({ 'sun.locationName': this._sunState.locationName })
+          if (res.locationDebug) {
+            this.addLog(`城市名解析失败：${res.locationDebug}`)
+          }
+        }
+        this._sunState.dayLengthText = res.dayLength || formatDayLength(computeDayLengthSeconds(res.sunrise, res.sunset, new Date()))
+        this._sunState.dayLengthSeconds = computeDayLengthSeconds(res.sunrise, res.sunset, new Date())
+        this._sunState.lastFetchedAt = Date.now()
+        this._sunState.errorText = ''
+        this.addLog(`日出 ${this._sunState.sunriseIso} · 日落 ${this._sunState.sunsetIso}${dateKey ? ` · ${dateKey}` : ''}`)
+        const next = buildSunViewState(this._sunState, now, this.data.canControl)
+        this.setData({ sun: { ...next, fetching: false, fetched: true, errorText: '' } })
+        this.maybeAutoTriggerSunEffect(next, now)
+      })
+      .catch(err => {
+        this._sunState.fetching = false
+        this._sunState.errorText = sunFetchErrorText(err)
+        this._sunState.settingsOpen = true
+        this.addLog(`获取日出日落失败：${(err && err.errMsg) || this._sunState.errorText}`)
+        this.setData({
+          sun: buildSunViewState({ ...this._sunState, fetching: false }, new Date(), this.data.canControl)
+        })
+        wx.showModal({
+          title: this._sunState.errorText,
+          content: '请先在微信开发者工具里上传部署 getSunTimes 云函数。现在也可以展开下方设置，用占位时间测试守候交互。',
+          confirmText: '我知道了',
+          showCancel: false
+        })
+      })
+  },
+
+  setSunTimesManually() {
+    const now = new Date()
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+    const sunrise = '06:00'
+    const sunset = '18:30'
+    const sunriseDate = new Date(`${today}T${sunrise}:00`)
+    const sunsetDate = new Date(`${today}T${sunset}:00`)
+    if (Number.isNaN(sunriseDate.getTime()) || Number.isNaN(sunsetDate.getTime())) {
+      wx.showToast({ title: '时间格式错误', icon: 'none', duration: 1200 })
+      return
+    }
+    this._sunState.fetched = true
+    this._sunState.isManual = true
+    this._sunState.guardEnabled = false
+    this._sunState.guardArmedAt = 0
+    this._sunState.sunDateKey = today
+    this._sunState.sunriseIso = sunriseDate.toISOString()
+    this._sunState.sunsetIso = sunsetDate.toISOString()
+    this._sunState.dayLengthSeconds = Math.max(0, (sunsetDate.getTime() - sunriseDate.getTime()) / 1000)
+    this._sunState.dayLengthText = formatDayLength(this._sunState.dayLengthSeconds)
+    this._sunState.lastFetchedAt = Date.now()
+    this._sunState.errorText = '已使用占位值（06:00 / 18:30），请尽快部署云函数'
+    const next = buildSunViewState(this._sunState, now, this.data.canControl)
+    this.setData({ sun: next })
+    this.addLog('使用占位日出日落 (06:00 / 18:30)，请尽快部署 getSunTimes 云函数')
+    this.maybeAutoTriggerSunEffect(next, now)
+  },
+
+  triggerSunriseEffect() {
+    const now = new Date()
+    const sun = buildSunViewState(this._sunState || createDefaultSunState(), now, this.data.canControl)
+    let triggerKey = ''
+    if (sun.inSunriseWindow) {
+      triggerKey = this.sunEffectTriggerKey('sunrise', now)
+      this._sunState.autoTriggered = this._sunState.autoTriggered || {}
+      this._sunState.autoTriggered[triggerKey] = 'pending'
+    }
+    this.sendSunEffectCmd(SUNRISE_CMD, '日出 45 分钟灯效', 'sunrise',
+      triggerKey ? { autoTriggerKey: triggerKey } : {})
+  },
+
+  triggerSunsetEffect() {
+    const now = new Date()
+    const sun = buildSunViewState(this._sunState || createDefaultSunState(), now, this.data.canControl)
+    let triggerKey = ''
+    if (sun.inSunsetWindow) {
+      triggerKey = this.sunEffectTriggerKey('sunset', now)
+      this._sunState.autoTriggered = this._sunState.autoTriggered || {}
+      this._sunState.autoTriggered[triggerKey] = 'pending'
+    }
+    this.sendSunEffectCmd(SUNSET_CMD, '日落 45 分钟灯效', 'sunset',
+      triggerKey ? { autoTriggerKey: triggerKey } : {})
+  },
+
+  sunEffectTriggerKey(mode, now) {
+    if (!this._sunState || !mode || !now) {
+      return ''
+    }
+    const dateKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+    return `${mode}:${dateKey}`
+  },
+
+  markSunEffectTriggered(mode, now) {
+    const triggerKey = this.sunEffectTriggerKey(mode, now)
+    if (!triggerKey) {
+      return ''
+    }
+    this._sunState.autoTriggered = this._sunState.autoTriggered || {}
+    this._sunState.autoTriggered[triggerKey] = Date.now()
+    return triggerKey
+  },
+
+  maybeAutoTriggerSunEffect(sun, now) {
+    if (!sun || !sun.fetched || !sun.guardEnabled || !this._pageVisible || !this.data.canControl || this.data.pendingCommand) {
+      return
+    }
+
+    let mode = ''
+    const sunrise = parseSunIso(this._sunState.sunriseIso)
+    const sunset = parseSunIso(this._sunState.sunsetIso)
+    const nowMs = now.getTime()
+    const guardArmedAt = Number(this._sunState.guardArmedAt) || 0
+    const visibleSince = Number(this._pageVisibleSince) || 0
+    const sunriseReady = sunrise && guardArmedAt > 0 && visibleSince > 0 && guardArmedAt <= sunrise.getTime() && visibleSince <= sunrise.getTime()
+    const sunsetReady = sunset && guardArmedAt > 0 && visibleSince > 0 && guardArmedAt <= sunset.getTime() && visibleSince <= sunset.getTime()
+    const sunriseDue = sunriseReady && nowMs >= sunrise.getTime() && nowMs < sunrise.getTime() + SUN_AUTO_TRIGGER_GRACE_MS
+    const sunsetDue = sunsetReady && nowMs >= sunset.getTime() && nowMs < sunset.getTime() + SUN_AUTO_TRIGGER_GRACE_MS
+
+    if (sunriseDue && !sunsetDue) {
+      mode = 'sunrise'
+    } else if (sunsetDue && !sunriseDue) {
+      mode = 'sunset'
+    }
+    if (!mode) {
+      return
+    }
+
+    const triggerKey = this.sunEffectTriggerKey(mode, now)
+    this._sunState.autoTriggered = this._sunState.autoTriggered || {}
+    if (this._sunState.autoTriggered[triggerKey]) {
+      return
+    }
+
+    this._sunState.autoTriggered[triggerKey] = 'pending'
+    this.addLog(`进入${mode === 'sunrise' ? '日出' : '日落'}窗口，自动下发 45 分钟灯效`)
+    this.sendSunEffectCmd(mode === 'sunrise' ? SUNRISE_CMD : SUNSET_CMD,
+      `${mode === 'sunrise' ? '日出' : '日落'} 45 分钟灯效`,
+      mode,
+      { autoTriggerKey: triggerKey })
+  },
+
+  sendSunEffectCmd(bytes, label, mode, options = {}) {
+    const targetIds = this.controlTargetIds()
+    if (!targetIds.length) {
+      if (options.autoTriggerKey && this._sunState && this._sunState.autoTriggered) {
+        delete this._sunState.autoTriggered[options.autoTriggerKey]
+      }
+      this.addLog('设备还未准备好，无法下发日出/日落灯效')
+      wx.showToast({ title: '请先连接电子蝴蝶', icon: 'none', duration: 1200 })
+      return
+    }
+    this.track('sun_effect_trigger', { mode })
+    const sessions = { ...this.sessions }
+    targetIds.forEach(deviceId => {
+      const session = sessions[deviceId]
+      if (session && session.status) {
+        session.status = {
+          ...session.status,
+          mode: mode === 'sunrise' ? 16 : 17,
+          modeText: mode === 'sunrise' ? '日出' : '日落'
+        }
+      }
+    })
+    this.syncSessionsToView(sessions, this.data.activeDeviceId, {
+      pendingCommand: mode,
+      lightSyncState: 'syncing',
+      lightSyncText: `${label}下发中`
+    })
+    this.writeCommandToTargets(targetIds, bytes, label, {
+      onComplete: result => {
+        this.setData({
+          pendingCommand: '',
+          lightSyncState: result.failed ? 'fail' : 'success',
+          lightSyncText: result.failed ? `${label}失败` : `${label}已启动`
+        })
+        if (options.autoTriggerKey && this._sunState && this._sunState.autoTriggered) {
+          if (result.failed) {
+            delete this._sunState.autoTriggered[options.autoTriggerKey]
+          } else {
+            this._sunState.autoTriggered[options.autoTriggerKey] = Date.now()
+          }
+        }
+        this.clearLightSyncSoon()
+        wx.showToast({
+          title: result.failed ? `${mode === 'sunrise' ? '日出' : '日落'}灯效失败` : `${mode === 'sunrise' ? '日出' : '日落'}灯效已启动`,
+          icon: result.failed ? 'none' : 'success',
+          duration: 1500
+        })
+      }
+    })
+  },
+
+  fillCurrentWifi() {
+    const fallback = () => {
+      wx.showToast({ title: '请手动填写 Wi-Fi 信息', icon: 'none', duration: 1200 })
+    }
+    if (!wx.getConnectedWifi) {
+      fallback()
+      return
+    }
+    wx.getConnectedWifi({
+      success: res => {
+        const ssid = (res && res.wifi && res.wifi.SSID) || (res && res.SSID) || ''
+        if (!ssid) {
+          fallback()
+          return
+        }
+        this._currentWifi = ssid
+        if (!this._otaInput) {
+          this._otaInput = { ssid: '', password: '' }
+        }
+        this._otaInput.ssid = ssid
+        this.setData({
+          ota: {
+            ...this.data.ota,
+            ssid,
+            detail: `已自动填入 ${ssid}，请补全密码`
+          }
+        })
+        this.addLog(`自动填入手机当前 Wi-Fi：${ssid}`)
+      },
+      fail: err => {
+        this.addLog(`获取当前 Wi-Fi 失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
+        fallback()
+      }
+    })
+  },
+
+  startOta() {
+    const session = this.sessions[this.data.activeDeviceId]
+    if (!session || !session.otaCapable || !session.wifiCredCharacteristicId) {
+      this.addLog('当前固件不支持 OTA，请升级到最新版固件')
+      wx.showToast({ title: '当前固件不支持 OTA', icon: 'none', duration: 1500 })
+      return
+    }
+    if (!this._otaInput || !this._otaInput.ssid || !this._otaInput.password) {
+      wx.showToast({ title: '请补全 Wi-Fi 名称和密码', icon: 'none', duration: 1200 })
+      return
+    }
+    if (this._otaInput.password.length < 8) {
+      wx.showToast({ title: '密码至少 8 位', icon: 'none', duration: 1200 })
+      return
+    }
+
+    const buffer = encodeWifiCredentials(this._otaInput.ssid, this._otaInput.password)
+    if (!buffer) {
+      const usedBytes = stringToUtf8Bytes(this._otaInput.ssid).length + 1 + stringToUtf8Bytes(this._otaInput.password).length
+      this.addLog(`Wi-Fi 信息超长：${usedBytes} 字节，设备上限 ${WIFI_CRED_MAX_LEN} 字节（中文按 UTF-8 计 3 字节/字）`)
+      wx.showToast({ title: 'Wi-Fi 信息过长', icon: 'none', duration: 1500 })
+      return
+    }
+
+    const chunks = chunkWifiCredentials(buffer)
+    const sessions = { ...this.sessions }
+    const deviceId = session.deviceId
+    const target = sessions[deviceId]
+    target.otaBusy = true
+    target.otaState = 'wifi'
+    target.otaProgress = 12
+    target.otaProgressTitle = '写入 Wi-Fi 凭据'
+    target.otaProgressDetail = `凭据 ${buffer.byteLength - 1} 字节，分 ${chunks.length} 片下发`
+    target.otaProgressFillClass = ''
+    target.otaFirmwareUrl = ''
+    target.otaStartedAt = Date.now()
+    target.otaWifiCredSent = false
+    // 记录升级前的固件版本，升级后重连读到新版本即可判定成功
+    target.otaBaselineFwCode = target.fwVersionCode || 0
+    this.syncSessionsToView(sessions, deviceId)
+    this.writeWifiCredChunks(deviceId, target, chunks)
+  },
+
+  writeWifiCredChunks(deviceId, session, chunks, index = 0) {
+    if (index >= chunks.length) {
+      this.finalizeWifiCredWrite(deviceId)
+      return
+    }
+
+    const written = index
+    const totalChunks = chunks.length
+    const percent = 12 + Math.round((written / totalChunks) * 38)
+    const chunkBytes = chunks[index].byteLength
+
+    session.otaProgress = percent
+    session.otaProgressTitle = `写入凭据 ${written + 1}/${totalChunks}`
+    session.otaProgressDetail = `本片 ${chunkBytes} 字节`
+    this.setData({
+      ota: {
+        ...this.data.ota,
+        progressPercent: percent,
+        progressTitle: session.otaProgressTitle,
+        detail: session.otaProgressDetail
+      }
+    })
+
+    wx.writeBLECharacteristicValue({
+      deviceId,
+      serviceId: session.serviceId,
+      characteristicId: session.wifiCredCharacteristicId,
+      value: chunks[index],
+      writeType: session.wifiCredWriteType || 'write',
+      success: () => {
+        setTimeout(() => {
+          this.writeWifiCredChunks(deviceId, session, chunks, index + 1)
+        }, 50)
+      },
+      fail: err => {
+        this.markOtaFailed(deviceId, `凭据写入失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
+      }
+    })
+  },
+
+  finalizeWifiCredWrite(deviceId) {
+    const sessions = { ...this.sessions }
+    const target = sessions[deviceId]
+    if (!target) {
+      return
+    }
+    target.otaProgress = 55
+    target.otaProgressTitle = '触发 OTA 下载'
+    target.otaProgressDetail = '等待设备连接 Wi-Fi'
+    target.otaWifiCredSent = true
+    this.syncSessionsToView(sessions, deviceId, {
+      pendingCommand: 'ota',
+      lightSyncState: 'syncing',
+      lightSyncText: 'OTA 升级准备中'
+    })
+
+    wx.writeBLECharacteristicValue({
+      deviceId,
+      serviceId: target.serviceId,
+      characteristicId: target.commandCharacteristicId,
+      value: new Uint8Array(OTA_CMD).buffer,
+      writeType: target.commandWriteType || 'write',
+      success: () => {
+        this.addLog('已发送 OTA 触发命令（0x19）')
+        this.markOtaProgress(deviceId, 65, '等待设备连接 Wi-Fi', `触发指令已发送，预计 ${Math.floor(OTA_REBOOT_WAIT_MS / 1000)} 秒后会断 BLE`)
+        this.monitorOtaConnection(deviceId)
+      },
+      fail: err => {
+        this.markOtaFailed(deviceId, `触发 OTA 失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
+      }
+    })
+  },
+
+  monitorOtaConnection(deviceId) {
+    this._otaWaitTimer && clearTimeout(this._otaWaitTimer)
+    this._otaWaitTimer = setTimeout(() => {
+      const sessions = { ...this.sessions }
+      const target = sessions[deviceId]
+      if (!target || !target.otaBusy) {
+        return
+      }
+      if (target.connected && target.ready) {
+        this.addLog('设备仍在连接态，请确认 Wi-Fi 是否错误')
+      } else {
+        this.markOtaProgress(deviceId, 82, '升级进行中', '设备已离开 BLE，可能正在下载与刷写')
+      }
+    }, OTA_REBOOT_WAIT_MS)
+
+    this._otaSuccessTimer && clearTimeout(this._otaSuccessTimer)
+    this._otaSuccessTimer = setTimeout(() => {
+      const sessions = { ...this.sessions }
+      const target = sessions[deviceId]
+      if (!target || !target.otaBusy) {
+        return
+      }
+      this.markOtaFailed(deviceId, '未收到升级完成信号，请检查升级日志或重试')
+    }, OTA_TIMEOUT_MS)
+  },
+
+  markOtaProgress(deviceId, percent, title, detail) {
+    const sessions = { ...this.sessions }
+    const target = sessions[deviceId]
+    if (!target) {
+      return
+    }
+    target.otaProgress = percent
+    target.otaProgressTitle = title
+    target.otaProgressDetail = detail
+    this.syncSessionsToView(sessions, deviceId)
+  },
+
+  markOtaSuccess(deviceId) {
+    const sessions = { ...this.sessions }
+    const target = sessions[deviceId]
+    if (!target) {
+      return
+    }
+    target.otaBusy = false
+    target.otaState = 'success'
+    target.otaProgress = 100
+    target.otaProgressTitle = '升级完成'
+    target.otaProgressDetail = '设备已重启，正在校验版本'
+    target.otaProgressFillClass = 'ota-progress-bar-fill-success'
+    this._otaSuccessTimer && clearTimeout(this._otaSuccessTimer)
+    this._otaSuccessTimer = null
+    this._otaWaitTimer && clearTimeout(this._otaWaitTimer)
+    this._otaWaitTimer = null
+    this.addLog('OTA 升级流程已结束，等待设备在状态包上报新版本号')
+    this.syncSessionsToView(sessions, deviceId, {
+      pendingCommand: '',
+      lightSyncState: 'success',
+      lightSyncText: 'OTA 已完成'
+    })
+    wx.showToast({ title: '升级完成，等待设备重启', icon: 'success', duration: 1500 })
+  },
+
+  markOtaFailed(deviceId, message) {
+    const sessions = { ...this.sessions }
+    const target = sessions[deviceId]
+    if (!target) {
+      return
+    }
+    target.otaBusy = false
+    target.otaState = 'failed'
+    target.otaProgress = target.otaProgress || 30
+    target.otaProgressFillClass = 'ota-progress-bar-fill-fail'
+    target.otaProgressDetail = message
+    this._otaWaitTimer && clearTimeout(this._otaWaitTimer)
+    this._otaWaitTimer = null
+    this._otaSuccessTimer && clearTimeout(this._otaSuccessTimer)
+    this._otaSuccessTimer = null
+    this.addLog(message)
+    this.syncSessionsToView(sessions, deviceId, {
+      pendingCommand: '',
+      lightSyncState: 'fail',
+      lightSyncText: 'OTA 失败'
+    })
+    wx.showToast({ title: 'OTA 升级失败', icon: 'none', duration: 1500 })
+  },
+
+  onUnload() {
+    this._unloaded = true
+    this._pageVisible = false
+    this.stopSimulationTimer()
+    this.stopSunTickTimer()
     if (this.lightSyncTimer) {
       clearTimeout(this.lightSyncTimer)
       this.lightSyncTimer = null
     }
     this.disconnectAll()
     wx.closeBluetoothAdapter()
+    wx.offBLECharacteristicValueChange()
+    wx.offBluetoothAdapterStateChange()
+    wx.offBLEConnectionStateChange()
+    wx.offBluetoothDeviceFound()
   },
 
   buildViewState(sessions, activeDeviceId = this.data.activeDeviceId, controlScope = this.data.controlScope) {
@@ -953,11 +2503,13 @@ Page({
     const activeName = activeSession ? activeSession.name : DEVICE_NAME
     const connectionText = connectedCount > 0
       ? `${activeName} · ${sessionStateText(activeSession)}`
-      : (this.data.scanning ? '正在寻找 PAPILLON' : '未连接')
+      : (this.data.scanning ? '正在寻找 PAPILLON' : '')
+
+    const ota = buildOtaViewState(activeSession, this._otaInput, this._currentWifi)
+    const sun = buildSunViewState(this._sunState || createDefaultSunState(), new Date(), canControl)
 
     return {
       devices: sessionList.map(item => deviceRowFromSession(item, nextActiveDeviceId)),
-      deviceSessions: sessions,
       activeDeviceId: nextActiveDeviceId,
       activeDeviceName: activeName,
       deviceId: nextActiveDeviceId,
@@ -988,12 +2540,22 @@ Page({
       temperatureOffsetText: activeSession ? activeSession.temperatureOffsetText : '--',
       humidityOffsetText: activeSession ? activeSession.humidityOffsetText : '--',
       offsetSyncText: activeSession ? activeSession.offsetSyncText : '等待设备状态',
+      currentPlanetColor: computeCurrentPlanetColor(status && status.mode),
+      ota,
+      otaBadgeText: buildOtaBadge(ota.capable, ota.unsupported),
+      sun,
+      sunWindowMinutes: SUN_WINDOW_MINUTES,
+      sunBadgeText: sun.windowKey === 'sunrise' ? '日出窗口' : sun.windowKey === 'sunset' ? '日落窗口' : sun.windowKey === 'both' ? '日出+日落' : (sun.fetched ? '今日已知' : '等待获取'),
       ...brightnessControlState(brightness),
       ...colorControlState(color)
     }
   },
 
   syncSessionsToView(sessions, activeDeviceId = this.data.activeDeviceId, extra = {}, callback) {
+    this.sessions = sessions
+    if (this._unloaded) {
+      return
+    }
     const controlScope = extra.controlScope || this.data.controlScope
     const viewState = this.buildViewState(sessions, activeDeviceId, controlScope)
     const nextLightSyncState = typeof extra.lightSyncState === 'string' ? extra.lightSyncState : this.data.lightSyncState
@@ -1016,13 +2578,16 @@ Page({
   },
 
   refreshDeviceRows(sessions, callback) {
+    this.sessions = sessions
+    if (this._unloaded) {
+      return
+    }
     const sessionList = Object.values(sessions)
     const activeDeviceId = this.data.activeDeviceId
     const readyCount = sessionList.filter(item => item.ready).length
     const connectedCount = sessionList.filter(item => item.connected).length
 
     this.setData({
-      deviceSessions: sessions,
       devices: sessionList.map(item => deviceRowFromSession(item, activeDeviceId)),
       readyDeviceCount: readyCount,
       connectedDeviceCount: connectedCount,
@@ -1040,7 +2605,7 @@ Page({
       return
     }
 
-    const sessions = { ...this.data.deviceSessions }
+    const sessions = { ...this.sessions }
     const session = sessions[deviceId] || createDeviceSession({ deviceId })
     updater(session)
     sessions[deviceId] = session
@@ -1048,7 +2613,7 @@ Page({
   },
 
   updateTargetSessions(deviceIds, updater, callback) {
-    const sessions = { ...this.data.deviceSessions }
+    const sessions = { ...this.sessions }
     deviceIds.forEach(deviceId => {
       const session = sessions[deviceId]
       if (session) {
@@ -1059,7 +2624,7 @@ Page({
   },
 
   controlTargetIds() {
-    const sessions = Object.values(this.data.deviceSessions)
+    const sessions = Object.values(this.sessions)
     if (this.data.controlScope === CONTROL_SCOPES.all && this.data.readyDeviceCount > 1) {
       return sessions.filter(item => item.ready).map(item => item.deviceId)
     }
@@ -1069,7 +2634,7 @@ Page({
   setControlScope(event) {
     const scope = event.currentTarget.dataset.scope
     const nextScope = scope === CONTROL_SCOPES.all ? CONTROL_SCOPES.all : CONTROL_SCOPES.active
-    this.syncSessionsToView(this.data.deviceSessions, this.data.activeDeviceId, {
+    this.syncSessionsToView(this.sessions, this.data.activeDeviceId, {
       controlScope: nextScope,
       lightSyncState: 'idle'
     })
@@ -1077,33 +2642,87 @@ Page({
 
   activateDevice(event) {
     const deviceId = event.currentTarget.dataset.deviceId
-    if (!deviceId || !this.data.deviceSessions[deviceId]) {
+    if (!deviceId || !this.sessions[deviceId]) {
       return
     }
-    this.syncSessionsToView(this.data.deviceSessions, deviceId)
+    this.syncSessionsToView(this.sessions, deviceId)
+  },
+
+  // 蓝牙属于隐私接口：先确认用户已同意隐私协议，否则 openBluetoothAdapter 会被平台拦截
+  ensurePrivacyAuthorized(callback) {
+    if (!wx.getPrivacySetting) {
+      if (typeof callback === 'function') {
+        callback(true)
+      }
+      return
+    }
+
+    wx.getPrivacySetting({
+      success: res => {
+        if (!res.needAuthorization) {
+          if (typeof callback === 'function') {
+            callback(true)
+          }
+          return
+        }
+
+        wx.requirePrivacyAuthorize({
+          success: () => {
+            if (typeof callback === 'function') {
+              callback(true)
+            }
+          },
+          fail: () => {
+            this.addLog('未同意隐私协议，无法使用蓝牙')
+            if (typeof callback === 'function') {
+              callback(false)
+            }
+          }
+        })
+      },
+      fail: () => {
+        // 低版本基础库无隐私授权逻辑，直接放行
+        if (typeof callback === 'function') {
+          callback(true)
+        }
+      }
+    })
   },
 
   startScan() {
+    this.track('scan_start')
     this.setData({
       busy: true,
       scanButtonText: '正在扫描...',
       connectionText: '正在打开手机蓝牙'
     })
 
-    wx.openBluetoothAdapter({
-      success: () => {
-        this.addLog('手机蓝牙已打开')
-        this.scanDevices()
-      },
-      fail: err => {
+    this.ensurePrivacyAuthorized(granted => {
+      if (!granted) {
         this.setData({
           busy: false,
           scanning: false,
-          scanButtonText: '重新扫描',
-          connectionText: '请打开手机蓝牙'
+          scanButtonText: '扫描 PAPILLON',
+          connectionText: '需同意隐私协议后使用'
         })
-        this.addLog(`蓝牙初始化失败：${err.errMsg || err.errCode}`)
+        return
       }
+
+      wx.openBluetoothAdapter({
+        success: () => {
+          this.addLog('手机蓝牙已打开')
+          this.scanDevices()
+        },
+        fail: err => {
+          this.setData({
+            busy: false,
+            scanning: false,
+            scanButtonText: '重新扫描',
+            connectionText: '请打开手机蓝牙'
+          })
+          this.addLog(`蓝牙初始化失败：${err.errMsg || err.errCode}`)
+        }
+      })
     })
   },
 
@@ -1115,7 +2734,7 @@ Page({
       allowDuplicatesKey: false,
       services: [SERVICE_UUID],
       success: () => {
-        const sessions = { ...this.data.deviceSessions }
+        const sessions = { ...this.sessions }
         Object.keys(sessions).forEach(deviceId => {
           sessions[deviceId].lastSeenAt = 0
         })
@@ -1141,6 +2760,11 @@ Page({
 
   handleDeviceFound(res) {
     const foundDevices = res.devices || []
+    const sessions = { ...this.sessions }
+    const newDeviceNames = []
+    let firstNewDeviceId = ''
+    let changed = false
+
     foundDevices.forEach(device => {
       const name = device.name || device.localName || ''
       const serviceUuids = (device.advertisServiceUUIDs || []).map(normalizeUuid)
@@ -1150,7 +2774,6 @@ Page({
         return
       }
 
-      const sessions = { ...this.data.deviceSessions }
       const isNew = !sessions[device.deviceId]
       const session = sessions[device.deviceId] || createDeviceSession({
         deviceId: device.deviceId,
@@ -1164,22 +2787,34 @@ Page({
       sessions[device.deviceId] = session
 
       if (isNew) {
-        this.addLog(`发现 ${session.name}`)
+        newDeviceNames.push(session.name)
+        if (!firstNewDeviceId) {
+          firstNewDeviceId = device.deviceId
+        }
       }
-
-      this.syncSessionsToView(sessions, this.data.activeDeviceId || device.deviceId)
+      changed = true
     })
+
+    if (!changed) {
+      return
+    }
+
+    if (newDeviceNames.length) {
+      this.addLog(`发现 ${newDeviceNames.join('、')}`)
+    }
+
+    this.syncSessionsToView(sessions, this.data.activeDeviceId || firstNewDeviceId)
   },
 
   connectDevice(event) {
     const deviceId = event.currentTarget.dataset.deviceId
-    const device = this.data.deviceSessions[deviceId] || this.data.devices.find(item => item.deviceId === deviceId)
+    const device = this.sessions[deviceId] || this.data.devices.find(item => item.deviceId === deviceId)
 
     if (!deviceId) {
       return
     }
 
-    const sessions = { ...this.data.deviceSessions }
+    const sessions = { ...this.sessions }
     const session = sessions[deviceId] || createDeviceSession({
       deviceId,
       name: device ? device.name : DEVICE_NAME
@@ -1214,6 +2849,7 @@ Page({
           })
         })
         this.addLog(`${session.name} 已连接`)
+        this.track('device_connect', { deviceId })
         setTimeout(() => {
           this.discoverServices(deviceId)
         }, 500)
@@ -1282,6 +2918,10 @@ Page({
         const characteristics = res.characteristics || []
         const statusChar = characteristics.find(item => normalizeUuid(item.uuid) === STATUS_UUID)
         const commandChar = characteristics.find(item => normalizeUuid(item.uuid) === COMMAND_UUID)
+        const wifiCredChar = characteristics.find(item => normalizeUuid(item.uuid) === WIFI_CRED_UUID)
+        const ackChar = characteristics.find(item => normalizeUuid(item.uuid) === ACK_UUID)
+        const deviceInfoChar = characteristics.find(item => normalizeUuid(item.uuid) === DEVICE_INFO_UUID)
+        const fwVersionChar = characteristics.find(item => normalizeUuid(item.uuid) === FW_VERSION_UUID)
 
         if (!statusChar || !commandChar) {
           this.updateSession(deviceId, item => {
@@ -1298,6 +2938,9 @@ Page({
 
         const commandSupportsWrite = !!(commandChar.properties && commandChar.properties.write)
         const commandSupportsNoResponse = !!(commandChar.properties && commandChar.properties.writeNoResponse)
+        const wifiCredWrite = !!(wifiCredChar && wifiCredChar.properties && wifiCredChar.properties.write)
+        const wifiCredWriteNoResponse = !!(wifiCredChar && wifiCredChar.properties && wifiCredChar.properties.writeNoResponse)
+        const otaCapable = !!wifiCredChar && (wifiCredWrite || wifiCredWriteNoResponse)
 
         this.updateSession(deviceId, item => {
           item.statusCharacteristicId = statusChar.uuid
@@ -1306,13 +2949,42 @@ Page({
           item.commandSupportsWrite = commandSupportsWrite
           item.commandSupportsNoResponse = commandSupportsNoResponse
           item.commandPropertiesText = describeProperties(commandChar.properties || {})
+          item.wifiCredCharacteristicId = wifiCredChar ? wifiCredChar.uuid : ''
+          item.wifiCredWriteType = wifiCredWriteNoResponse ? 'writeNoResponse' : (wifiCredWrite ? 'write' : '')
+          item.otaCapable = otaCapable
+          item.otaUnsupported = !wifiCredChar
+          item.ackCharacteristicId = ackChar ? ackChar.uuid : ''
+          item.ackSupported = !!(ackChar && ackChar.properties && ackChar.properties.notify)
+          item.deviceInfoCharacteristicId = deviceInfoChar ? deviceInfoChar.uuid : ''
+          item.fwVersionCharacteristicId = fwVersionChar ? fwVersionChar.uuid : ''
         }, () => {
-          this.setData({
-            connectionText: '正在开启状态通知'
-          })
+          if (!otaCapable) {
+            this.addLog(`当前固件未提供 OTA 通道，需升级到 v${OTA_LATEST_VERSION} 才能远程升级`)
+          } else {
+            this.addLog('已识别 Wi-Fi 凭据通道，可发起空中升级')
+          }
         })
         this.addLog(`命令通道 ${describeProperties(commandChar.properties || {})}`)
-        this.enableNotify(deviceId, serviceId, statusChar.uuid)
+        this.enableNotify(deviceId, serviceId, statusChar.uuid, () => {
+          // 状态通道就绪后再挂 ACK 通知与只读信息；错开 250ms 避免连续订阅失败
+          if (ackChar && ackChar.properties && ackChar.properties.notify) {
+            setTimeout(() => {
+              this.enableAckNotify(deviceId, serviceId, ackChar.uuid)
+            }, 250)
+          } else {
+            this.addLog('当前固件未提供 ACK 通道，命令结果以状态包为准')
+          }
+          if (fwVersionChar) {
+            setTimeout(() => {
+              this.readFirmwareVersion(deviceId, serviceId, fwVersionChar.uuid)
+            }, 400)
+          }
+          if (deviceInfoChar) {
+            setTimeout(() => {
+              this.readDeviceInfo(deviceId, serviceId, deviceInfoChar.uuid)
+            }, 700)
+          }
+        })
       },
       fail: err => {
         this.updateSession(deviceId, item => {
@@ -1328,7 +3000,7 @@ Page({
     })
   },
 
-  enableNotify(deviceId, serviceId, characteristicId) {
+  enableNotify(deviceId, serviceId, characteristicId, done) {
     wx.notifyBLECharacteristicValueChange({
       deviceId,
       serviceId,
@@ -1349,6 +3021,9 @@ Page({
         setTimeout(() => {
           this.writeCommandToDevice(deviceId, COMMANDS.requestStatus, '请求状态')
         }, 300)
+        if (typeof done === 'function') {
+          done()
+        }
       },
       fail: err => {
         this.updateSession(deviceId, item => {
@@ -1365,11 +3040,170 @@ Page({
     })
   },
 
+  enableAckNotify(deviceId, serviceId, characteristicId) {
+    wx.notifyBLECharacteristicValueChange({
+      deviceId,
+      serviceId,
+      characteristicId,
+      state: true,
+      success: () => {
+        this.updateSession(deviceId, item => {
+          item.ackEnabled = true
+        })
+        this.addLog('命令应答(ACK)通知已开启')
+      },
+      fail: err => {
+        this.updateSession(deviceId, item => {
+          item.ackEnabled = false
+        })
+        this.addLog(`ACK 通知开启失败：${err.errMsg || err.errCode}`)
+      }
+    })
+  },
+
+  readFirmwareVersion(deviceId, serviceId, characteristicId) {
+    wx.readBLECharacteristicValue({
+      deviceId,
+      serviceId,
+      characteristicId,
+      success: () => {
+        // 结果由 wx.onBLECharacteristicValueChange 回调回来
+        this.addLog('已请求读取固件版本')
+        // iOS 对"只读且无 notify 属性"的特征，read 结果可能不上报，
+        // 这里做一次兜底提示，方便在开发者工具里判断是否是平台限制
+        setTimeout(() => {
+          const session = this.sessions[deviceId]
+          if (session && !session.fwVersionCode) {
+            this.addLog('未收到固件版本回包（部分 iOS 版本对只读特征不回传），将按状态包判断')
+          }
+        }, 3000)
+      },
+      fail: err => {
+        this.addLog(`读取固件版本失败：${err.errMsg || err.errCode}`)
+      }
+    })
+  },
+
+  readDeviceInfo(deviceId, serviceId, characteristicId) {
+    wx.readBLECharacteristicValue({
+      deviceId,
+      serviceId,
+      characteristicId,
+      success: () => {
+        this.addLog('已请求读取设备信息')
+      },
+      fail: err => {
+        this.addLog(`读取设备信息失败：${err.errMsg || err.errCode}`)
+      }
+    })
+  },
+
   handleBleValueChange(res) {
-    if (normalizeUuid(res.characteristicId) !== STATUS_UUID) {
+    const uuid = normalizeUuid(res.characteristicId)
+    if (uuid === ACK_UUID) {
+      this.parseAck(res.value, res.deviceId)
+      return
+    }
+    if (uuid === FW_VERSION_UUID) {
+      this.parseFirmwareVersion(res.value, res.deviceId)
+      return
+    }
+    if (uuid === DEVICE_INFO_UUID) {
+      this.parseDeviceInfo(res.value, res.deviceId)
+      return
+    }
+    if (uuid !== STATUS_UUID) {
       return
     }
     this.parseStatus(res.value, res.deviceId)
+  },
+
+  /* 固件 ACK 包 4 字节：[cmd_id][ack_status][latency_ms u16 LE]。
+   * 订阅后命令执行结果从"等下一次状态周期"缩短到毫秒级反馈。 */
+  parseAck(buffer, deviceId = this.data.activeDeviceId) {
+    if (!buffer || buffer.byteLength < 4) {
+      return
+    }
+    const view = new DataView(buffer)
+    const commandId = view.getUint8(0)
+    const ackStatus = view.getUint8(1)
+    const latency = view.getUint16(2, true)
+    const ok = ackStatus === 0x00
+    const statusText = ACK_STATUS_TEXT[ackStatus] || `未知状态 ${ackStatus}`
+    const cmdHex = `0x${commandId.toString(16).padStart(2, '0')}`
+    this.addLog(`ACK ${cmdHex} ${statusText}（${latency} ms）`)
+    if (!ok) {
+      if (commandId === OTA_CMD[0]) {
+        this.markOtaFailed(deviceId, `设备拒绝升级：${statusText}`)
+        return
+      }
+      wx.showToast({
+        title: `命令 ${cmdHex} ${statusText}`,
+        icon: 'none',
+        duration: 1200
+      })
+    }
+  },
+
+  /* 固件版本包 12 字节：[version_code u32 LE][major][minor][patch][build u16 LE][3 reserved]。
+   * 读到后写回 session.status.deviceVersion，OTA 区域即可自动判定"落后可升/已是最新"。 */
+  parseFirmwareVersion(buffer, deviceId = this.data.activeDeviceId) {
+    // 完整包 12 字节：[version_code u32 LE][major][minor][patch][build u16 LE][3 reserved]
+    // 至少要 9 字节才能读到 build（u16 占 offset 7-8）
+    if (!buffer || buffer.byteLength < 9) {
+      this.addLog('固件版本包长度异常')
+      return
+    }
+    const view = new DataView(buffer)
+    const versionCode = view.getUint32(0, true)
+    const major = view.getUint8(4)
+    const minor = view.getUint8(5)
+    const patch = view.getUint8(6)
+    const build = view.getUint16(7, true)
+    const versionText = `${major}.${minor}.${patch}`
+    let otaCompleted = false
+
+    this.updateSession(deviceId, item => {
+      // OTA 期间重连：真实固件版本号发生变化即判定升级完成
+      const baseline = item.otaBaselineFwCode || 0
+      if (item.otaBusy && item.otaState !== 'success' && baseline > 0 && versionCode !== baseline) {
+        otaCompleted = true
+      }
+      item.fwVersionCode = versionCode
+      item.fwBuild = build
+      item.status = {
+        ...item.status,
+        deviceVersion: versionText
+      }
+    }, () => {
+      // syncSessionsToView 已按 session.status.deviceVersion 重建 ota 视图
+      const outdated = compareSemver(versionText, OTA_LATEST_VERSION) < 0
+      this.addLog(`设备固件 v${versionText}（build ${build}，code ${versionCode}）${outdated ? `，可升级到 v${OTA_LATEST_VERSION}` : '，已是最新'}`)
+      if (otaCompleted) {
+        this.markOtaSuccess(deviceId)
+      }
+    })
+  },
+
+  /* 设备信息包 12 字节：[major][minor][patch][hw_model][boot_reason][uptime u32 LE][3 reserved] */
+  parseDeviceInfo(buffer, deviceId = this.data.activeDeviceId) {
+    if (!buffer || buffer.byteLength < 10) {
+      return
+    }
+    const view = new DataView(buffer)
+    const major = view.getUint8(0)
+    const minor = view.getUint8(1)
+    const patch = view.getUint8(2)
+    const hardwareModel = view.getUint8(3)
+    const bootReason = view.getUint8(4)
+    const uptimeSeconds = view.getUint32(5, true)
+
+    this.updateSession(deviceId, item => {
+      item.deviceInfoText = `v${major}.${minor}.${patch} · 机型 ${hardwareModel} · 启动原因 ${bootReason} · 运行 ${formatUptime(uptimeSeconds)}`
+      item.deviceUptimeSeconds = uptimeSeconds
+    }, () => {
+      this.addLog(`设备信息：v${major}.${minor}.${patch}，已运行 ${formatUptime(uptimeSeconds)}`)
+    })
   },
 
   parseStatus(buffer, deviceId = this.data.activeDeviceId) {
@@ -1378,7 +3212,7 @@ Page({
       return
     }
 
-    const session = this.data.deviceSessions[deviceId]
+    const session = this.sessions[deviceId]
     if (!session) {
       return
     }
@@ -1399,6 +3233,20 @@ Page({
     const humidityOffset = humidityOffsetX100 / 100
     const hasEnvAlertFlags = buffer.byteLength >= 15 && version >= 3
     const envAlertFlags = hasEnvAlertFlags ? view.getUint8(14) : 0
+    // 第 15 字节：Wi-Fi 配置反馈位（固件写入）。旧固件只发 15 字节，这里按长度兜底。
+    const hasWifiStatus = buffer.byteLength >= 16
+    const wifiStatusByte = hasWifiStatus ? view.getUint8(15) : 0
+    const wifiCredReceived = !!(wifiStatusByte & WIFI_STATUS.credReceived)
+    const wifiConnected = !!(wifiStatusByte & WIFI_STATUS.connected)
+    const wifiCredSaved = !!(wifiStatusByte & WIFI_STATUS.credSaved)
+    const wifiError = !!(wifiStatusByte & WIFI_STATUS.error)
+    // 第 16~18 字节：固件 semver。状态通知在 iOS/Android 都可靠送达，因此优先用它
+    // 作为设备当前固件版本，规避"只读特征 read 在 iOS 不上报"的坑。
+    const hasFwVersion = buffer.byteLength >= 19
+    const statusFwMajor = hasFwVersion ? view.getUint8(16) : 0
+    const statusFwMinor = hasFwVersion ? view.getUint8(17) : 0
+    const statusFwPatch = hasFwVersion ? view.getUint8(18) : 0
+    const statusFwVersion = hasFwVersion ? `${statusFwMajor}.${statusFwMinor}.${statusFwPatch}` : ''
     const temperatureWarning = (flags & STATUS_FLAGS.temperatureWarning) !== 0
     const humidityWarning = (flags & STATUS_FLAGS.humidityWarning) !== 0
     const temperatureAlertActive = hasEnvAlertFlags
@@ -1417,11 +3265,26 @@ Page({
       humidityWarning,
       temperatureAlertActive,
       humidityAlertActive,
-      envAlertFastFlash: (envAlertFlags & ENV_ALERT_FLAGS.fastFlash) !== 0
+      envAlertFastFlash: (envAlertFlags & ENV_ALERT_FLAGS.fastFlash) !== 0,
+      wifiCredReceived,
+      wifiConnected,
+      wifiCredSaved,
+      wifiError,
+      wifiReady: wifiCredSaved && wifiConnected,
+      wifiPending: wifiCredReceived && !wifiCredSaved && !wifiError
     }
     const temperatureStatusText = temperatureStateText(temperature, parsedFlags.filterReady)
     const humidityStatusText = humidityStateText(humidity, parsedFlags.filterReady)
+    const temperatureGauge = temperatureGaugePercent(temperature, parsedFlags.filterReady)
+    const humidityGauge = humidityGaugePercent(humidity, parsedFlags.filterReady)
     const shouldResetEffectClock = session.status.mode !== mode || !session.effectStartedAt
+    // 状态包第 0 字节是"状态协议版本"，不是固件版本。固件版本优先级：
+    //   1) 状态包自带的 semver（第 16~18 字节，iOS/Android 都可靠送达）
+    //   2) FW_VERSION 只读特征读到的（部分 iOS 不上报，可能为空）
+    //   3) 兜底"未知"
+    const knownFirmwareVersion = session.fwVersionCode > 0 ? session.status.deviceVersion : ''
+    const deviceVersion = statusFwVersion || knownFirmwareVersion || '未知'
+    const wifiStatusText = buildWifiStatusText(wifiCredReceived, wifiConnected, wifiCredSaved, wifiError)
     const nextStatus = {
       version,
       mode,
@@ -1439,6 +3302,12 @@ Page({
       humidityStateText: humidityStatusText,
       temperatureStateTone: temperatureStateTone(temperature, parsedFlags.filterReady),
       humidityStateTone: humidityStateTone(humidity, parsedFlags.filterReady),
+      humidityIconTier: humidityIconTier(humidity, parsedFlags.filterReady),
+      temperatureIconTier: temperatureIconTier(temperature, parsedFlags.filterReady),
+      temperatureGaugeStyle: gaugeStyle(temperatureGauge),
+      temperatureGaugeMarkerStyle: gaugeMarkerStyle(temperatureGauge),
+      humidityGaugeStyle: gaugeStyle(humidityGauge),
+      humidityGaugeMarkerStyle: gaugeMarkerStyle(humidityGauge),
       environmentStateText: environmentStateText(temperatureStatusText, humidityStatusText, parsedFlags.filterReady),
       boardLightText: boardLightSummaryText(parsedFlags, version > 0),
       blueLed1Text: boardLightItemText(parsedFlags.temperatureAlertActive, version > 0, '粉红到红'),
@@ -1449,10 +3318,12 @@ Page({
       flags,
       filterReady: parsedFlags.filterReady,
       temperatureOffset,
-      humidityOffset
+      humidityOffset,
+      deviceVersion,
+      wifiStatusText
     }
 
-    const sessions = { ...this.data.deviceSessions }
+    const sessions = { ...this.sessions }
     const nextSession = sessions[deviceId] || createDeviceSession({ deviceId })
     nextSession.status = nextStatus
     nextSession.flags = parsedFlags
@@ -1463,7 +3334,20 @@ Page({
     nextSession.humidityOffsetText = offsetTextFromX100(humidityOffsetX100, '%RH')
     nextSession.offsetSyncText = hasOffsets ? '已从设备同步' : '固件未上报偏移'
     nextSession.effectStartedAt = shouldResetEffectClock ? Date.now() : nextSession.effectStartedAt
+    if (nextSession.otaBusy && nextSession.otaState !== 'success') {
+      nextSession.otaProgress = Math.max(nextSession.otaProgress || 0, 92)
+      nextSession.otaProgressTitle = '设备已恢复 BLE'
+      nextSession.otaProgressDetail = '正在读取新固件版本'
+    }
     sessions[deviceId] = nextSession
+
+    // 凭据接收状态首次翻转时给一次 Toast，让用户当场知道网络是否配置成功
+    const prevFlags = session.flags || createDefaultFlags()
+    if (!prevFlags.wifiCredReceived && wifiCredReceived) {
+      wx.showToast({ title: '已收到 Wi-Fi 凭据', icon: 'success', duration: 1500 })
+    } else if (!prevFlags.wifiError && wifiError) {
+      wx.showToast({ title: 'Wi-Fi 凭据无效', icon: 'none', duration: 1800 })
+    }
 
     const activeDeviceId = this.data.activeDeviceId || deviceId
     if (deviceId === activeDeviceId) {
@@ -1491,6 +3375,8 @@ Page({
     const mode = MODE_BY_COMMAND[commandName]
     const nextColor = commandName === 'full' ? { r: 255, g: 255, b: 255 } : null
 
+    this.track('effect_apply', { command: commandName })
+
     this.updateTargetSessions(targetIds, item => {
       if (nextColor) {
         item.selectedColor = cloneColor(nextColor)
@@ -1509,11 +3395,13 @@ Page({
       }
     }, () => {
       this.clearLightSyncTimer()
+      if (commandName === 'default') {
+        this._simFrame = 0
+      }
       this.setData({
         pendingCommand: commandName,
         lightSyncState: 'syncing',
         lightSyncText: this.data.controlScope === CONTROL_SCOPES.all && targetIds.length > 1 ? '同步全部灯效中' : '同步灯效中',
-        simFrame: commandName === 'default' ? 0 : this.data.simFrame,
         ...(nextColor ? colorControlState(nextColor) : {})
       }, () => {
         this.refreshSimulation()
@@ -1620,15 +3508,12 @@ Page({
 
   updateSelectedColor(color, callback) {
     const nextColor = cloneColor(color)
-    const sessions = { ...this.data.deviceSessions }
-    const activeSession = sessions[this.data.activeDeviceId]
+    const activeSession = this.sessions[this.data.activeDeviceId]
     if (activeSession) {
       activeSession.selectedColor = cloneColor(nextColor)
-      sessions[this.data.activeDeviceId] = activeSession
     }
 
     this.setData({
-      deviceSessions: sessions,
       ...colorControlState(nextColor)
     }, () => {
       this.refreshSimulation()
@@ -1643,15 +3528,12 @@ Page({
     const nextSaturation = clampNumber(saturation, 0, 100)
     const nextValue = clampNumber(value, 0, 100)
     const nextColor = hsvToRgb(nextHue, nextSaturation, nextValue)
-    const sessions = { ...this.data.deviceSessions }
-    const activeSession = sessions[this.data.activeDeviceId]
+    const activeSession = this.sessions[this.data.activeDeviceId]
     if (activeSession) {
       activeSession.selectedColor = cloneColor(nextColor)
-      sessions[this.data.activeDeviceId] = activeSession
     }
 
     this.setData({
-      deviceSessions: sessions,
       ...colorControlState(nextColor)
     }, () => {
       this.refreshSimulation()
@@ -1730,14 +3612,11 @@ Page({
         const dy = point.y - centerY
         const degrees = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360
         const value = Math.round(degrees / 360 * 255)
-        const sessions = { ...this.data.deviceSessions }
-        const activeSession = sessions[this.data.activeDeviceId]
+        const activeSession = this.sessions[this.data.activeDeviceId]
         if (activeSession) {
           activeSession.brightnessDraft = value
-          sessions[this.data.activeDeviceId] = activeSession
         }
         this.setData({
-          deviceSessions: sessions,
           ...brightnessControlState(value)
         }, () => {
           this.refreshSimulation()
@@ -1791,7 +3670,7 @@ Page({
     if (planetIndexFromMode(mode) >= 0) {
       return frameFromElapsed(this.data.effectStartedAt, PLANET_FRAME_MS)
     }
-    return this.data.simFrame || 0
+    return this._simFrame || 0
   },
 
   simulationStateFor(side, index, effectFrame) {
@@ -1804,7 +3683,7 @@ Page({
     const humidityWarning = this.data.flags.humidityAlertActive
 
     if (temperatureWarning || humidityWarning) {
-      const intensity = alertIntensity(this.data.simFrame || 0, this.data.flags.envAlertFastFlash)
+      const intensity = alertIntensity(this._simFrame || 0, this.data.flags.envAlertFastFlash)
       let color
 
       if (temperatureWarning && humidityWarning) {
@@ -1873,7 +3752,7 @@ Page({
     }, [])
   },
 
-  buildBlueLedDots(frame) {
+  buildBlueLedDots() {
     const active = this.data.connected
     return BLUE_LED_POSITIONS.map(position => ({
       id: position.id,
@@ -1883,15 +3762,70 @@ Page({
   },
 
   refreshSimulation() {
-    const frame = ((this.data.simFrame || 0) + 1) % 720
-    const effectFrame = this.effectFrameFor(this.data.status.mode)
-    const orbitState = planetOrbitState(this.data.status.mode, effectFrame)
-    this.setData({
-      simFrame: frame,
-      boardLedDots: this.buildBoardDots(effectFrame),
-      blueLedDots: this.buildBlueLedDots(frame),
-      ...orbitState
-    })
+    if (!this._pageVisible || this._unloaded) {
+      return
+    }
+
+    const mode = this.data.status.mode
+    const alertsActive = !!(this.data.flags.temperatureAlertActive || this.data.flags.humidityAlertActive)
+    // 仅动画类灯效（彩虹/演示/星栖/行星）与环境告警需要持续重绘；
+    // 扫描模式的亮点随设备状态包变化，签名变化时才重绘
+    const animated = alertsActive || mode === 3 || mode === 4 || mode === 5 ||
+      (mode >= 6 && mode <= 14)
+
+    if (!animated) {
+      // 静态灯效：状态签名未变化时跳过重绘，避免无效 setData
+      const signature = [
+        mode,
+        this.data.brightnessDraft,
+        this.data.selectedColorCss,
+        this.data.connected,
+        this.data.status.ledA,
+        this.data.status.ledB
+      ].join('|')
+      if (signature === this._staticSignature) {
+        return
+      }
+      this._staticSignature = signature
+    } else {
+      this._staticSignature = ''
+    }
+
+    const frame = ((this._simFrame || 0) + 1) % 720
+    this._simFrame = frame
+    const effectFrame = this.effectFrameFor(mode)
+    const patch = {}
+
+    // 板载 LED：节点结构与位置样式静态，初始化只建一次；
+    // 之后每帧仅推送发生变化的 glowStyle / active 字段路径
+    if (!this._boardLedDots) {
+      this._boardLedDots = this.buildBoardDots(effectFrame)
+      patch.boardLedDots = this._boardLedDots
+    } else {
+      for (let i = 0; i < this._boardLedDots.length; i++) {
+        const dot = this._boardLedDots[i]
+        const state = this.simulationStateFor(dot.side, dot.number - 1, effectFrame)
+        const glowStyle = ledGlowStyle(state.color, state.active)
+        if (glowStyle !== dot.glowStyle) {
+          dot.glowStyle = glowStyle
+          patch[`boardLedDots[${i}].glowStyle`] = glowStyle
+        }
+        if (state.active !== dot.active) {
+          dot.active = state.active
+          patch[`boardLedDots[${i}].active`] = state.active
+        }
+      }
+    }
+
+    // 蓝色指示灯只依赖连接状态，连接不变时不重发
+    if (this._blueLedConnected !== this.data.connected) {
+      this._blueLedConnected = this.data.connected
+      patch.blueLedDots = this.buildBlueLedDots()
+    }
+
+    if (Object.keys(patch).length > 0) {
+      this.setData(patch)
+    }
   },
 
   onTemperatureInput(event) {
@@ -1997,11 +3931,23 @@ Page({
   },
 
   writeCommandToDevice(deviceId, bytes, label, options = {}) {
-    const session = this.data.deviceSessions[deviceId]
+    const session = this.sessions[deviceId]
     if (!session || !session.ready || !session.serviceId || !session.commandCharacteristicId) {
       this.addLog('设备还未准备好')
       if (typeof options.onFail === 'function') {
         options.onFail({ errMsg: '设备还未准备好' })
+      }
+      return
+    }
+
+    // 带参命令按固件 papillon_ble_parse_command 的长度约定做前置校验，
+    // 长度不符固件会直接回 INVALID_ATTR_VALUE_LEN，这里提前拦下并给出可读提示
+    const spec = PARAM_COMMANDS[bytes[0]]
+    if (spec && bytes.length !== spec.len) {
+      const message = `命令 ${spec.name} 载荷长度应为 ${spec.len}（${spec.desc}），实际 ${bytes.length}`
+      this.addLog(`${message}，已拦截`)
+      if (typeof options.onFail === 'function') {
+        options.onFail({ errMsg: message })
       }
       return
     }
@@ -2054,7 +4000,7 @@ Page({
 
   writeCommandToTargets(deviceIds, bytes, label, options = {}) {
     const targets = (deviceIds || []).filter(deviceId => {
-      const session = this.data.deviceSessions[deviceId]
+      const session = this.sessions[deviceId]
       return session && session.ready
     })
     const result = {
@@ -2118,7 +4064,7 @@ Page({
       wx.closeBLEConnection({ deviceId })
     })
 
-    const sessions = { ...this.data.deviceSessions }
+    const sessions = { ...this.sessions }
     targetIds.forEach(deviceId => {
       if (sessions[deviceId]) {
         resetSessionConnection(sessions[deviceId])
@@ -2136,18 +4082,18 @@ Page({
   disconnect() {
     const targetIds = this.data.activeDeviceId
       ? [this.data.activeDeviceId]
-      : Object.values(this.data.deviceSessions).filter(item => item.connected).map(item => item.deviceId)
+      : Object.values(this.sessions).filter(item => item.connected).map(item => item.deviceId)
     this.disconnectTargets(targetIds)
   },
 
   disconnectAll() {
-    const targetIds = Object.values(this.data.deviceSessions).filter(item => item.connected).map(item => item.deviceId)
+    const targetIds = Object.values(this.sessions).filter(item => item.connected).map(item => item.deviceId)
     this.disconnectTargets(targetIds)
   },
 
   handleAdapterStateChange(res) {
     if (!res.available) {
-      const sessions = { ...this.data.deviceSessions }
+      const sessions = { ...this.sessions }
       Object.keys(sessions).forEach(deviceId => {
         resetSessionConnection(sessions[deviceId])
       })
@@ -2163,11 +4109,16 @@ Page({
   },
 
   handleConnectionStateChange(res) {
-    if (!this.data.deviceSessions[res.deviceId]) {
+    if (!this.sessions[res.deviceId]) {
       return
     }
 
     if (!res.connected) {
+      const target = this.sessions[res.deviceId]
+      if (target && target.otaBusy) {
+        this.markOtaProgress(res.deviceId, 88, '升级进行中', '设备已断 BLE，正在连 Wi-Fi 升级')
+        return
+      }
       this.updateSession(res.deviceId, item => {
         resetSessionConnection(item)
       }, () => {
@@ -2176,11 +4127,14 @@ Page({
           lightSyncState: 'idle'
         })
       })
-      this.addLog(`${this.data.deviceSessions[res.deviceId].name} 连接已断开`)
+      this.addLog(`${this.sessions[res.deviceId].name} 连接已断开`)
     }
   },
 
   addLog(message) {
+    if (this._unloaded) {
+      return
+    }
     const now = new Date()
     const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`
     const logs = [`${time} ${message}`].concat(this.data.logs).slice(0, 12)
@@ -2203,5 +4157,10 @@ const MODE_TEXT_BY_COMMAND = {
   planetSaturn: '土星',
   planetUranus: '天王星',
   planetNeptune: '海王星',
-  planetPluto: '冥王星'
+  planetPluto: '冥王星',
+  complementary: '互补色',
+  music: '音乐律动',
+  wave: '波浪',
+  sunrise: '日出',
+  sunset: '日落'
 }

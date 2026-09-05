@@ -1,24 +1,42 @@
 idf_component_register(
     SRCS
         "app_main.c"
+        "nest_audio.c"
         "nest_ble_central.c"
         "nest_device_store.c"
         "nest_papillon_protocol.c"
+        "nest_player.c"
+        "nest_rtc.c"
+        "nest_sd.c"
+        "nest_time.c"
         "lcd_driver/esp_lcd_st77916/esp_lcd_st77916.c"
         "nest_lcd.c"
+        "nest_music.c"
         "nest_touch.c"
         "nest_ui.c"
+        "nest_wifi.c"
+        "nest_wifi_ui.c"
+        "nest_espnow.c"
+        "nest_font_16_loader.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES
         bt
         driver
         esp_driver_gpio
         esp_driver_i2c
+        esp_driver_i2s
         esp_driver_ledc
+        esp_driver_sdmmc
         esp_driver_spi
         esp_lcd
+        esp_netif
         esp_timer
+        esp_wifi
+        fatfs
         heap
+        libhelix_mp3
         lvgl
+        lwip
         nvs_flash
+        sdmmc
 )

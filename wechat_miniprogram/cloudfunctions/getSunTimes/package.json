@@ -1,0 +1,10 @@
+{
+  "name": "getSunTimes",
+  "version": "1.0.0",
+  "description": "Proxy sunrise-sunset.org for Papillon Mini Program",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3",
+    "node-fetch": "^2.7.0"
+  }
+}

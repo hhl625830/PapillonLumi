@@ -11,6 +11,26 @@ CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
 CONFIG_BT_NIMBLE_MAX_BONDS=3
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=64
 CONFIG_FREERTOS_HZ=1000
+
+# LVGL renders in software, so the build must be optimised for speed. -Og
+# makes the pixel loops 2-4x slower and directly hurts touch latency.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# Same 360x360 QSPI round panel reference designs run the S3 at 240 MHz.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# The 4k-glyph CJK font lives in flash; a 64 KB / 64 B data cache noticeably
+# improves glyph lookup hit rate during text rendering.
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+# Espressif's performance.md recommends 10 ms so a keypress shows up on the very
+# next refresh instead of up to 33 ms later.
+CONFIG_LV_DEF_REFR_PERIOD=10
+# Pin the app main task to the second core: the S3 is dual-core and the LVGL
+# render task is short-lived per frame, so keeping the busy loop off core 0
+# reduces contention with Wi-Fi/BLE and lowers touch latency.
+CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1=y
+
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LV_COLOR_DEPTH_16=y
 CONFIG_LV_USE_CLIB_MALLOC=y
@@ -25,5 +45,9 @@ CONFIG_LV_USE_GRID=y
 CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_USE_FONT_COMPRESSED=y
 CONFIG_LV_BUILD_EXAMPLES=n
 CONFIG_LV_USE_DEMO_WIDGETS=n
+# Music player page reuses the LVGL music demo assets and spectrum tables.
+CONFIG_LV_USE_DEMO_MUSIC=y
+CONFIG_FATFS_LFN_HEAP=y

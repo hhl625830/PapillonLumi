@@ -6,12 +6,24 @@ idf_component_register(
         "hdc1080.c"
         "led_strip_encoder.c"
         "papillon_ble.c"
+        "papillon_device_info.c"
+        "papillon_espnow.c"
+        "papillon_events.c"
+        "papillon_ota.c"
+        "papillon_state.c"
+        "papillon_wifi.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES
+        app_update
         esp_driver_gpio
         esp_driver_i2c
         esp_driver_rmt
+        esp_http_client
+        esp_https_ota
         esp_timer
+        esp_netif
+        esp_wifi
+        esp_event
         bt
         nvs_flash
 )

@@ -1,213 +1,175 @@
 #include "nest_ui.h"
 
-#include <inttypes.h>
 #include <math.h>
-#include <stdio.h>
-#include <string.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lvgl.h"
 #include "nest_lcd.h"
+#include "nest_music.h"
+#include "nest_time.h"
+
+#include "assets/butterfly_color.c"
+#include "assets/butterfly_white.c"
+#include "assets/color_palette.c"
+#include "assets/planets/earth.c"
+#include "assets/planets/jupiter.c"
+#include "assets/planets/mars.c"
+#include "assets/planets/mercury.c"
+#include "assets/planets/neptune.c"
+#include "assets/planets/pluto.c"
+#include "assets/planets/saturn.c"
+#include "assets/planets/uranus.c"
+#include "assets/planets/venus.c"
+#include "assets/nest_font_planet_20.c"
+
+extern const lv_font_t nest_font_16; /* defined in nest_font_16_loader.c (own TU) */
 
 static const char *TAG = "nest_ui";
 
-#define NEST_UI_TEMP_WARN_X100 3000
-#define NEST_UI_HUMIDITY_WARN_X100 6000
-#define NEST_UI_PAGE_COUNT 3
-#define NEST_UI_LIGHT_EFFECT_COUNT 9
-#define NEST_UI_LIGHT_COLOR_COUNT 6
-#define NEST_UI_SCREEN_CENTER_X 180
-#define NEST_UI_SCREEN_CENTER_Y 180
-#define NEST_UI_BRIGHTNESS_CENTER_X 180
-#define NEST_UI_BRIGHTNESS_CENTER_Y 172
-#define NEST_UI_BRIGHTNESS_RING_MARKER_RADIUS 96
-#define NEST_UI_BRIGHTNESS_RING_HIT_INNER 62
-#define NEST_UI_BRIGHTNESS_RING_HIT_OUTER 124
-#define NEST_UI_LIGHT_COLOR_Y 292
-#define NEST_UI_LIGHT_DOT_SPACING 42
-#define NEST_UI_BOOT_DURATION_MS 1200
-#define NEST_UI_BOOT_BUTTERFLY_W 88
-#define NEST_UI_BOOT_BUTTERFLY_H 62
-#define NEST_UI_BOOT_WING_COUNT 4
-#define NEST_UI_BOOT_TRAIL_COUNT 3
-#define NEST_UI_DIAL_TICK_COUNT 24
+#define NEST_UI_BOOT_DURATION_MS 18000U
+#define NEST_UI_BOOT_START_X 352
+#define NEST_UI_BOOT_START_Y 412
+#define NEST_UI_BOOT_CTRL_X 8
+#define NEST_UI_BOOT_CTRL_Y 96
+#define NEST_UI_BOOT_END_X 180
+#define NEST_UI_BOOT_END_Y 172
+#define NEST_UI_BOOT_EXIT_CTRL_X 198
+#define NEST_UI_BOOT_EXIT_CTRL_Y -36
+#define NEST_UI_BOOT_EXIT_END_X 468
+#define NEST_UI_BOOT_EXIT_END_Y -118
+#define NEST_UI_BOOT_WAVE_AMP 26.0f
+#define NEST_UI_BOOT_WAVE_WARP 9.2f
+#define NEST_UI_BOOT_BUTTERFLY_ZOOM 128.0f
+#define NEST_UI_BOOT_COLOR_ZOOM 128.0f
+#define NEST_UI_BOOT_FLYIN_END_MS 7000U
+#define NEST_UI_BOOT_LAND_END_MS 12000U
+#define NEST_UI_BOOT_REVEAL_END_MS 14500U
+#define NEST_UI_BOOT_FLYOUT_END_MS 17000U
+#define NEST_UI_BOOT_FADE_END_MS 18000U
+
 #define NEST_UI_PI 3.14159265358979323846f
+#define NEST_UI_COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
 
-typedef struct {
-    nest_ui_light_effect_t value;
-    const char *name;
-    uint32_t color_hex;
-    int16_t x;
-    int16_t y;
-    uint8_t size;
-    uint8_t hit_radius;
-} light_effect_option_t;
+#define NEST_UI_PALETTE_SAT 0.82f
+#define NEST_UI_PALETTE_HUE_R_INNER 58
+#define NEST_UI_PALETTE_HUE_R_OUTER 132
+#define NEST_UI_PALETTE_BRIGHT_R_INNER 140
+#define NEST_UI_PALETTE_BRIGHT_R_OUTER 180
+#define NEST_UI_PALETTE_HUE_MARKER_R 96
+#define NEST_UI_PALETTE_BRIGHT_MARKER_R 161
+#define NEST_UI_TOAST_MS 1400
+#define NEST_UI_WIFI_ICON_CX 180
+#define NEST_UI_WIFI_ICON_CY 85
+#define NEST_UI_WIFI_ICON_HIT_R 28
+/* Window after a local ring edit during which echoed status packets are ignored. */
+#define NEST_UI_BRIGHT_ECHO_GUARD_MS 3000
 
-typedef struct {
-    nest_ui_light_color_t value;
-    uint32_t color_hex;
-} light_color_option_t;
+typedef enum {
+    NEST_UI_BOOT_FLY_IN = 0,
+    NEST_UI_BOOT_LANDING,
+    NEST_UI_BOOT_BREATHING,
+    NEST_UI_BOOT_FLY_OUT,
+    NEST_UI_BOOT_FADE,
+    NEST_UI_BOOT_COMPLETE,
+} nest_ui_boot_phase_t;
 
 typedef struct {
     lv_obj_t *screen;
-    lv_obj_t *env_page;
-    lv_obj_t *effect_page;
-    lv_obj_t *color_page;
+    lv_obj_t *pages[4];
+    lv_obj_t *clock_time;
+    lv_obj_t *clock_date;
+    lv_obj_t *clock_status;
+    lv_obj_t *clock_temp;
+    lv_obj_t *clock_humi;
+    lv_obj_t *wifi_arcs[3];
+    lv_obj_t *wifi_dot;
+    bool wifi_connected;
+    lv_obj_t *clock_ticks[60];
+    lv_obj_t *clock_numbers[12];
+    lv_obj_t *clock_hands[3];
+    lv_point_precise_t clock_tick_points[60][2];
+    lv_point_precise_t clock_hand_points[3][2];
+    lv_obj_t *effect_status;
+    lv_obj_t *planet_images[9];
+    lv_obj_t *planet_labels[9];
+    lv_obj_t *palette_image;
+    lv_obj_t *color_core;
+    lv_obj_t *color_hex;
+    lv_obj_t *hue_marker;
+    lv_obj_t *bright_marker;
+    lv_obj_t *bright_marker_value;
+    lv_obj_t *toast;
+    lv_timer_t *toast_timer;
+    lv_obj_t *page_dots;
     lv_obj_t *boot_layer;
-    lv_obj_t *boot_butterfly;
-    lv_obj_t *boot_body;
-    lv_obj_t *boot_wings[NEST_UI_BOOT_WING_COUNT];
-    lv_obj_t *boot_trail[NEST_UI_BOOT_TRAIL_COUNT];
-    lv_obj_t *device_name;
-    lv_obj_t *device_suffix;
-    lv_obj_t *state;
-    lv_obj_t *dial_face;
-    lv_obj_t *dial_ticks[NEST_UI_DIAL_TICK_COUNT];
-    lv_obj_t *temp_hand;
-    lv_obj_t *humidity_hand;
-    lv_obj_t *center_dot;
-    lv_point_precise_t dial_tick_points[NEST_UI_DIAL_TICK_COUNT][2];
-    lv_point_precise_t temp_hand_points[2];
-    lv_point_precise_t humidity_hand_points[2];
-    lv_obj_t *temp_arc;
-    lv_obj_t *humidity_arc;
-    lv_obj_t *temp_value;
-    lv_obj_t *humidity_value;
-    lv_obj_t *temp_dot;
-    lv_obj_t *humidity_dot;
-    lv_obj_t *slot_dots[CONFIG_PAPILLON_NEST_MAX_DEVICES];
-    lv_obj_t *page_dots[NEST_UI_PAGE_COUNT];
-    lv_obj_t *effect_halo;
-    lv_obj_t *effect_core;
-    lv_obj_t *effect_name;
-    lv_obj_t *effect_dots[NEST_UI_LIGHT_EFFECT_COUNT];
-    lv_obj_t *brightness_arc;
-    lv_obj_t *brightness_marker;
-    lv_obj_t *brightness_value;
-    lv_obj_t *selected_color_dot;
-    lv_obj_t *color_dots[NEST_UI_LIGHT_COLOR_COUNT];
-} nest_ui_view_t;
+    lv_obj_t *boot_dial;
+    lv_obj_t *boot_glow;
+    lv_obj_t *butterfly_white;
+    lv_obj_t *butterfly_color;
+    lv_obj_t *landing_shadow;
+    lv_obj_t *dark_ring[24];
+    bool boot_ready;
+    bool boot_finished;
+    bool boot_skip_requested;
+    nest_ui_boot_phase_t boot_phase;
+    nest_ui_page_t page;
+    uint8_t effect_index;
+    uint16_t hue;
+    float bright_angle;
+    int64_t boot_t0_us;
+    lv_timer_t *boot_timer;
+    lv_timer_t *page_timer;
+} nest_ui_state_t;
 
-static nest_ui_view_t s_view;
+static nest_ui_state_t s_ui;
+static lv_timer_t *s_guard_timer;
 static bool s_lvgl_ready;
-static nest_ui_page_t s_page = NEST_UI_PAGE_ENV;
-static uint8_t s_selected_effect;
-static uint8_t s_selected_color;
-static uint8_t s_light_brightness = 255;
+static uint8_t s_light_brightness = 204;
+/* ms timestamp of the last local brightness edit; starts far in the past so the
+ * first status packet from the butterfly is accepted. */
+static int64_t s_brightness_local_ms = -1000000LL;
 
-static const light_effect_option_t s_effects[NEST_UI_LIGHT_EFFECT_COUNT] = {
-    { { NEST_PAPILLON_CMD_PLANET_MERCURY, 6 }, "MERC", 0xA4AEBC, 72, 112, 14, 28 },
-    { { NEST_PAPILLON_CMD_PLANET_VENUS, 7 }, "VENUS", 0xFFDD9A, 126, 84, 24, 32 },
-    { { NEST_PAPILLON_CMD_PLANET_EARTH, 8 }, "EARTH", 0x529CFF, 218, 96, 26, 34 },
-    { { NEST_PAPILLON_CMD_PLANET_MARS, 9 }, "MARS", 0xFF6F4E, 288, 132, 18, 30 },
-    { { NEST_PAPILLON_CMD_PLANET_JUPITER, 10 }, "JUP", 0xFFB86F, 194, 166, 46, 40 },
-    { { NEST_PAPILLON_CMD_PLANET_SATURN, 11 }, "SAT", 0xEECE8E, 94, 194, 40, 38 },
-    { { NEST_PAPILLON_CMD_PLANET_URANUS, 12 }, "URAN", 0x68E1DA, 270, 216, 28, 34 },
-    { { NEST_PAPILLON_CMD_PLANET_NEPTUNE, 13 }, "NEPT", 0x4C76FF, 166, 252, 27, 34 },
-    { { NEST_PAPILLON_CMD_PLANET_PLUTO, 14 }, "PLUTO", 0xBE96FF, 280, 278, 16, 28 },
+static const nest_ui_light_effect_t s_effects[] = {
+    { NEST_PAPILLON_CMD_PLANET_MERCURY, 6 },
+    { NEST_PAPILLON_CMD_PLANET_VENUS, 7 },
+    { NEST_PAPILLON_CMD_PLANET_EARTH, 8 },
+    { NEST_PAPILLON_CMD_PLANET_MARS, 9 },
+    { NEST_PAPILLON_CMD_PLANET_JUPITER, 10 },
+    { NEST_PAPILLON_CMD_PLANET_SATURN, 11 },
+    { NEST_PAPILLON_CMD_PLANET_URANUS, 12 },
+    { NEST_PAPILLON_CMD_PLANET_NEPTUNE, 13 },
+    { NEST_PAPILLON_CMD_PLANET_PLUTO, 14 },
 };
 
-static const light_color_option_t s_colors[NEST_UI_LIGHT_COLOR_COUNT] = {
-    { { 255, 107, 122 }, 0xFF6B7A },
-    { { 255, 179, 128 }, 0xFFB380 },
-    { { 56, 198, 167 }, 0x38C6A7 },
-    { { 76, 154, 255 }, 0x4C9AFF },
-    { { 168, 120, 255 }, 0xA878FF },
-    { { 255, 255, 255 }, 0xFFFFFF },
+static const lv_image_dsc_t *s_planet_sources[] = {
+    &planet_mercury, &planet_venus, &planet_earth, &planet_mars, &planet_jupiter,
+    &planet_saturn, &planet_uranus, &planet_neptune, &planet_pluto,
 };
 
-static const char *state_name(nest_device_state_t state)
-{
-    switch (state) {
-    case NEST_DEVICE_STATE_DISCOVERED:
-        return "discovered";
-    case NEST_DEVICE_STATE_CONNECTING:
-        return "connecting";
-    case NEST_DEVICE_STATE_CONNECTED:
-        return "connected";
-    case NEST_DEVICE_STATE_READY:
-        return "ready";
-    case NEST_DEVICE_STATE_DISCONNECTED:
-        return "disconnected";
-    case NEST_DEVICE_STATE_EMPTY:
-    default:
-        return "empty";
-    }
-}
-
-static lv_color_t temp_color(int16_t temp_x100)
-{
-    if (temp_x100 >= 3300) {
-        return lv_color_hex(0xE42B3A);
-    }
-    if (temp_x100 >= 3000) {
-        return lv_color_hex(0xFF6B6B);
-    }
-    if (temp_x100 >= 2700) {
-        return lv_color_hex(0xFF9AAE);
-    }
-    return lv_color_hex(0xD9DEE8);
-}
-
-static lv_color_t humidity_color(uint16_t humidity_x100)
-{
-    if (humidity_x100 >= 7500) {
-        return lv_color_hex(0x155EEF);
-    }
-    if (humidity_x100 >= 6500) {
-        return lv_color_hex(0x247CFF);
-    }
-    if (humidity_x100 >= 6000) {
-        return lv_color_hex(0x6BB7FF);
-    }
-    return lv_color_hex(0xD9DEE8);
-}
-
-static bool device_temperature_alert(const nest_device_t *device)
-{
-    if (!device || !device->has_status) {
-        return false;
-    }
-    if (device->status.env_alert_flags & NEST_PAPILLON_ENV_ALERT_TEMPERATURE_ACTIVE) {
-        return true;
-    }
-    return device->status.temperature_c_x100 >= NEST_UI_TEMP_WARN_X100;
-}
-
-static bool device_humidity_alert(const nest_device_t *device)
-{
-    if (!device || !device->has_status) {
-        return false;
-    }
-    if (device->status.env_alert_flags & NEST_PAPILLON_ENV_ALERT_HUMIDITY_ACTIVE) {
-        return true;
-    }
-    return device->status.humidity_percent_x100 >= NEST_UI_HUMIDITY_WARN_X100;
-}
-
-static bool device_fast_flash(const nest_device_t *device)
-{
-    return device && device->has_status &&
-           (device->status.env_alert_flags & NEST_PAPILLON_ENV_ALERT_FAST_FLASH) != 0;
-}
-
-static lv_color_t slot_color(uint8_t slot)
-{
-    switch (slot % 6) {
-    case 0:
-        return lv_color_hex(0x22C7B8);
-    case 1:
-        return lv_color_hex(0xFF5D6C);
-    case 2:
-        return lv_color_hex(0xF5C84C);
-    case 3:
-        return lv_color_hex(0x7C8CFF);
-    case 4:
-        return lv_color_hex(0xFF9F43);
-    default:
-        return lv_color_hex(0x9AD966);
-    }
-}
+static const float s_planet_radii[] = { 54.0f, 68.0f, 82.0f, 96.0f, 112.0f, 126.0f, 140.0f, 138.0f, 140.0f };
+static const char *s_planet_names[] = { "水星", "金星", "地球", "火星", "木星", "土星", "天王星", "海王星", "冥王星" };
+static const int32_t s_planet_base_zooms[] = { 210, 210, 210, 210, 188, 132, 188, 210, 210 };
+static const lv_point_t s_planet_label_pos[] = {
+    { 0, -84 },    /* 水星 */
+    { 64, -77 },   /* 金星 */
+    { 118, -21 },  /* 地球 */
+    { 120, 69 },   /* 火星 */
+    { 23, 63 },    /* 木星 */
+    { -28, 76 },   /* 土星 */
+    { -121, 30 },  /* 天王星 */
+    { -84, -15 },  /* 海王星 */
+    { -61, -73 },  /* 冥王星 */
+};
+static const uint32_t s_planet_label_colors[] = {
+    0xA4AEBC, 0xFFDD9A, 0x529CFF, 0xFF6F4E, 0xFFB86F, 0xEECE8E, 0x68E1DA, 0x4C76FF, 0xBE96FF,
+};
 
 static int32_t clamp_i32(int32_t value, int32_t min, int32_t max)
 {
@@ -220,878 +182,1164 @@ static int32_t clamp_i32(int32_t value, int32_t min, int32_t max)
     return value;
 }
 
-static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color)
+static float clamp_f(float value, float min, float max)
 {
-    lv_obj_t *label = lv_label_create(parent);
-    lv_obj_set_style_text_font(label, font, 0);
-    lv_obj_set_style_text_color(label, color, 0);
-    lv_obj_set_style_text_letter_space(label, 0, 0);
-    lv_obj_set_style_bg_opa(label, LV_OPA_TRANSP, 0);
-    return label;
-}
-
-static lv_obj_t *make_dot(lv_obj_t *parent, int32_t size)
-{
-    lv_obj_t *dot = lv_obj_create(parent);
-    lv_obj_remove_style_all(dot);
-    lv_obj_set_size(dot, size, size);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(dot, lv_color_hex(0x313846), 0);
-    lv_obj_set_style_border_opa(dot, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(dot, 0, 0);
-    return dot;
-}
-
-static lv_obj_t *make_panel(lv_obj_t *parent, int32_t width, int32_t height, int32_t radius, uint32_t color_hex)
-{
-    lv_obj_t *panel = lv_obj_create(parent);
-    lv_obj_remove_style_all(panel);
-    lv_obj_set_size(panel, width, height);
-    lv_obj_set_style_radius(panel, radius, 0);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(panel, lv_color_hex(color_hex), 0);
-    lv_obj_set_style_border_opa(panel, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(panel, 0, 0);
-    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-    return panel;
-}
-
-static lv_obj_t *make_line(lv_obj_t *parent, const lv_point_precise_t *points, uint32_t point_count, int32_t width,
-                           uint32_t color_hex)
-{
-    lv_obj_t *line = lv_line_create(parent);
-    lv_line_set_points(line, points, point_count);
-    lv_obj_set_style_line_width(line, width, 0);
-    lv_obj_set_style_line_color(line, lv_color_hex(color_hex), 0);
-    lv_obj_set_style_line_rounded(line, true, 0);
-    lv_obj_set_style_bg_opa(line, LV_OPA_TRANSP, 0);
-    return line;
-}
-
-static lv_obj_t *make_metric_arc(lv_obj_t *parent, int32_t size, int32_t rotation, int32_t end_angle,
-                                 int32_t width, lv_color_t color)
-{
-    lv_obj_t *arc = lv_arc_create(parent);
-    lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(arc, size, size);
-    lv_arc_set_rotation(arc, rotation);
-    lv_arc_set_bg_angles(arc, 0, end_angle);
-    lv_arc_set_range(arc, 0, 100);
-    lv_obj_set_style_arc_width(arc, width, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(arc, lv_color_hex(0x252B36), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(arc, width, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(arc, color, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(arc, 0, LV_PART_KNOB);
-    return arc;
-}
-
-static lv_obj_t *make_page(lv_obj_t *parent)
-{
-    lv_obj_t *page = lv_obj_create(parent);
-    lv_obj_remove_style_all(page);
-    lv_obj_set_size(page, NEST_LCD_H_RES, NEST_LCD_V_RES);
-    lv_obj_align(page, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_opa(page, LV_OPA_TRANSP, 0);
-    lv_obj_clear_flag(page, LV_OBJ_FLAG_SCROLLABLE);
-    return page;
-}
-
-static lv_obj_t *make_brightness_arc(lv_obj_t *parent)
-{
-    lv_obj_t *arc = lv_arc_create(parent);
-    lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(arc, 236, 236);
-    lv_arc_set_rotation(arc, 270);
-    lv_arc_set_bg_angles(arc, 0, 360);
-    lv_arc_set_range(arc, 0, 255);
-    lv_obj_set_style_arc_width(arc, 12, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(arc, lv_color_hex(0x252B36), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(arc, 12, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(arc, lv_color_hex(0xF4F7FB), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(arc, 0, LV_PART_KNOB);
-    return arc;
-}
-
-static lv_obj_t *make_ring(lv_obj_t *parent, int32_t size, uint32_t color_hex, lv_opa_t opa, int32_t width)
-{
-    lv_obj_t *ring = lv_obj_create(parent);
-    lv_obj_remove_style_all(ring);
-    lv_obj_set_size(ring, size, size);
-    lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(ring, width, 0);
-    lv_obj_set_style_border_opa(ring, opa, 0);
-    lv_obj_set_style_border_color(ring, lv_color_hex(color_hex), 0);
-    lv_obj_clear_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
-    return ring;
-}
-
-static void set_polar_points(lv_point_precise_t points[2], int32_t inner_radius, int32_t outer_radius, float degrees)
-{
-    float radians = degrees * NEST_UI_PI / 180.0f;
-    points[0].x = NEST_UI_SCREEN_CENTER_X + lroundf(sinf(radians) * (float)inner_radius);
-    points[0].y = NEST_UI_SCREEN_CENTER_Y - lroundf(cosf(radians) * (float)inner_radius);
-    points[1].x = NEST_UI_SCREEN_CENTER_X + lroundf(sinf(radians) * (float)outer_radius);
-    points[1].y = NEST_UI_SCREEN_CENTER_Y - lroundf(cosf(radians) * (float)outer_radius);
-}
-
-static void update_hand(lv_obj_t *hand, lv_point_precise_t points[2], int32_t value, int32_t min_value,
-                        int32_t max_value, float start_degrees, float sweep_degrees, int32_t radius,
-                        lv_color_t color)
-{
-    int32_t clamped = clamp_i32(value, min_value, max_value);
-    float degrees = start_degrees +
-                    ((float)(clamped - min_value) * sweep_degrees / (float)(max_value - min_value));
-
-    set_polar_points(points, 12, radius, degrees);
-    lv_line_set_points(hand, points, 2);
-    lv_obj_set_style_line_color(hand, color, 0);
-}
-
-static void boot_layer_x_exec(void *obj, int32_t value)
-{
-    lv_obj_set_x((lv_obj_t *)obj, value);
-}
-
-static void boot_wing_scale_exec(void *obj, int32_t value)
-{
-    lv_obj_set_style_transform_scale_y((lv_obj_t *)obj, value, 0);
-}
-
-static void boot_layer_opa_exec(void *obj, int32_t value)
-{
-    lv_obj_set_style_opa((lv_obj_t *)obj, (lv_opa_t)value, 0);
-}
-
-static void boot_layer_complete_cb(lv_anim_t *anim)
-{
-    lv_obj_t *layer = (lv_obj_t *)lv_anim_get_user_data(anim);
-
-    if (layer && lv_obj_is_valid(layer)) {
-        lv_obj_delete_async(layer);
+    if (value < min) {
+        return min;
     }
+    if (value > max) {
+        return max;
+    }
+    return value;
+}
 
-    if (s_view.boot_layer == layer) {
-        s_view.boot_layer = NULL;
-        s_view.boot_butterfly = NULL;
-        s_view.boot_body = NULL;
-        memset(s_view.boot_wings, 0, sizeof(s_view.boot_wings));
-        memset(s_view.boot_trail, 0, sizeof(s_view.boot_trail));
+static uint32_t lerp_color(uint32_t from, uint32_t to, float k)
+{
+    uint32_t r = (uint32_t)(((from >> 16) & 0xff) + (int32_t)(((to >> 16) & 0xff) - ((from >> 16) & 0xff)) * k);
+    uint32_t g = (uint32_t)(((from >> 8) & 0xff) + (int32_t)(((to >> 8) & 0xff) - ((from >> 8) & 0xff)) * k);
+    uint32_t b = (uint32_t)((from & 0xff) + (int32_t)((to & 0xff) - (from & 0xff)) * k);
+    return (r << 16) | (g << 8) | b;
+}
+
+/* Temperature >= 30 C fades pink -> deep red; below it stays neutral grey. */
+static uint32_t env_temp_color(int16_t temperature_c_x100)
+{
+    float temp = (float)temperature_c_x100 / 100.0f;
+    if (temp < 30.0f) {
+        return 0x8A93A3;
+    }
+    return lerp_color(0xFF9AA5, 0xE52F42, clamp_f((temp - 30.0f) / 10.0f, 0.0f, 1.0f));
+}
+
+/* Humidity >= 60% fades light blue -> deep blue; below it stays neutral grey. */
+static uint32_t env_humi_color(uint16_t humidity_percent_x100)
+{
+    float humi = (float)humidity_percent_x100 / 100.0f;
+    if (humi < 60.0f) {
+        return 0x8A93A3;
+    }
+    return lerp_color(0x7CC4FF, 0x1457D9, clamp_f((humi - 60.0f) / 40.0f, 0.0f, 1.0f));
+}
+
+static void update_wifi_icon(void)
+{
+    uint32_t color = s_ui.wifi_connected ? 0xFFFFFF : 0x4A5262;
+    for (uint8_t i = 0; i < 3; ++i) {
+        if (s_ui.wifi_arcs[i]) {
+            lv_obj_set_style_arc_color(s_ui.wifi_arcs[i], lv_color_hex(color), LV_PART_MAIN);
+        }
+    }
+    if (s_ui.wifi_dot) {
+        lv_obj_set_style_bg_color(s_ui.wifi_dot, lv_color_hex(color), 0);
     }
 }
 
-static void start_obj_anim(lv_obj_t *obj, lv_anim_exec_xcb_t exec_cb, int32_t start, int32_t end, uint32_t duration,
-                           uint32_t delay, lv_anim_path_cb_t path_cb)
+static float angle_from_point(uint16_t x, uint16_t y)
 {
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, obj);
-    lv_anim_set_exec_cb(&anim, exec_cb);
-    lv_anim_set_values(&anim, start, end);
-    lv_anim_set_duration(&anim, duration);
-    lv_anim_set_delay(&anim, delay);
-    if (path_cb) {
-        lv_anim_set_path_cb(&anim, path_cb);
-    }
-    lv_anim_start(&anim);
+    /* 0 deg at 12 o'clock, clockwise. */
+    return fmodf(atan2f((float)y - 180.0f, (float)x - 180.0f) * 180.0f / NEST_UI_PI + 90.0f + 360.0f, 360.0f);
 }
 
-static lv_obj_t *make_boot_wing(lv_obj_t *parent, int32_t width, int32_t height, uint32_t color_hex, lv_opa_t opa)
+static uint8_t brightness_from_angle(float angle)
 {
-    lv_obj_t *wing = make_panel(parent, width, height, LV_RADIUS_CIRCLE, color_hex);
-    lv_obj_set_style_bg_opa(wing, opa, 0);
-    lv_obj_set_style_border_width(wing, 1, 0);
-    lv_obj_set_style_border_opa(wing, LV_OPA_30, 0);
-    lv_obj_set_style_border_color(wing, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_transform_pivot_x(wing, width / 2, 0);
-    lv_obj_set_style_transform_pivot_y(wing, height, 0);
-    return wing;
+    /* Top = 255, bottom = 0, symmetric on both halves. */
+    return (uint8_t)lroundf(255.0f * (1.0f - fminf(angle, 360.0f - angle) / 180.0f));
 }
 
-static void create_boot_animation_locked(void)
+static void hsv_to_rgb(uint16_t hue_deg, float s, float v, uint8_t *r, uint8_t *g, uint8_t *b)
 {
-    static const lv_point_precise_t antenna_l[] = { { 44, 28 }, { 33, 13 }, { 24, 9 } };
-    static const lv_point_precise_t antenna_r[] = { { 44, 28 }, { 55, 13 }, { 64, 9 } };
+    /* Mirrors the design prototype's hsvToHex channel math. */
+    const float h = (float)(hue_deg % 360);
+    float f5 = 0.0f, f3 = 0.0f, f1 = 0.0f;
 
-    if (s_view.boot_layer && lv_obj_is_valid(s_view.boot_layer)) {
-        lv_obj_delete_async(s_view.boot_layer);
-    }
+    float k = fmodf(5.0f + h / 60.0f, 6.0f);
+    f5 = v - v * s * fmaxf(0.0f, fminf(k, fminf(4.0f - k, 1.0f)));
+    k = fmodf(3.0f + h / 60.0f, 6.0f);
+    f3 = v - v * s * fmaxf(0.0f, fminf(k, fminf(4.0f - k, 1.0f)));
+    k = fmodf(1.0f + h / 60.0f, 6.0f);
+    f1 = v - v * s * fmaxf(0.0f, fminf(k, fminf(4.0f - k, 1.0f)));
 
-    s_view.boot_layer = make_page(s_view.screen);
-    lv_obj_set_style_bg_opa(s_view.boot_layer, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s_view.boot_layer, lv_color_hex(0x0A0D12), 0);
-    lv_obj_move_to_index(s_view.boot_layer, -1);
-
-    s_view.boot_butterfly = make_page(s_view.boot_layer);
-    lv_obj_set_size(s_view.boot_butterfly, NEST_UI_BOOT_BUTTERFLY_W, NEST_UI_BOOT_BUTTERFLY_H);
-    lv_obj_set_pos(s_view.boot_butterfly, -NEST_UI_BOOT_BUTTERFLY_W, 136);
-
-    s_view.boot_trail[0] = make_dot(s_view.boot_butterfly, 8);
-    lv_obj_set_style_bg_color(s_view.boot_trail[0], lv_color_hex(0x38C6A7), 0);
-    lv_obj_set_style_bg_opa(s_view.boot_trail[0], LV_OPA_50, 0);
-    lv_obj_set_pos(s_view.boot_trail[0], 0, 34);
-
-    s_view.boot_trail[1] = make_dot(s_view.boot_butterfly, 6);
-    lv_obj_set_style_bg_color(s_view.boot_trail[1], lv_color_hex(0x4C9AFF), 0);
-    lv_obj_set_style_bg_opa(s_view.boot_trail[1], LV_OPA_40, 0);
-    lv_obj_set_pos(s_view.boot_trail[1], 10, 44);
-
-    s_view.boot_trail[2] = make_dot(s_view.boot_butterfly, 5);
-    lv_obj_set_style_bg_color(s_view.boot_trail[2], lv_color_hex(0xA878FF), 0);
-    lv_obj_set_style_bg_opa(s_view.boot_trail[2], LV_OPA_30, 0);
-    lv_obj_set_pos(s_view.boot_trail[2], 18, 27);
-
-    s_view.boot_wings[0] = make_boot_wing(s_view.boot_butterfly, 32, 26, 0xFF6B7A, LV_OPA_80);
-    lv_obj_set_pos(s_view.boot_wings[0], 18, 6);
-    lv_obj_set_style_transform_rotation(s_view.boot_wings[0], -260, 0);
-
-    s_view.boot_wings[1] = make_boot_wing(s_view.boot_butterfly, 32, 26, 0x4C9AFF, LV_OPA_80);
-    lv_obj_set_pos(s_view.boot_wings[1], 38, 6);
-    lv_obj_set_style_transform_rotation(s_view.boot_wings[1], 260, 0);
-
-    s_view.boot_wings[2] = make_boot_wing(s_view.boot_butterfly, 24, 20, 0xFFB380, LV_OPA_70);
-    lv_obj_set_pos(s_view.boot_wings[2], 24, 32);
-    lv_obj_set_style_transform_rotation(s_view.boot_wings[2], 270, 0);
-
-    s_view.boot_wings[3] = make_boot_wing(s_view.boot_butterfly, 24, 20, 0x38C6A7, LV_OPA_70);
-    lv_obj_set_pos(s_view.boot_wings[3], 40, 32);
-    lv_obj_set_style_transform_rotation(s_view.boot_wings[3], -270, 0);
-
-    s_view.boot_body = make_panel(s_view.boot_butterfly, 8, 34, LV_RADIUS_CIRCLE, 0xF4F7FB);
-    lv_obj_align(s_view.boot_body, LV_ALIGN_TOP_MID, 0, 22);
-
-    make_line(s_view.boot_butterfly, antenna_l, 3, 2, 0xD9DEE8);
-    make_line(s_view.boot_butterfly, antenna_r, 3, 2, 0xD9DEE8);
-
-    start_obj_anim(s_view.boot_butterfly, boot_layer_x_exec, -NEST_UI_BOOT_BUTTERFLY_W, NEST_LCD_H_RES + 18,
-                   NEST_UI_BOOT_DURATION_MS, 0, lv_anim_path_ease_in_out);
-
-    for (uint8_t i = 0; i < NEST_UI_BOOT_WING_COUNT; ++i) {
-        lv_anim_t wing_anim;
-        lv_anim_init(&wing_anim);
-        lv_anim_set_var(&wing_anim, s_view.boot_wings[i]);
-        lv_anim_set_exec_cb(&wing_anim, boot_wing_scale_exec);
-        lv_anim_set_values(&wing_anim, 190, 82);
-        lv_anim_set_duration(&wing_anim, 150);
-        lv_anim_set_delay(&wing_anim, i < 2 ? 0 : 50);
-        lv_anim_set_playback_duration(&wing_anim, 150);
-        lv_anim_set_repeat_count(&wing_anim, 3);
-        lv_anim_start(&wing_anim);
-    }
-
-    lv_anim_t fade;
-    lv_anim_init(&fade);
-    lv_anim_set_var(&fade, s_view.boot_layer);
-    lv_anim_set_exec_cb(&fade, boot_layer_opa_exec);
-    lv_anim_set_values(&fade, LV_OPA_COVER, LV_OPA_TRANSP);
-    lv_anim_set_duration(&fade, 260);
-    lv_anim_set_delay(&fade, NEST_UI_BOOT_DURATION_MS - 220);
-    lv_anim_set_user_data(&fade, s_view.boot_layer);
-    lv_anim_set_completed_cb(&fade, boot_layer_complete_cb);
-    lv_anim_start(&fade);
+    *r = (uint8_t)lroundf(f5 * 255.0f);
+    *g = (uint8_t)lroundf(f3 * 255.0f);
+    *b = (uint8_t)lroundf(f1 * 255.0f);
 }
 
-static void set_obj_hidden(lv_obj_t *obj, bool hidden)
+static float smoothstepf(float x)
+{
+    x = clamp_f(x, 0.0f, 1.0f);
+    return x * x * (3.0f - 2.0f * x);
+}
+
+static float fast_lift_slow_fall(float phase)
+{
+    phase = phase - floorf(phase);
+    if (phase < 0.35f) {
+        return smoothstepf(phase / 0.35f);
+    }
+    return 1.0f - smoothstepf((phase - 0.35f) / 0.65f);
+}
+
+static void set_obj_alpha(lv_obj_t *obj, lv_opa_t opa)
 {
     if (!obj) {
         return;
     }
-    if (hidden) {
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_opa(obj, opa, 0);
+}
+
+static void page_enter_translate_cb(void *obj, int32_t value)
+{
+    lv_obj_set_style_translate_y((lv_obj_t *)obj, value, 0);
+}
+
+static void page_enter_alpha_cb(void *obj, int32_t value)
+{
+    lv_obj_set_style_opa((lv_obj_t *)obj, (lv_opa_t)value, 0);
+}
+
+static void set_image_position(lv_obj_t *obj, int32_t x, int32_t y)
+{
+    if (!obj) {
+        return;
     }
+    lv_obj_set_style_translate_x(obj, x - NEST_LCD_H_RES / 2, 0);
+    lv_obj_set_style_translate_y(obj, y - NEST_LCD_V_RES / 2, 0);
 }
 
-static int32_t dot_x(uint8_t index, uint8_t count)
+static void set_obj_transform(lv_obj_t *obj, int32_t angle, int32_t zoom)
 {
-    return NEST_UI_SCREEN_CENTER_X - ((int32_t)(count - 1) * NEST_UI_LIGHT_DOT_SPACING) / 2 +
-           (int32_t)index * NEST_UI_LIGHT_DOT_SPACING;
+    if (!obj) {
+        return;
+    }
+    lv_obj_set_style_transform_pivot_x(obj, (lv_coord_t)(lv_obj_get_width(obj) / 2), 0);
+    lv_obj_set_style_transform_pivot_y(obj, (lv_coord_t)(lv_obj_get_height(obj) / 2), 0);
+    lv_obj_set_style_transform_rotation(obj, angle, 0);
+    lv_obj_set_style_transform_zoom(obj, zoom, 0);
 }
 
-static uint32_t distance_sq_i32(int32_t dx, int32_t dy)
+static lv_obj_t *make_fullscreen_panel(lv_obj_t *parent)
 {
-    return (uint32_t)(dx * dx + dy * dy);
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_pos(obj, 0, 0);
+    lv_obj_set_size(obj, NEST_LCD_H_RES, NEST_LCD_V_RES);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(0x04060A), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    return obj;
 }
 
-static uint8_t effect_index_for_mode(uint8_t mode)
+static lv_obj_t *make_ring(lv_obj_t *parent, int32_t size, int32_t width, uint32_t color_hex, lv_opa_t opa)
 {
-    for (uint8_t i = 0; i < NEST_UI_LIGHT_EFFECT_COUNT; ++i) {
-        if (s_effects[i].value.mode == mode) {
-            return i;
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_size(obj, size, size);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(obj, width, 0);
+    lv_obj_set_style_border_color(obj, lv_color_hex(color_hex), 0);
+    lv_obj_set_style_border_opa(obj, opa, 0);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    return obj;
+}
+
+static lv_obj_t *make_line(lv_obj_t *parent, uint32_t color_hex, int32_t width)
+{
+    lv_obj_t *line = lv_line_create(parent);
+    lv_obj_set_size(line, NEST_LCD_H_RES, NEST_LCD_V_RES);
+    lv_obj_set_pos(line, 0, 0);
+    lv_obj_set_style_line_color(line, lv_color_hex(color_hex), 0);
+    lv_obj_set_style_line_width(line, width, 0);
+    lv_obj_set_style_line_rounded(line, true, 0);
+    lv_obj_clear_flag(line, LV_OBJ_FLAG_SCROLLABLE);
+    return line;
+}
+
+static lv_obj_t *make_image(lv_obj_t *parent, const lv_image_dsc_t *src)
+{
+    lv_obj_t *img = lv_image_create(parent);
+    lv_image_set_src(img, src);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(img, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_img_recolor_opa(img, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_opa(img, LV_OPA_COVER, 0);
+    return img;
+}
+
+static lv_obj_t *make_label(lv_obj_t *parent, const char *text, uint32_t color_hex, const lv_font_t *font)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_color_hex(color_hex), 0);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_letter_space(label, 0, 0);
+    lv_obj_set_style_bg_opa(label, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(label, LV_OBJ_FLAG_SCROLLABLE);
+    return label;
+}
+
+static void set_page_visible_locked(nest_ui_page_t page)
+{
+    for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_ui.pages); ++i) {
+        if (i == page) {
+            lv_obj_clear_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
-    return s_selected_effect;
-}
-
-static bool valid_page(nest_ui_page_t page)
-{
-    return page >= NEST_UI_PAGE_ENV && page <= NEST_UI_PAGE_COLOR;
-}
-
-static void render_page_dots_locked(void)
-{
-    const int32_t start_x = -((NEST_UI_PAGE_COUNT - 1) * 18) / 2;
-
-    for (uint8_t i = 0; i < NEST_UI_PAGE_COUNT; ++i) {
-        bool selected = (i == (uint8_t)s_page);
-        lv_obj_set_size(s_view.page_dots[i], selected ? 10 : 7, selected ? 10 : 7);
-        lv_obj_set_style_bg_color(s_view.page_dots[i], selected ? lv_color_hex(0xF4F7FB) : lv_color_hex(0x313846),
-                                  0);
-        lv_obj_align(s_view.page_dots[i], LV_ALIGN_BOTTOM_MID, start_x + i * 18, -13);
+    if (s_ui.page_dots) {
+        char dots[5] = { '.', '.', '.', '.', '\0' };
+        dots[page] = '*';
+        lv_label_set_text(s_ui.page_dots, dots);
     }
+    nest_music_set_visible(page == NEST_UI_PAGE_MUSIC);
 }
 
-static void render_page_visibility_locked(void)
+static void update_clock_page(void)
 {
-    set_obj_hidden(s_view.env_page, s_page != NEST_UI_PAGE_ENV);
-    set_obj_hidden(s_view.effect_page, s_page != NEST_UI_PAGE_EFFECT);
-    set_obj_hidden(s_view.color_page, s_page != NEST_UI_PAGE_COLOR);
-    render_page_dots_locked();
-}
+    struct tm timeinfo = { 0 };
+    nest_time_get_local(&timeinfo);
+    float hour_angle = ((float)(timeinfo.tm_hour % 12) + (float)timeinfo.tm_min / 60.0f +
+                        (float)timeinfo.tm_sec / 3600.0f) * (2.0f * NEST_UI_PI / 12.0f) - NEST_UI_PI / 2.0f;
+    float minute_angle = ((float)timeinfo.tm_min + (float)timeinfo.tm_sec / 60.0f) *
+                         (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
+    float second_angle = (float)timeinfo.tm_sec * (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
+    const float angles[3] = { hour_angle, minute_angle, second_angle };
+    const float lengths[3] = { 82.0f, 120.0f, 150.0f };
 
-static void render_env_empty_locked(const char *state)
-{
-    lv_label_set_text(s_view.state, state);
-    lv_label_set_text(s_view.temp_value, "--");
-    lv_label_set_text(s_view.humidity_value, "--");
-    lv_arc_set_value(s_view.temp_arc, 0);
-    lv_arc_set_value(s_view.humidity_arc, 0);
-    lv_obj_set_style_arc_color(s_view.temp_arc, lv_color_hex(0x313846), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(s_view.humidity_arc, lv_color_hex(0x313846), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_view.temp_dot, lv_color_hex(0x313846), 0);
-    lv_obj_set_style_bg_color(s_view.humidity_dot, lv_color_hex(0x313846), 0);
-    update_hand(s_view.temp_hand, s_view.temp_hand_points, 1500, 1500, 4000, -145.0f, 110.0f, 88,
-                lv_color_hex(0x313846));
-    update_hand(s_view.humidity_hand, s_view.humidity_hand_points, 0, 0, 10000, 35.0f, 110.0f, 88,
-                lv_color_hex(0x313846));
-    lv_obj_set_style_bg_color(s_view.center_dot, lv_color_hex(0x98A2B3), 0);
-}
-
-static void render_light_controls_locked(const nest_device_t *device)
-{
-    if (device && device->has_status) {
-        s_selected_effect = effect_index_for_mode(device->status.mode);
-        s_light_brightness = device->status.brightness;
-    }
-
-    const light_effect_option_t *effect = &s_effects[s_selected_effect];
-    const light_color_option_t *color = &s_colors[s_selected_color];
-
-    lv_label_set_text(s_view.effect_name, effect->name);
-    lv_obj_set_style_text_color(s_view.effect_name, lv_color_hex(effect->color_hex), 0);
-
-    uint8_t halo_size = effect->size + 18;
-    lv_obj_set_size(s_view.effect_halo, halo_size, halo_size);
-    lv_obj_set_pos(s_view.effect_halo, effect->x - halo_size / 2, effect->y - halo_size / 2);
-    lv_obj_set_style_bg_color(s_view.effect_halo, lv_color_hex(effect->color_hex), 0);
-    lv_obj_set_style_border_color(s_view.effect_halo, lv_color_hex(effect->color_hex), 0);
-
-    lv_obj_set_style_bg_color(s_view.effect_core, lv_color_hex(effect->color_hex), 0);
-    lv_obj_set_style_shadow_color(s_view.effect_core, lv_color_hex(effect->color_hex), 0);
-
-    for (uint8_t i = 0; i < NEST_UI_LIGHT_EFFECT_COUNT; ++i) {
-        bool selected = i == s_selected_effect;
-        int32_t size = s_effects[i].size + (selected ? 9 : 0);
-        lv_obj_set_size(s_view.effect_dots[i], size, size);
-        lv_obj_set_style_bg_color(s_view.effect_dots[i], lv_color_hex(s_effects[i].color_hex), 0);
-        lv_obj_set_style_bg_opa(s_view.effect_dots[i], selected ? LV_OPA_COVER : LV_OPA_90, 0);
-        lv_obj_set_style_border_width(s_view.effect_dots[i], selected ? 3 : 1, 0);
-        lv_obj_set_style_border_opa(s_view.effect_dots[i], selected ? LV_OPA_COVER : LV_OPA_40, 0);
-        lv_obj_set_style_border_color(s_view.effect_dots[i],
-                                      selected ? lv_color_hex(0xF4F7FB) : lv_color_hex(0x222936), 0);
-        lv_obj_set_style_shadow_width(s_view.effect_dots[i], selected ? 18 : 8, 0);
-        lv_obj_set_style_shadow_opa(s_view.effect_dots[i], selected ? LV_OPA_50 : LV_OPA_20, 0);
-        lv_obj_set_style_shadow_color(s_view.effect_dots[i], lv_color_hex(s_effects[i].color_hex), 0);
-        lv_obj_set_pos(s_view.effect_dots[i], s_effects[i].x - size / 2, s_effects[i].y - size / 2);
-    }
-
-    lv_arc_set_value(s_view.brightness_arc, s_light_brightness);
-    lv_label_set_text_fmt(s_view.brightness_value, "%u", s_light_brightness);
-
-    float radians = ((float)s_light_brightness * 360.0f / 255.0f) * NEST_UI_PI / 180.0f;
-    int32_t marker_x =
-        NEST_UI_BRIGHTNESS_CENTER_X + (int32_t)lroundf(sinf(radians) * NEST_UI_BRIGHTNESS_RING_MARKER_RADIUS);
-    int32_t marker_y =
-        NEST_UI_BRIGHTNESS_CENTER_Y - (int32_t)lroundf(cosf(radians) * NEST_UI_BRIGHTNESS_RING_MARKER_RADIUS);
-    lv_obj_set_pos(s_view.brightness_marker, marker_x - 8, marker_y - 8);
-
-    lv_obj_set_style_bg_color(s_view.selected_color_dot, lv_color_hex(color->color_hex), 0);
-    lv_obj_set_style_arc_color(s_view.brightness_arc, lv_color_hex(color->color_hex), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_view.brightness_marker, lv_color_hex(color->color_hex), 0);
-
-    for (uint8_t i = 0; i < NEST_UI_LIGHT_COLOR_COUNT; ++i) {
-        bool selected = i == s_selected_color;
-        lv_obj_set_size(s_view.color_dots[i], selected ? 28 : 20, selected ? 28 : 20);
-        lv_obj_set_style_bg_color(s_view.color_dots[i], lv_color_hex(s_colors[i].color_hex), 0);
-        lv_obj_set_style_border_width(s_view.color_dots[i], selected ? 3 : 1, 0);
-        lv_obj_set_style_border_opa(s_view.color_dots[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(s_view.color_dots[i], selected ? lv_color_hex(0xF4F7FB) : lv_color_hex(0x313846),
-                                      0);
-        lv_obj_align(s_view.color_dots[i], LV_ALIGN_TOP_LEFT,
-                     dot_x(i, NEST_UI_LIGHT_COLOR_COUNT) - (selected ? 14 : 10),
-                     NEST_UI_LIGHT_COLOR_Y - (selected ? 14 : 10));
+    for (uint8_t i = 0; i < 3; ++i) {
+        float start_distance = i == 2 ? -20.0f : 0.0f;
+        s_ui.clock_hand_points[i][0] = (lv_point_precise_t){
+            .x = (lv_coord_t)lroundf(180.0f + cosf(angles[i]) * start_distance),
+            .y = (lv_coord_t)lroundf(180.0f + sinf(angles[i]) * start_distance),
+        };
+        s_ui.clock_hand_points[i][1] = (lv_point_precise_t){
+            .x = (lv_coord_t)lroundf(180.0f + cosf(angles[i]) * lengths[i]),
+            .y = (lv_coord_t)lroundf(180.0f + sinf(angles[i]) * lengths[i]),
+        };
+        lv_line_set_points(s_ui.clock_hands[i], s_ui.clock_hand_points[i], 2);
     }
 }
 
-static void create_effect_page(lv_obj_t *screen)
+static void update_planet_selection(void)
 {
-    s_view.effect_page = make_page(screen);
-
-    lv_obj_t *outer_orbit = make_ring(s_view.effect_page, 244, 0x222936, LV_OPA_40, 1);
-    lv_obj_align(outer_orbit, LV_ALIGN_CENTER, 0, 8);
-
-    lv_obj_t *inner_orbit = make_ring(s_view.effect_page, 146, 0x222936, LV_OPA_30, 1);
-    lv_obj_align(inner_orbit, LV_ALIGN_CENTER, 0, 10);
-
-    s_view.effect_halo = make_panel(s_view.effect_page, 32, 32, LV_RADIUS_CIRCLE, s_effects[s_selected_effect].color_hex);
-    lv_obj_set_style_bg_opa(s_view.effect_halo, LV_OPA_10, 0);
-    lv_obj_set_style_border_width(s_view.effect_halo, 2, 0);
-    lv_obj_set_style_border_opa(s_view.effect_halo, LV_OPA_50, 0);
-
-    s_view.effect_core = make_panel(s_view.effect_page, 54, 54, LV_RADIUS_CIRCLE, s_effects[s_selected_effect].color_hex);
-    lv_obj_set_style_bg_opa(s_view.effect_core, LV_OPA_80, 0);
-    lv_obj_set_style_shadow_width(s_view.effect_core, 18, 0);
-    lv_obj_set_style_shadow_opa(s_view.effect_core, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_color(s_view.effect_core, lv_color_hex(s_effects[s_selected_effect].color_hex), 0);
-    lv_obj_align(s_view.effect_core, LV_ALIGN_TOP_MID, 0, 136);
-    lv_obj_add_flag(s_view.effect_core, LV_OBJ_FLAG_HIDDEN);
-
-    s_view.effect_name = make_label(s_view.effect_page, &lv_font_montserrat_20, lv_color_hex(0xF4F7FB));
-    lv_obj_set_width(s_view.effect_name, 92);
-    lv_obj_set_style_text_align(s_view.effect_name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_view.effect_name, LV_ALIGN_TOP_MID, 0, 198);
-    lv_obj_add_flag(s_view.effect_name, LV_OBJ_FLAG_HIDDEN);
-
-    for (uint8_t i = 0; i < NEST_UI_LIGHT_EFFECT_COUNT; ++i) {
-        s_view.effect_dots[i] = make_dot(s_view.effect_page, s_effects[i].size);
-    }
-}
-
-static void create_color_page(lv_obj_t *screen)
-{
-    s_view.color_page = make_page(screen);
-
-    s_view.brightness_arc = make_brightness_arc(s_view.color_page);
-    lv_obj_align(s_view.brightness_arc, LV_ALIGN_TOP_MID, 0, 54);
-
-    s_view.selected_color_dot = make_dot(s_view.color_page, 56);
-    lv_obj_set_style_border_width(s_view.selected_color_dot, 2, 0);
-    lv_obj_set_style_border_opa(s_view.selected_color_dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(s_view.selected_color_dot, lv_color_hex(0xF4F7FB), 0);
-    lv_obj_align(s_view.selected_color_dot, LV_ALIGN_TOP_MID, 0, 118);
-
-    s_view.brightness_value = make_label(s_view.color_page, &lv_font_montserrat_24, lv_color_hex(0xF4F7FB));
-    lv_obj_set_width(s_view.brightness_value, 84);
-    lv_obj_set_style_text_align(s_view.brightness_value, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_view.brightness_value, LV_ALIGN_TOP_MID, 0, 190);
-
-    s_view.brightness_marker = make_dot(s_view.color_page, 16);
-    lv_obj_set_style_border_width(s_view.brightness_marker, 2, 0);
-    lv_obj_set_style_border_opa(s_view.brightness_marker, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(s_view.brightness_marker, lv_color_hex(0x0A0D12), 0);
-
-    for (uint8_t i = 0; i < NEST_UI_LIGHT_COLOR_COUNT; ++i) {
-        s_view.color_dots[i] = make_dot(s_view.color_page, 20);
-    }
-}
-
-static void create_ui(void)
-{
-    lv_obj_t *screen = lv_screen_active();
-    s_view.screen = screen;
-    lv_obj_remove_style_all(screen);
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x0A0D12), 0);
-    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-
-    s_view.env_page = make_page(screen);
-    create_effect_page(screen);
-    create_color_page(screen);
-
-    s_view.device_name = make_label(screen, &lv_font_montserrat_20, lv_color_hex(0xF4F7FB));
-    lv_obj_set_width(s_view.device_name, 210);
-    lv_obj_set_style_text_align(s_view.device_name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(s_view.device_name, LV_LABEL_LONG_DOT);
-    lv_obj_align(s_view.device_name, LV_ALIGN_TOP_MID, 0, 24);
-
-    s_view.device_suffix = make_label(screen, &lv_font_montserrat_20, lv_color_hex(0x22C7B8));
-    lv_obj_set_width(s_view.device_suffix, 160);
-    lv_obj_set_style_text_align(s_view.device_suffix, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(s_view.device_suffix, LV_LABEL_LONG_CLIP);
-    lv_obj_align(s_view.device_suffix, LV_ALIGN_TOP_MID, 0, 50);
-
-    s_view.dial_face = make_ring(s_view.env_page, 230, 0x222936, LV_OPA_80, 2);
-    lv_obj_align(s_view.dial_face, LV_ALIGN_CENTER, 0, 4);
-
-    for (uint8_t i = 0; i < NEST_UI_DIAL_TICK_COUNT; ++i) {
-        float degrees = (float)i * 360.0f / (float)NEST_UI_DIAL_TICK_COUNT;
-        int32_t inner = (i % 6) == 0 ? 96 : 102;
-        int32_t outer = 111;
-        set_polar_points(s_view.dial_tick_points[i], inner, outer, degrees);
-        s_view.dial_ticks[i] =
-            make_line(s_view.env_page, s_view.dial_tick_points[i], 2, (i % 6) == 0 ? 3 : 1,
-                      (i % 6) == 0 ? 0xD9DEE8 : 0x313846);
-    }
-
-    s_view.temp_arc = make_metric_arc(s_view.env_page, 266, 212, 112, 8, lv_color_hex(0xFF6B6B));
-    lv_obj_align(s_view.temp_arc, LV_ALIGN_CENTER, 0, 4);
-
-    s_view.humidity_arc = make_metric_arc(s_view.env_page, 266, 36, 112, 8, lv_color_hex(0x6BB7FF));
-    lv_obj_align(s_view.humidity_arc, LV_ALIGN_CENTER, 0, 4);
-
-    s_view.temp_hand = make_line(s_view.env_page, s_view.temp_hand_points, 2, 4, 0xFF6B6B);
-    s_view.humidity_hand = make_line(s_view.env_page, s_view.humidity_hand_points, 2, 4, 0x6BB7FF);
-
-    s_view.center_dot = make_dot(s_view.env_page, 16);
-    lv_obj_set_style_bg_color(s_view.center_dot, lv_color_hex(0xF4F7FB), 0);
-    lv_obj_set_style_border_width(s_view.center_dot, 2, 0);
-    lv_obj_set_style_border_opa(s_view.center_dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(s_view.center_dot, lv_color_hex(0x0A0D12), 0);
-    lv_obj_set_pos(s_view.center_dot, NEST_UI_SCREEN_CENTER_X - 8, NEST_UI_SCREEN_CENTER_Y - 8);
-
-    s_view.temp_value = make_label(s_view.env_page, &lv_font_montserrat_24, lv_color_hex(0xF4F7FB));
-    lv_obj_set_width(s_view.temp_value, 86);
-    lv_obj_set_style_text_align(s_view.temp_value, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_view.temp_value, LV_ALIGN_LEFT_MID, 28, -24);
-
-    s_view.humidity_value = make_label(s_view.env_page, &lv_font_montserrat_24, lv_color_hex(0xF4F7FB));
-    lv_obj_set_width(s_view.humidity_value, 86);
-    lv_obj_set_style_text_align(s_view.humidity_value, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_view.humidity_value, LV_ALIGN_RIGHT_MID, -28, -24);
-
-    s_view.temp_dot = make_dot(s_view.env_page, 18);
-    lv_obj_align(s_view.temp_dot, LV_ALIGN_LEFT_MID, 62, 28);
-
-    s_view.humidity_dot = make_dot(s_view.env_page, 18);
-    lv_obj_align(s_view.humidity_dot, LV_ALIGN_RIGHT_MID, -62, 28);
-
-    s_view.state = make_label(s_view.env_page, &lv_font_montserrat_14, lv_color_hex(0x98A2B3));
-    lv_obj_align(s_view.state, LV_ALIGN_BOTTOM_MID, 0, -58);
-
-    int32_t start_x = -((CONFIG_PAPILLON_NEST_MAX_DEVICES - 1) * 22) / 2;
-    for (uint8_t i = 0; i < CONFIG_PAPILLON_NEST_MAX_DEVICES; ++i) {
-        s_view.slot_dots[i] = make_dot(s_view.env_page, 10);
-        lv_obj_align(s_view.slot_dots[i], LV_ALIGN_BOTTOM_MID, start_x + i * 22, -36);
-    }
-
-    for (uint8_t i = 0; i < NEST_UI_PAGE_COUNT; ++i) {
-        s_view.page_dots[i] = make_dot(screen, 8);
-    }
-
-    render_light_controls_locked(NULL);
-    render_env_empty_locked("scanning");
-    render_page_visibility_locked();
-}
-
-static void set_slot_dot(lv_obj_t *dot, bool in_use, bool selected, bool temp_alert, bool humidity_alert,
-                         lv_color_t color)
-{
-    int32_t size = selected ? 16 : 10;
-    lv_obj_set_size(dot, size, size);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(dot, selected ? 2 : 0, 0);
-    lv_obj_set_style_border_opa(dot, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_color(dot, lv_color_hex(0xF4F7FB), 0);
-
-    if (!in_use) {
-        lv_obj_set_style_bg_color(dot, lv_color_hex(0x252B36), 0);
-        lv_obj_set_style_border_opa(dot, LV_OPA_TRANSP, 0);
-        return;
-    }
-
-    if (temp_alert && humidity_alert) {
-        lv_obj_set_style_bg_color(dot, lv_color_hex(0xE42B3A), 0);
-        lv_obj_set_style_border_width(dot, selected ? 3 : 2, 0);
-        lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(dot, lv_color_hex(0x6BB7FF), 0);
-        return;
-    }
-
-    if (temp_alert) {
-        lv_obj_set_style_bg_color(dot, lv_color_hex(0xE42B3A), 0);
-        return;
-    }
-
-    if (humidity_alert) {
-        lv_obj_set_style_bg_color(dot, lv_color_hex(0x247CFF), 0);
-        return;
-    }
-
-    lv_obj_set_style_bg_color(dot, color, 0);
-}
-
-static void render_slot_dots(uint8_t selected_slot)
-{
-    int32_t start_x = -((CONFIG_PAPILLON_NEST_MAX_DEVICES - 1) * 22) / 2;
-
-    for (uint8_t i = 0; i < CONFIG_PAPILLON_NEST_MAX_DEVICES; ++i) {
-        const nest_device_t *device = nest_device_store_get_slot(i);
-        bool in_use = device && device->in_use;
-        set_slot_dot(s_view.slot_dots[i], in_use, in_use && i == selected_slot, device_temperature_alert(device),
-                     device_humidity_alert(device), slot_color(i));
-        lv_obj_align(s_view.slot_dots[i], LV_ALIGN_BOTTOM_MID, start_x + i * 22, -36);
-    }
-}
-
-static void compact_device_name(const nest_device_t *device, char *out, size_t out_len)
-{
-    if (!out || out_len == 0) {
-        return;
-    }
-
-    const char *name = device && device->name[0] ? device->name : "PAPILLON";
-    const char *dash = strrchr(name, '-');
-    if (dash && dash > name) {
-        size_t prefix_len = (size_t)(dash - name);
-        if (prefix_len >= out_len) {
-            prefix_len = out_len - 1;
+    for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_ui.planet_images); ++i) {
+        int32_t zoom = s_planet_base_zooms[i];
+        if (i == s_ui.effect_index) {
+            zoom += 50;
+            set_obj_alpha(s_ui.planet_images[i], LV_OPA_COVER);
+        } else {
+            set_obj_alpha(s_ui.planet_images[i], LV_OPA_80);
         }
-        memcpy(out, name, prefix_len);
-        out[prefix_len] = '\0';
+        set_obj_transform(s_ui.planet_images[i], 0, zoom);
+        if (s_ui.planet_labels[i]) {
+            lv_obj_set_style_opa(s_ui.planet_labels[i], i == s_ui.effect_index ? LV_OPA_COVER : LV_OPA_60, 0);
+        }
+    }
+}
+
+static void update_effect_page(void)
+{
+    if (s_ui.effect_status) {
+        lv_label_set_text(s_ui.effect_status, s_planet_names[s_ui.effect_index]);
+    }
+    update_planet_selection();
+}
+
+static void update_color_page(void)
+{
+    uint8_t r, g, b;
+    hsv_to_rgb(s_ui.hue, NEST_UI_PALETTE_SAT, 1.0f, &r, &g, &b);
+    if (s_ui.color_core) {
+        lv_obj_set_style_bg_color(s_ui.color_core, lv_color_make(r, g, b), 0);
+    }
+
+    float luma = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255.0f;
+    uint32_t ink = luma > 0.55f ? 0x181A20 : 0xFFFFFF;
+    if (s_ui.color_hex) {
+        lv_obj_set_style_text_color(s_ui.color_hex, lv_color_hex(ink), 0);
+    }
+
+    if (s_ui.color_hex) {
+        lv_label_set_text_fmt(s_ui.color_hex, "#%02X%02X%02X", r, g, b);
+    }
+
+    if (s_ui.hue_marker) {
+        float ha = ((float)s_ui.hue - 90.0f) * NEST_UI_PI / 180.0f;
+        lv_obj_set_pos(s_ui.hue_marker,
+                       (lv_coord_t)lroundf(180.0f + NEST_UI_PALETTE_HUE_MARKER_R * cosf(ha)) - 9,
+                       (lv_coord_t)lroundf(180.0f + NEST_UI_PALETTE_HUE_MARKER_R * sinf(ha)) - 9);
+    }
+    if (s_ui.bright_marker) {
+        float ba = (s_ui.bright_angle - 90.0f) * NEST_UI_PI / 180.0f;
+        lv_obj_set_pos(s_ui.bright_marker,
+                       (lv_coord_t)lroundf(180.0f + NEST_UI_PALETTE_BRIGHT_MARKER_R * cosf(ba)) - 17,
+                       (lv_coord_t)lroundf(180.0f + NEST_UI_PALETTE_BRIGHT_MARKER_R * sinf(ba)) - 17);
+    }
+    if (s_ui.bright_marker_value) {
+        lv_label_set_text_fmt(s_ui.bright_marker_value, "%u", s_light_brightness);
+    }
+}
+
+static void toast_hide_cb(lv_timer_t *timer)
+{
+    /* Runs on the LVGL task with the lock already held. */
+    if (s_ui.toast) {
+        lv_obj_add_flag(s_ui.toast, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_timer_pause(timer);
+}
+
+static void page_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    update_clock_page();
+    update_effect_page();
+    update_color_page();
+}
+
+static lv_obj_t *make_page(lv_obj_t *parent)
+{
+    lv_obj_t *page = make_fullscreen_panel(parent);
+    lv_obj_set_style_bg_color(page, lv_color_hex(0x000000), 0);
+    return page;
+}
+
+static void setup_pages(void)
+{
+    s_ui.pages[NEST_UI_PAGE_ENV] = make_page(s_ui.screen);
+    s_ui.pages[NEST_UI_PAGE_EFFECT] = make_page(s_ui.screen);
+    s_ui.pages[NEST_UI_PAGE_COLOR] = make_page(s_ui.screen);
+    s_ui.pages[NEST_UI_PAGE_MUSIC] = make_page(s_ui.screen);
+    nest_music_create(s_ui.pages[NEST_UI_PAGE_MUSIC]);
+
+    for (uint8_t i = 0; i < 60; ++i) {
+        float angle = (float)i * (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
+        float outer_radius = 175.0f;
+        float inner_radius = (i % 5 == 0) ? 150.0f : 163.0f;
+        s_ui.clock_tick_points[i][0] = (lv_point_precise_t){
+            .x = (lv_coord_t)lroundf(180.0f + cosf(angle) * inner_radius),
+            .y = (lv_coord_t)lroundf(180.0f + sinf(angle) * inner_radius),
+        };
+        s_ui.clock_tick_points[i][1] = (lv_point_precise_t){
+            .x = (lv_coord_t)lroundf(180.0f + cosf(angle) * outer_radius),
+            .y = (lv_coord_t)lroundf(180.0f + sinf(angle) * outer_radius),
+        };
+        s_ui.clock_ticks[i] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], i % 5 == 0 ? 0xF2F2F7 : 0x3A3A3F,
+                        i % 5 == 0 ? 4 : 2);
+        lv_line_set_points(s_ui.clock_ticks[i], s_ui.clock_tick_points[i], 2);
+    }
+
+    static const char *clock_number_text[12] = {
+        "60", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55",
+    };
+    for (uint8_t i = 0; i < 12; ++i) {
+        float angle = (float)i * (2.0f * NEST_UI_PI / 12.0f) - NEST_UI_PI / 2.0f;
+        int32_t x = (int32_t)lroundf(cosf(angle) * 126.0f);
+        int32_t y = (int32_t)lroundf(sinf(angle) * 126.0f);
+        s_ui.clock_numbers[i] = make_label(s_ui.pages[NEST_UI_PAGE_ENV], clock_number_text[i], 0xF2F2F7,
+                                            &lv_font_montserrat_24);
+        lv_obj_set_style_text_align(s_ui.clock_numbers[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(s_ui.clock_numbers[i], LV_ALIGN_CENTER, x, y);
+    }
+
+    s_ui.clock_hands[0] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], 0xD9D9DE, 7);
+    s_ui.clock_hands[1] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], 0x3A3A3F, 5);
+    s_ui.clock_hands[2] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], 0xFF8C2B, 2);
+
+    /* Butterfly environment: temperature left, humidity right (fixed slots). */
+    s_ui.clock_temp = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "--", 0x8A93A3, &lv_font_montserrat_20);
+    lv_obj_align(s_ui.clock_temp, LV_ALIGN_CENTER, -68, -46);
+    s_ui.clock_humi = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "--", 0x8A93A3, &lv_font_montserrat_20);
+    lv_obj_align(s_ui.clock_humi, LV_ALIGN_CENTER, 68, -46);
+
+    /* Wi-Fi status icon (three arcs + dot, apex up). */
+    static const int32_t wifi_arc_sizes[] = { 12, 20, 28 };
+    for (uint8_t i = 0; i < 3; ++i) {
+        lv_obj_t *arc = lv_arc_create(s_ui.pages[NEST_UI_PAGE_ENV]);
+        lv_obj_remove_style(arc, NULL, LV_PART_KNOB | LV_STATE_ANY);
+        lv_obj_remove_style(arc, NULL, LV_PART_INDICATOR | LV_STATE_ANY);
+        lv_obj_set_size(arc, wifi_arc_sizes[i], wifi_arc_sizes[i]);
+        lv_arc_set_bg_angles(arc, 225, 315);
+        lv_obj_set_style_arc_width(arc, 2, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(arc, lv_color_hex(0x4A5262), LV_PART_MAIN);
+        lv_obj_set_style_arc_opa(arc, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(arc, LV_ALIGN_CENTER, 0, -95);
+        s_ui.wifi_arcs[i] = arc;
+    }
+    s_ui.wifi_dot = lv_obj_create(s_ui.pages[NEST_UI_PAGE_ENV]);
+    lv_obj_remove_style_all(s_ui.wifi_dot);
+    lv_obj_set_size(s_ui.wifi_dot, 5, 5);
+    lv_obj_set_style_radius(s_ui.wifi_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_ui.wifi_dot, lv_color_hex(0x4A5262), 0);
+    lv_obj_set_style_bg_opa(s_ui.wifi_dot, LV_OPA_COVER, 0);
+    lv_obj_align(s_ui.wifi_dot, LV_ALIGN_CENTER, 0, -95);
+
+    s_ui.clock_time = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "", 0x000000, &lv_font_montserrat_14);
+    s_ui.clock_date = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "", 0x000000, &lv_font_montserrat_14);
+    s_ui.clock_status = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "", 0x000000, &lv_font_montserrat_14);
+    lv_obj_add_flag(s_ui.clock_time, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_ui.clock_date, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_ui.clock_status, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *clock_hub = make_ring(s_ui.pages[NEST_UI_PAGE_ENV], 9, 0, 0xFF8C2B, LV_OPA_COVER);
+    lv_obj_set_style_bg_opa(clock_hub, LV_OPA_COVER, 0);
+    lv_obj_center(clock_hub);
+
+    const int32_t orbit_sizes[] = { 108, 136, 164, 192, 224, 252, 280 };
+    for (uint8_t i = 0; i < NEST_UI_COUNT_OF(orbit_sizes); ++i) {
+        lv_obj_t *orbit = make_ring(s_ui.pages[NEST_UI_PAGE_EFFECT], orbit_sizes[i], 1, 0x26313D, LV_OPA_50);
+        lv_obj_center(orbit);
+    }
+    lv_obj_t *sun = lv_obj_create(s_ui.pages[NEST_UI_PAGE_EFFECT]);
+    lv_obj_remove_style_all(sun);
+    lv_obj_set_size(sun, 36, 36);
+    lv_obj_set_style_radius(sun, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(sun, lv_color_hex(0xFF5D6C), 0);
+    lv_obj_set_style_bg_opa(sun, LV_OPA_COVER, 0);
+    lv_obj_center(sun);
+    s_ui.effect_status = make_label(s_ui.pages[NEST_UI_PAGE_EFFECT], "水星", 0xFF5D6C, &nest_font_planet_20);
+    lv_obj_set_style_text_align(s_ui.effect_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_ui.effect_status, LV_ALIGN_BOTTOM_MID, 0, -22);
+    for (uint8_t i = 0; i < 9; ++i) {
+        float angle = ((float)i / 9.0f) * 2.0f * NEST_UI_PI - NEST_UI_PI / 2.0f;
+        int32_t x = (int32_t)lroundf(cosf(angle) * s_planet_radii[i]);
+        int32_t y = (int32_t)lroundf(sinf(angle) * s_planet_radii[i]);
+        s_ui.planet_images[i] = make_image(s_ui.pages[NEST_UI_PAGE_EFFECT], s_planet_sources[i]);
+        lv_obj_align(s_ui.planet_images[i], LV_ALIGN_CENTER, x, y);
+        set_obj_transform(s_ui.planet_images[i], 0, s_planet_base_zooms[i]);
+        s_ui.planet_labels[i] = make_label(s_ui.pages[NEST_UI_PAGE_EFFECT], s_planet_names[i],
+                                           s_planet_label_colors[i], &nest_font_planet_20);
+        lv_obj_set_style_text_align(s_ui.planet_labels[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(s_ui.planet_labels[i], LV_ALIGN_CENTER, s_planet_label_pos[i].x, s_planet_label_pos[i].y);
+    }
+
+    s_ui.palette_image = make_image(s_ui.pages[NEST_UI_PAGE_COLOR], &color_palette);
+    lv_obj_set_pos(s_ui.palette_image, 0, 0);
+
+    s_ui.color_core = lv_obj_create(s_ui.pages[NEST_UI_PAGE_COLOR]);
+    lv_obj_remove_style_all(s_ui.color_core);
+    lv_obj_set_size(s_ui.color_core, 116, 116);
+    lv_obj_set_style_radius(s_ui.color_core, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s_ui.color_core, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_ui.color_core, 3, 0);
+    lv_obj_set_style_border_color(s_ui.color_core, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(s_ui.color_core, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(s_ui.color_core, 10, 0);
+    lv_obj_set_style_shadow_ofs_y(s_ui.color_core, 3, 0);
+    lv_obj_set_style_shadow_color(s_ui.color_core, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_shadow_opa(s_ui.color_core, 31, 0);
+    lv_obj_set_flex_flow(s_ui.color_core, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_ui.color_core, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_ui.color_core, 3, 0);
+    lv_obj_center(s_ui.color_core);
+
+    s_ui.color_hex = make_label(s_ui.color_core, "", 0xFFFFFF, &lv_font_montserrat_14);
+    lv_obj_set_style_text_align(s_ui.color_hex, LV_TEXT_ALIGN_CENTER, 0);
+
+    s_ui.hue_marker = lv_obj_create(s_ui.pages[NEST_UI_PAGE_COLOR]);
+    lv_obj_remove_style_all(s_ui.hue_marker);
+    lv_obj_set_size(s_ui.hue_marker, 18, 18);
+    lv_obj_set_style_radius(s_ui.hue_marker, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_ui.hue_marker, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_opa(s_ui.hue_marker, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_ui.hue_marker, 2, 0);
+    lv_obj_set_style_border_color(s_ui.hue_marker, lv_color_hex(0x0B0F16), 0);
+    lv_obj_set_style_border_opa(s_ui.hue_marker, 89, 0);
+
+    s_ui.bright_marker = lv_obj_create(s_ui.pages[NEST_UI_PAGE_COLOR]);
+    lv_obj_remove_style_all(s_ui.bright_marker);
+    lv_obj_set_size(s_ui.bright_marker, 34, 34);
+    lv_obj_set_style_radius(s_ui.bright_marker, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_ui.bright_marker, lv_color_hex(0x1A1D24), 0);
+    lv_obj_set_style_bg_opa(s_ui.bright_marker, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_ui.bright_marker, 2, 0);
+    lv_obj_set_style_border_color(s_ui.bright_marker, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(s_ui.bright_marker, LV_OPA_COVER, 0);
+    lv_obj_set_style_outline_width(s_ui.bright_marker, 2, 0);
+    lv_obj_set_style_outline_color(s_ui.bright_marker, lv_color_hex(0x0B0F16), 0);
+    lv_obj_set_style_outline_opa(s_ui.bright_marker, LV_OPA_COVER, 0);
+    s_ui.bright_marker_value = make_label(s_ui.bright_marker, "", 0xFFFFFF, &lv_font_montserrat_14);
+    lv_obj_center(s_ui.bright_marker_value);
+
+    s_ui.toast = make_label(s_ui.screen, "", 0xE8EDF5, &nest_font_16);
+    lv_obj_set_style_bg_color(s_ui.toast, lv_color_hex(0x161B25), 0);
+    lv_obj_set_style_bg_opa(s_ui.toast, 230, 0);
+    lv_obj_set_style_radius(s_ui.toast, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_top(s_ui.toast, 5, 0);
+    lv_obj_set_style_pad_bottom(s_ui.toast, 5, 0);
+    lv_obj_set_style_pad_left(s_ui.toast, 14, 0);
+    lv_obj_set_style_pad_right(s_ui.toast, 14, 0);
+    lv_obj_add_flag(s_ui.toast, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(s_ui.toast, LV_ALIGN_TOP_MID, 0, 54);
+    s_ui.toast_timer = lv_timer_create(toast_hide_cb, NEST_UI_TOAST_MS, NULL);
+    lv_timer_pause(s_ui.toast_timer);
+
+    s_ui.hue = 174;
+    s_ui.bright_angle = (1.0f - (float)s_light_brightness / 255.0f) * 180.0f;
+
+    s_ui.page_dots = make_label(s_ui.screen, "*...", 0xE8EDF5, &lv_font_montserrat_14);
+    lv_obj_align(s_ui.page_dots, LV_ALIGN_BOTTOM_MID, 0, -10);
+    s_ui.page = NEST_UI_PAGE_ENV;
+    set_page_visible_locked(s_ui.page);
+    update_clock_page();
+    update_effect_page();
+    update_color_page();
+}
+
+static void hide_boot_overlay(void)
+{
+    set_obj_alpha(s_ui.boot_layer, LV_OPA_TRANSP);
+    set_obj_alpha(s_ui.boot_dial, LV_OPA_TRANSP);
+    set_obj_alpha(s_ui.boot_glow, LV_OPA_TRANSP);
+}
+
+static void pause_boot_timer(void)
+{
+    if (s_ui.boot_timer) {
+        lv_timer_pause(s_ui.boot_timer);
+    }
+    if (s_guard_timer) {
+        lv_timer_pause(s_guard_timer);
+    }
+}
+
+static void boot_finish(void)
+{
+    if (s_ui.boot_finished) {
+        return;
+    }
+    s_ui.boot_finished = true;
+    s_ui.boot_phase = NEST_UI_BOOT_COMPLETE;
+    hide_boot_overlay();
+    pause_boot_timer();
+
+    lv_obj_set_style_translate_y(s_ui.pages[NEST_UI_PAGE_ENV], 24, 0);
+    lv_obj_set_style_opa(s_ui.pages[NEST_UI_PAGE_ENV], LV_OPA_TRANSP, 0);
+
+    lv_anim_t translate_anim;
+    lv_anim_init(&translate_anim);
+    lv_anim_set_var(&translate_anim, s_ui.pages[NEST_UI_PAGE_ENV]);
+    lv_anim_set_values(&translate_anim, 24, 0);
+    lv_anim_set_duration(&translate_anim, 650);
+    lv_anim_set_path_cb(&translate_anim, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&translate_anim, page_enter_translate_cb);
+    lv_anim_start(&translate_anim);
+
+    lv_anim_t alpha_anim;
+    lv_anim_init(&alpha_anim);
+    lv_anim_set_var(&alpha_anim, s_ui.pages[NEST_UI_PAGE_ENV]);
+    lv_anim_set_values(&alpha_anim, LV_OPA_TRANSP, LV_OPA_COVER);
+    lv_anim_set_duration(&alpha_anim, 650);
+    lv_anim_set_path_cb(&alpha_anim, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&alpha_anim, page_enter_alpha_cb);
+    lv_anim_start(&alpha_anim);
+    ESP_LOGI(TAG, "boot sequence completed");
+}
+
+static nest_ui_boot_phase_t boot_phase_from_time(float t_s)
+{
+    if (t_s < 7.0f) {
+        return NEST_UI_BOOT_FLY_IN;
+    }
+    if (t_s < 12.0f) {
+        return NEST_UI_BOOT_LANDING;
+    }
+    if (t_s < 14.5f) {
+        return NEST_UI_BOOT_BREATHING;
+    }
+    if (t_s < 17.0f) {
+        return NEST_UI_BOOT_FLY_OUT;
+    }
+    return NEST_UI_BOOT_FADE;
+}
+
+static void boot_update_phase(float t_s)
+{
+    (void)t_s;
+}
+
+static void boot_update_dark_rings(float t_s)
+{
+    float reveal = clamp_f((t_s - 12.0f) / 2.5f, 0.0f, 1.0f);
+    if (t_s < 12.0f) {
+        reveal = 0.0f;
+    }
+
+    for (uint32_t i = 0; i < NEST_UI_COUNT_OF(s_ui.dark_ring); ++i) {
+        lv_opa_t opa = (lv_opa_t)clamp_i32((int32_t)lroundf(reveal * 160.0f), 0, LV_OPA_COVER);
+        set_obj_alpha(s_ui.dark_ring[i], opa);
+    }
+}
+
+static void boot_update_butterfly(float t_s)
+{
+    float x = NEST_UI_BOOT_START_X;
+    float y = NEST_UI_BOOT_START_Y;
+    float angle = 0.0f;
+    float white_zoom = NEST_UI_BOOT_BUTTERFLY_ZOOM;
+    float color_zoom = NEST_UI_BOOT_COLOR_ZOOM;
+    float white_opa = 255.0f;
+    float color_opa = 0.0f;
+    float glow_opa = 0.0f;
+
+    if (t_s < 7.0f) {
+        float p = smoothstepf(t_s / 7.0f);
+        float u = 1.0f - p;
+        float wave = NEST_UI_BOOT_WAVE_AMP * sinf(p * NEST_UI_BOOT_WAVE_WARP + 1.1f);
+        wave *= powf(1.0f - p, 0.7f);
+
+        x = u * u * NEST_UI_BOOT_START_X + 2.0f * u * p * NEST_UI_BOOT_CTRL_X + p * p * NEST_UI_BOOT_END_X;
+        y = u * u * NEST_UI_BOOT_START_Y + 2.0f * u * p * NEST_UI_BOOT_CTRL_Y + p * p * NEST_UI_BOOT_END_Y + wave;
+
+        float dx = 2.0f * u * (NEST_UI_BOOT_CTRL_X - NEST_UI_BOOT_START_X) +
+                   2.0f * p * (NEST_UI_BOOT_END_X - NEST_UI_BOOT_CTRL_X);
+        float dy = 2.0f * u * (NEST_UI_BOOT_CTRL_Y - NEST_UI_BOOT_START_Y) +
+                   2.0f * p * (NEST_UI_BOOT_END_Y - NEST_UI_BOOT_CTRL_Y);
+        angle = atan2f(dx, -dy) * 180.0f / NEST_UI_PI + 16.0f * sinf(p * 11.0f);
+
+        float flap_period = 0.18f + 0.42f * p;
+        if (p > 0.7f) {
+            flap_period = 0.18f + (p - 0.7f) / 0.3f * 1.72f;
+        }
+        flap_period = clamp_f(flap_period, 0.18f, 1.9f);
+        float flap = fast_lift_slow_fall(t_s / flap_period);
+        white_zoom += 14.0f * flap;
+        angle += 4.0f * sinf(t_s * 2.0f * NEST_UI_PI / flap_period);
+    } else if (t_s < 12.0f) {
+        float p = smoothstepf((t_s - 7.0f) / 5.0f);
+        x = NEST_UI_BOOT_END_X;
+        y = NEST_UI_BOOT_END_Y + 3.5f * sinf((t_s - 7.0f) * 2.1f + 0.5f);
+        angle = 0.0f;
+        white_zoom += 5.0f * sinf((t_s - 7.0f) * 2.0f * NEST_UI_PI / 2.1f);
+        color_zoom += 10.0f * sinf((t_s - 7.0f) * 2.0f * NEST_UI_PI / 2.1f);
+        white_opa = 255.0f * (1.0f - p);
+        color_opa = 255.0f * p;
+        glow_opa = 0.0f;
+    } else if (t_s < 14.5f) {
+        float breath = 1.0f + 0.05f * sinf((t_s - 12.0f) * 2.0f * NEST_UI_PI / 2.1f);
+        x = NEST_UI_BOOT_END_X;
+        y = NEST_UI_BOOT_END_Y;
+        angle = 0.0f;
+        white_zoom = NEST_UI_BOOT_BUTTERFLY_ZOOM * breath;
+        color_zoom = NEST_UI_BOOT_COLOR_ZOOM * breath;
+        color_opa = 255.0f;
+        glow_opa = 0.0f;
+    } else if (t_s < 17.0f) {
+        float p = smoothstepf((t_s - 14.5f) / 2.5f);
+        float u = 1.0f - p;
+        x = u * u * NEST_UI_BOOT_END_X + 2.0f * u * p * NEST_UI_BOOT_EXIT_CTRL_X + p * p * NEST_UI_BOOT_EXIT_END_X;
+        y = u * u * NEST_UI_BOOT_END_Y + 2.0f * u * p * NEST_UI_BOOT_EXIT_CTRL_Y + p * p * NEST_UI_BOOT_EXIT_END_Y;
+        float dx = 2.0f * u * (NEST_UI_BOOT_EXIT_CTRL_X - NEST_UI_BOOT_END_X) +
+                   2.0f * p * (NEST_UI_BOOT_EXIT_END_X - NEST_UI_BOOT_EXIT_CTRL_X);
+        float dy = 2.0f * u * (NEST_UI_BOOT_EXIT_CTRL_Y - NEST_UI_BOOT_END_Y) +
+                   2.0f * p * (NEST_UI_BOOT_EXIT_END_Y - NEST_UI_BOOT_EXIT_CTRL_Y);
+        angle = atan2f(dx, -dy) * 180.0f / NEST_UI_PI + 16.0f * sinf(p * 10.0f) * (1.0f - p);
+        float flap_period = 0.20f + 0.12f * p;
+        float flap = fast_lift_slow_fall((t_s - 14.5f) / flap_period);
+        white_zoom = NEST_UI_BOOT_BUTTERFLY_ZOOM - 18.0f * p + 12.0f * flap;
+        color_zoom = NEST_UI_BOOT_COLOR_ZOOM - 18.0f * p + 12.0f * flap;
+        color_opa = 255.0f;
+        glow_opa = 0.0f;
+    } else if (t_s < 18.0f) {
+        float fade = clamp_f((t_s - 17.0f) / 1.0f, 0.0f, 1.0f);
+        color_opa = 255.0f * (1.0f - fade);
+        glow_opa = 0.0f;
+        angle = 45.0f;
+        white_zoom = NEST_UI_BOOT_BUTTERFLY_ZOOM - 18.0f;
+        color_zoom = NEST_UI_BOOT_COLOR_ZOOM - 18.0f;
+        x = NEST_UI_BOOT_EXIT_END_X;
+        y = NEST_UI_BOOT_EXIT_END_Y;
+    }
+
+    int32_t position_x = (int32_t)lroundf(x);
+    int32_t position_y = (int32_t)lroundf(y);
+    int32_t angle_tenths = (int32_t)lroundf(angle * 10.0f);
+    if (white_opa > 0.0f) {
+        set_image_position(s_ui.butterfly_white, position_x, position_y);
+        set_obj_transform(s_ui.butterfly_white, angle_tenths, (int32_t)lroundf(white_zoom));
+    }
+    if (color_opa > 0.0f) {
+        set_image_position(s_ui.butterfly_color, position_x, position_y);
+        set_obj_transform(s_ui.butterfly_color, angle_tenths, (int32_t)lroundf(color_zoom));
+    }
+    set_obj_alpha(s_ui.butterfly_white, (lv_opa_t)clamp_i32((int32_t)lroundf(white_opa), 0, LV_OPA_COVER));
+    set_obj_alpha(s_ui.butterfly_color, (lv_opa_t)clamp_i32((int32_t)lroundf(color_opa), 0, LV_OPA_COVER));
+    set_obj_alpha(s_ui.boot_glow, (lv_opa_t)clamp_i32((int32_t)lroundf(glow_opa), 0, LV_OPA_COVER));
+}
+
+static void boot_frame(void)
+{
+    if (!s_ui.boot_ready || s_ui.boot_finished) {
         return;
     }
 
-    snprintf(out, out_len, "%s", name);
-}
-
-static void render_no_device(void)
-{
-    lv_label_set_text(s_view.device_name, "PAPILLON Nest");
-    lv_label_set_text(s_view.device_suffix, "--");
-    lv_obj_set_style_text_color(s_view.device_suffix, lv_color_hex(0x22C7B8), 0);
-    render_env_empty_locked("scanning");
-
-    for (uint8_t i = 0; i < CONFIG_PAPILLON_NEST_MAX_DEVICES; ++i) {
-        set_slot_dot(s_view.slot_dots[i], false, false, false, false, lv_color_hex(0x313846));
+    float t_s = (float)(esp_timer_get_time() - s_ui.boot_t0_us) / 1000000.0f;
+    if (t_s < 0.0f) {
+        t_s = 0.0f;
     }
-    render_light_controls_locked(NULL);
+
+    s_ui.boot_phase = boot_phase_from_time(t_s);
+
+    boot_update_butterfly(t_s);
+    boot_update_dark_rings(t_s);
+    boot_update_phase(t_s);
+
+    if (s_ui.boot_skip_requested || t_s >= (float)NEST_UI_BOOT_DURATION_MS / 1000.0f) {
+        boot_finish();
+    }
 }
 
-static void render_device(const nest_device_t *device)
+static void boot_timer_cb(lv_timer_t *timer)
 {
-    char name[NEST_DEVICE_NAME_LEN] = { 0 };
-    compact_device_name(device, name, sizeof(name));
-    lv_label_set_text(s_view.device_name, name);
-    lv_label_set_text(s_view.device_suffix, device->mac_suffix[0] ? device->mac_suffix : "------");
-    lv_obj_set_style_text_color(s_view.device_suffix, slot_color(device->slot), 0);
-    render_slot_dots(device->slot);
-
-    if (!device->has_status) {
-        render_env_empty_locked(state_name(device->state));
-        render_light_controls_locked(NULL);
+    (void)timer;
+    if (!s_lvgl_ready) {
         return;
     }
-
-    int32_t temp_c = device->status.temperature_c_x100 / 100;
-    int32_t temp_progress = clamp_i32((device->status.temperature_c_x100 - 1800) * 100 / 2000, 0, 100);
-    int32_t humidity = device->status.humidity_percent_x100 / 100;
-    int32_t humidity_progress = clamp_i32(device->status.humidity_percent_x100, 0, 10000) / 100;
-
-    lv_color_t t_color = temp_color(device->status.temperature_c_x100);
-    lv_color_t h_color = humidity_color(device->status.humidity_percent_x100);
-    bool temp_alert = device_temperature_alert(device);
-    bool humidity_alert = device_humidity_alert(device);
-    bool fast_flash = device_fast_flash(device);
-    const char *ui_state = state_name(device->state);
-
-    if (temp_alert && humidity_alert) {
-        ui_state = fast_flash ? "alert +" : "alert";
-    } else if (temp_alert) {
-        ui_state = fast_flash ? "temp +" : "temp";
-    } else if (humidity_alert) {
-        ui_state = fast_flash ? "humid +" : "humid";
-    }
-
-    lv_label_set_text_fmt(s_view.temp_value, "%" PRId32 "C", temp_c);
-    lv_label_set_text_fmt(s_view.humidity_value, "%" PRId32 "%%", humidity);
-    lv_label_set_text(s_view.state, ui_state);
-    lv_arc_set_value(s_view.temp_arc, temp_progress);
-    lv_arc_set_value(s_view.humidity_arc, humidity_progress);
-    lv_obj_set_style_arc_color(s_view.temp_arc, t_color, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(s_view.humidity_arc, h_color, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_view.temp_dot, t_color, 0);
-    lv_obj_set_style_bg_color(s_view.humidity_dot, h_color, 0);
-    update_hand(s_view.temp_hand, s_view.temp_hand_points, device->status.temperature_c_x100, 1500, 4000, -145.0f,
-                110.0f, 88, t_color);
-    update_hand(s_view.humidity_hand, s_view.humidity_hand_points, device->status.humidity_percent_x100, 0, 10000,
-                35.0f, 110.0f, 88, h_color);
-    lv_obj_set_style_bg_color(s_view.center_dot, lv_color_hex(0xF4F7FB), 0);
-    render_light_controls_locked(device);
+    boot_frame();
 }
 
-static void render_current(void)
+static void guard_timer_cb(lv_timer_t *timer)
 {
-    if (!s_lvgl_ready || !nest_lcd_lock(100)) {
+    (void)timer;
+    if (!s_lvgl_ready) {
         return;
     }
-
-    const nest_device_t *current = nest_device_store_current();
-    if (current) {
-        render_device(current);
-    } else {
-        render_no_device();
+    if (!s_ui.boot_ready || s_ui.boot_finished) {
+        return;
     }
-
-    render_page_visibility_locked();
-    nest_lcd_unlock();
+    boot_frame();
 }
 
-static void log_device(const nest_device_t *device, void *ctx)
+static void skip_boot_event_cb(lv_event_t *event)
 {
-    (void)ctx;
-    if (!device) {
-        return;
+    (void)event;
+    s_ui.boot_skip_requested = true;
+}
+
+static void boot_layer_setup(void)
+{
+    s_ui.screen = make_fullscreen_panel(lv_screen_active());
+    setup_pages();
+
+    s_ui.boot_layer = make_fullscreen_panel(s_ui.screen);
+    lv_obj_add_event_cb(s_ui.boot_layer, skip_boot_event_cb, LV_EVENT_CLICKED, NULL);
+
+    s_ui.boot_dial = lv_obj_create(s_ui.boot_layer);
+    lv_obj_remove_style_all(s_ui.boot_dial);
+    lv_obj_set_size(s_ui.boot_dial, 360, 360);
+    lv_obj_set_style_bg_opa(s_ui.boot_dial, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(s_ui.boot_dial, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_ui.boot_glow = make_ring(s_ui.boot_layer, 218, 3, 0x33C7FF, LV_OPA_TRANSP);
+    lv_obj_center(s_ui.boot_glow);
+    lv_obj_set_style_shadow_width(s_ui.boot_glow, 24, 0);
+    lv_obj_set_style_shadow_spread(s_ui.boot_glow, 4, 0);
+    lv_obj_set_style_shadow_opa(s_ui.boot_glow, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_color(s_ui.boot_glow, lv_color_hex(0x4FCBFF), 0);
+
+    for (uint32_t i = 0; i < NEST_UI_COUNT_OF(s_ui.dark_ring); ++i) {
+        int32_t size = 162 + (int32_t)i * 4;
+        int32_t width = (i % 2) ? 1 : 2;
+        lv_opa_t opa = (i < 6) ? LV_OPA_TRANSP : 0;
+        s_ui.dark_ring[i] = make_ring(s_ui.boot_layer, size, width, 0x1F2430, opa);
+        lv_obj_center(s_ui.dark_ring[i]);
     }
 
-    if (device->has_status) {
-        ESP_LOGI(TAG, "[%u] %s rssi=%d state=%s temp=%.1fC humidity=%.0f%% brightness=%u alerts=0x%02x",
-                 device->slot, device->name, device->rssi, state_name(device->state),
-                 (double)device->status.temperature_c_x100 / 100.0,
-                 (double)device->status.humidity_percent_x100 / 100.0, device->status.brightness,
-                 device->status.env_alert_flags);
-    } else {
-        ESP_LOGI(TAG, "[%u] %s rssi=%d state=%s", device->slot, device->name, device->rssi,
-                 state_name(device->state));
-    }
+    s_ui.landing_shadow = make_ring(s_ui.boot_layer, 124, 14, 0x000000, LV_OPA_40);
+    lv_obj_center(s_ui.landing_shadow);
+
+    s_ui.butterfly_white = make_image(s_ui.boot_layer, &butterfly_white);
+    s_ui.butterfly_color = make_image(s_ui.boot_layer, &butterfly_color);
+    lv_obj_center(s_ui.butterfly_white);
+    lv_obj_center(s_ui.butterfly_color);
+    lv_obj_set_style_opa(s_ui.butterfly_white, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(s_ui.butterfly_color, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_transform_pivot_x(s_ui.butterfly_white, 100, 0);
+    lv_obj_set_style_transform_pivot_y(s_ui.butterfly_white, 100, 0);
+    lv_obj_set_style_transform_pivot_x(s_ui.butterfly_color, 100, 0);
+    lv_obj_set_style_transform_pivot_y(s_ui.butterfly_color, 100, 0);
+
+    s_ui.boot_ready = true;
+    s_ui.boot_t0_us = esp_timer_get_time();
+    hide_boot_overlay();
+    set_obj_alpha(s_ui.boot_layer, LV_OPA_COVER);
+    set_obj_alpha(s_ui.boot_dial, LV_OPA_COVER);
+    boot_frame();
 }
 
 void nest_ui_init(void)
 {
-    esp_err_t ret = nest_lcd_init();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "LCD UI init failed: %s; serial logs remain active", esp_err_to_name(ret));
+    if (s_lvgl_ready) {
         return;
     }
 
-    if (nest_lcd_lock(1000)) {
-        create_ui();
-        s_lvgl_ready = true;
-        nest_lcd_unlock();
+    if (!nest_lcd_ready()) {
+        ESP_LOGW(TAG, "LCD not ready; UI init deferred");
+        return;
     }
 
-    ESP_LOGI(TAG, "UI adapter initialized with LVGL9 display");
+    if (!nest_lcd_lock(1000)) {
+        ESP_LOGW(TAG, "LVGL lock unavailable during UI init");
+        return;
+    }
+
+    if (s_ui.screen == NULL) {
+        boot_layer_setup();
+    }
+
+    s_lvgl_ready = true;
+    if (s_ui.boot_timer == NULL) {
+        s_ui.boot_timer = lv_timer_create(boot_timer_cb, 25, NULL);
+    }
+    if (s_ui.page_timer == NULL) {
+        s_ui.page_timer = lv_timer_create(page_timer_cb, 500, NULL);
+    }
+    if (s_guard_timer == NULL) {
+        s_guard_timer = lv_timer_create(guard_timer_cb, 500, NULL);
+    }
+    lv_timer_resume(s_ui.boot_timer);
+    lv_timer_resume(s_guard_timer);
+    lv_timer_resume(s_ui.page_timer);
+    lv_refr_now(nest_lcd_display());
+    nest_lcd_unlock();
+    vTaskDelay(pdMS_TO_TICKS(60));
+    nest_lcd_set_backlight(70);
 }
 
 void nest_ui_show_boot(void)
 {
-    ESP_LOGI(TAG, "Papillon Nest V0 booting");
-
-    if (!s_lvgl_ready || !nest_lcd_lock(100)) {
-        render_current();
+    if (!s_lvgl_ready) {
+        ESP_LOGW(TAG, "show_boot requested before UI ready");
         return;
     }
 
-    render_page_visibility_locked();
-    create_boot_animation_locked();
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+
+    if (!s_ui.boot_ready) {
+        boot_layer_setup();
+    }
+
+    s_ui.boot_finished = false;
+    s_ui.boot_skip_requested = false;
+    s_ui.boot_t0_us = esp_timer_get_time();
+    lv_timer_resume(s_ui.boot_timer);
+    lv_timer_resume(s_guard_timer);
+    set_obj_alpha(s_ui.boot_layer, LV_OPA_COVER);
+    set_obj_alpha(s_ui.boot_dial, LV_OPA_COVER);
+    set_obj_alpha(s_ui.boot_glow, LV_OPA_TRANSP);
+    lv_obj_move_foreground(s_ui.boot_layer);
+    boot_frame();
     nest_lcd_unlock();
 }
 
 void nest_ui_show_device_snapshot(void)
 {
-    nest_device_store_for_each(log_device, NULL);
-    render_current();
+    const nest_device_t *device = nest_device_store_current();
+    if (!s_ui.clock_status) {
+        return;
+    }
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    if (!device || !device->in_use) {
+        lv_label_set_text(s_ui.clock_status, "NO BUTTERFLY");
+        if (s_ui.clock_temp) {
+            lv_label_set_text(s_ui.clock_temp, "--");
+            lv_obj_set_style_text_color(s_ui.clock_temp, lv_color_hex(0x8A93A3), 0);
+            lv_label_set_text(s_ui.clock_humi, "--");
+            lv_obj_set_style_text_color(s_ui.clock_humi, lv_color_hex(0x8A93A3), 0);
+        }
+    } else if (device->has_status) {
+        lv_label_set_text_fmt(s_ui.clock_status, "%s  %d.%02dC  %u%%", device->mac_suffix,
+                              device->status.temperature_c_x100 / 100,
+                              abs(device->status.temperature_c_x100 % 100),
+                              device->status.humidity_percent_x100 / 100);
+        if (s_ui.clock_temp) {
+            lv_label_set_text_fmt(s_ui.clock_temp, "%d.%d°", device->status.temperature_c_x100 / 100,
+                                  abs(device->status.temperature_c_x100 % 100));
+            lv_obj_set_style_text_color(s_ui.clock_temp,
+                                        lv_color_hex(env_temp_color(device->status.temperature_c_x100)), 0);
+            lv_label_set_text_fmt(s_ui.clock_humi, "%u%%", device->status.humidity_percent_x100 / 100);
+            lv_obj_set_style_text_color(s_ui.clock_humi,
+                                        lv_color_hex(env_humi_color(device->status.humidity_percent_x100)), 0);
+        }
+    } else {
+        lv_label_set_text_fmt(s_ui.clock_status, "%s  %s", device->mac_suffix,
+                              device->state == NEST_DEVICE_STATE_READY ? "READY" : "CONNECTING");
+        if (s_ui.clock_temp) {
+            lv_label_set_text(s_ui.clock_temp, "--");
+            lv_obj_set_style_text_color(s_ui.clock_temp, lv_color_hex(0x8A93A3), 0);
+            lv_label_set_text(s_ui.clock_humi, "--");
+            lv_obj_set_style_text_color(s_ui.clock_humi, lv_color_hex(0x8A93A3), 0);
+        }
+    }
+    nest_lcd_unlock();
+}
+
+void nest_ui_update_wifi_state(bool connected)
+{
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    s_ui.wifi_connected = connected;
+    update_wifi_icon();
+    nest_lcd_unlock();
 }
 
 void nest_ui_on_device_updated(const nest_device_t *device)
 {
-    log_device(device, NULL);
-    render_current();
+    if (!device || !device->has_status) {
+        return;
+    }
+
+    /* Only the butterfly currently in focus drives the palette. */
+    const nest_device_t *current = nest_device_store_current();
+    if (!current || current != device) {
+        return;
+    }
+
+    /* Skip status echoes that race the user's finger on the brightness ring. */
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (now_ms - s_brightness_local_ms < NEST_UI_BRIGHT_ECHO_GUARD_MS) {
+        return;
+    }
+
+    uint8_t remote = device->status.brightness;
+    if (remote == s_light_brightness) {
+        return;
+    }
+
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    s_light_brightness = remote;
+    /* Inverse of brightness_from_angle(): park the marker on the right half. */
+    s_ui.bright_angle = 180.0f * (1.0f - (float)remote / 255.0f);
+    update_color_page();
+    nest_lcd_unlock();
+
+    ESP_LOGI(TAG, "brightness synced from butterfly: %u", remote);
+}
+
+void nest_ui_show_toast(const char *text)
+{
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    lv_label_set_text(s_ui.toast, text);
+    lv_obj_clear_flag(s_ui.toast, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_ui.toast);
+    lv_obj_align(s_ui.toast, LV_ALIGN_TOP_MID, 0, 54);
+    lv_timer_reset(s_ui.toast_timer);
+    lv_timer_resume(s_ui.toast_timer);
+    nest_lcd_unlock();
 }
 
 nest_ui_page_t nest_ui_get_page(void)
 {
-    return s_page;
+    return s_ui.page;
 }
 
 void nest_ui_set_page(nest_ui_page_t page)
 {
-    if (!valid_page(page)) {
+    if (page >= NEST_UI_COUNT_OF(s_ui.pages)) {
         return;
     }
-
-    s_page = page;
-    render_current();
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    s_ui.page = page;
+    set_page_visible_locked(page);
+    nest_lcd_unlock();
 }
 
 void nest_ui_next_page(int8_t direction)
 {
-    if (direction == 0) {
+    int8_t page = (int8_t)s_ui.page + (direction > 0 ? 1 : -1);
+    if (page < 0) {
+        page = NEST_UI_COUNT_OF(s_ui.pages) - 1;
+    } else if (page >= NEST_UI_COUNT_OF(s_ui.pages)) {
+        page = 0;
+    }
+    if (!nest_lcd_lock(1000)) {
         return;
     }
-
-    int8_t next = (int8_t)s_page + (direction > 0 ? 1 : -1);
-    while (next < 0) {
-        next += NEST_UI_PAGE_COUNT;
-    }
-    s_page = (nest_ui_page_t)(next % NEST_UI_PAGE_COUNT);
-    render_current();
+    s_ui.page = (nest_ui_page_t)page;
+    set_page_visible_locked((nest_ui_page_t)page);
+    nest_lcd_unlock();
 }
 
-nest_ui_control_t nest_ui_control_at(uint16_t x, uint16_t y, uint8_t *index)
+static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *index)
 {
     if (index) {
         *index = 0;
     }
+    int32_t dx = (int32_t)x - 180;
+    int32_t dy = (int32_t)y - 180;
+    int32_t distance_sq = dx * dx + dy * dy;
 
-    if (s_page == NEST_UI_PAGE_EFFECT) {
-        for (uint8_t i = 0; i < NEST_UI_LIGHT_EFFECT_COUNT; ++i) {
-            int32_t dot_dx = (int32_t)x - s_effects[i].x;
-            int32_t dot_dy = (int32_t)y - s_effects[i].y;
-            uint32_t hit_radius_sq = (uint32_t)s_effects[i].hit_radius * s_effects[i].hit_radius;
-            if (distance_sq_i32(dot_dx, dot_dy) <= hit_radius_sq) {
-                if (index) {
-                    *index = i;
+    if (s_ui.page == NEST_UI_PAGE_COLOR) {
+        if (distance_sq <= NEST_UI_PALETTE_HUE_R_INNER * NEST_UI_PALETTE_HUE_R_INNER) {
+            return NEST_UI_CONTROL_COLOR_SYNC;
+        }
+        if (distance_sq <= NEST_UI_PALETTE_HUE_R_OUTER * NEST_UI_PALETTE_HUE_R_OUTER) {
+            return NEST_UI_CONTROL_HUE;
+        }
+        if (distance_sq >= NEST_UI_PALETTE_BRIGHT_R_INNER * NEST_UI_PALETTE_BRIGHT_R_INNER &&
+            distance_sq <= NEST_UI_PALETTE_BRIGHT_R_OUTER * NEST_UI_PALETTE_BRIGHT_R_OUTER) {
+            return NEST_UI_CONTROL_BRIGHTNESS;
+        }
+        /* The white gap ring (132-140) is a dead zone. */
+    } else if (s_ui.page == NEST_UI_PAGE_ENV) {
+        int32_t wx = (int32_t)x - NEST_UI_WIFI_ICON_CX;
+        int32_t wy = (int32_t)y - NEST_UI_WIFI_ICON_CY;
+        if (wx * wx + wy * wy <= NEST_UI_WIFI_ICON_HIT_R * NEST_UI_WIFI_ICON_HIT_R) {
+            return NEST_UI_CONTROL_WIFI_CONFIG;
+        }
+    } else if (s_ui.page == NEST_UI_PAGE_EFFECT) {
+        int8_t nearest = -1;
+        int32_t nearest_dist_sq = INT32_MAX;
+        for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_planet_sources); ++i) {
+            float angle = (float)i / (float)NEST_UI_COUNT_OF(s_planet_sources) * 2.0f * NEST_UI_PI - NEST_UI_PI / 2.0f;
+            int32_t cx = (int32_t)lroundf(180.0f + cosf(angle) * s_planet_radii[i]);
+            int32_t cy = (int32_t)lroundf(180.0f + sinf(angle) * s_planet_radii[i]);
+            int32_t ddx = (int32_t)x - cx;
+            int32_t ddy = (int32_t)y - cy;
+            int32_t d2 = ddx * ddx + ddy * ddy;
+            if (d2 < nearest_dist_sq) {
+                nearest_dist_sq = d2;
+                nearest = (int8_t)i;
+            }
+        }
+
+        uint8_t chosen = UINT8_MAX;
+        int32_t hit_radius = 26;
+        if (nearest >= 0) {
+            const lv_image_dsc_t *src = s_planet_sources[nearest];
+            int32_t half_displayed = (int32_t)((float)LV_MAX(src->header.w, src->header.h) / 2.0f *
+                                               (float)s_planet_base_zooms[nearest] / 256.0f);
+            hit_radius = LV_MAX(hit_radius, half_displayed + 14);
+        }
+        if (nearest >= 0 && nearest_dist_sq <= hit_radius * hit_radius) {
+            chosen = (uint8_t)nearest;
+            ESP_LOGI(TAG, "effect hit x=%u y=%u nearest_dist=%d index=%u", x, y,
+                     (int)sqrtf((float)nearest_dist_sq), chosen);
+        } else {
+            /* Icon miss: accept taps aimed along the planet's ray (angle within +-12 deg,
+             * radius within orbit + 100 px, capped at the screen edge). */
+            float tap_angle = atan2f((float)dy, (float)dx);
+            float tap_dist = sqrtf((float)distance_sq);
+            const float sector_half_angle = 12.0f * NEST_UI_PI / 180.0f;
+            if (tap_dist >= 30.0f && tap_dist <= 185.0f) {
+                for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_planet_sources); ++i) {
+                    float planet_angle = (float)i / (float)NEST_UI_COUNT_OF(s_planet_sources) * 2.0f * NEST_UI_PI -
+                                         NEST_UI_PI / 2.0f;
+                    float delta = tap_angle - planet_angle;
+                    if (delta > NEST_UI_PI) {
+                        delta -= 2.0f * NEST_UI_PI;
+                    } else if (delta < -NEST_UI_PI) {
+                        delta += 2.0f * NEST_UI_PI;
+                    }
+                    if (fabsf(delta) <= sector_half_angle && tap_dist <= (float)s_planet_radii[i] + 100.0f) {
+                        chosen = i;
+                        break;
+                    }
                 }
-                return NEST_UI_CONTROL_EFFECT;
+            }
+            if (chosen != UINT8_MAX) {
+                ESP_LOGI(TAG, "effect hit x=%u y=%u sector index=%u", x, y, chosen);
             }
         }
-        return NEST_UI_CONTROL_NONE;
-    }
-
-    if (s_page != NEST_UI_PAGE_COLOR) {
-        return NEST_UI_CONTROL_NONE;
-    }
-
-    for (uint8_t i = 0; i < NEST_UI_LIGHT_COLOR_COUNT; ++i) {
-        int32_t dot_dx = (int32_t)x - dot_x(i, NEST_UI_LIGHT_COLOR_COUNT);
-        int32_t dot_dy = (int32_t)y - NEST_UI_LIGHT_COLOR_Y;
-        if (distance_sq_i32(dot_dx, dot_dy) <= 30 * 30) {
+        if (chosen != UINT8_MAX) {
             if (index) {
-                *index = i;
+                *index = chosen;
             }
-            return NEST_UI_CONTROL_COLOR;
+            s_ui.effect_index = chosen;
+            update_effect_page();
+            return NEST_UI_CONTROL_EFFECT;
+        }
+        ESP_LOGW(TAG, "effect miss x=%u y=%u dist_sq=%d", x, y, (int)distance_sq);
+    } else if (s_ui.page == NEST_UI_PAGE_MUSIC) {
+        switch (nest_music_control_at(x, y)) {
+        case NEST_MUSIC_CONTROL_PREV:
+            return NEST_UI_CONTROL_MUSIC_PREV;
+        case NEST_MUSIC_CONTROL_PLAY_TOGGLE:
+            return NEST_UI_CONTROL_MUSIC_PLAY;
+        case NEST_MUSIC_CONTROL_NEXT:
+            return NEST_UI_CONTROL_MUSIC_NEXT;
+        default:
+            break;
         }
     }
-
-    int32_t dx = (int32_t)x - NEST_UI_BRIGHTNESS_CENTER_X;
-    int32_t dy = (int32_t)y - NEST_UI_BRIGHTNESS_CENTER_Y;
-    uint32_t radius_sq = distance_sq_i32(dx, dy);
-    if (radius_sq >= (uint32_t)(NEST_UI_BRIGHTNESS_RING_HIT_INNER * NEST_UI_BRIGHTNESS_RING_HIT_INNER) &&
-        radius_sq <= (uint32_t)(NEST_UI_BRIGHTNESS_RING_HIT_OUTER * NEST_UI_BRIGHTNESS_RING_HIT_OUTER)) {
-        return NEST_UI_CONTROL_BRIGHTNESS;
-    }
-
     return NEST_UI_CONTROL_NONE;
+}
+
+nest_ui_control_t nest_ui_control_at(uint16_t x, uint16_t y, uint8_t *index)
+{
+    if (!nest_lcd_lock(1000)) {
+        return NEST_UI_CONTROL_NONE;
+    }
+    nest_ui_control_t control = control_at_locked(x, y, index);
+    nest_lcd_unlock();
+    return control;
 }
 
 uint8_t nest_ui_brightness_from_point(uint16_t x, uint16_t y)
 {
-    float dx = (float)((int32_t)x - NEST_UI_BRIGHTNESS_CENTER_X);
-    float dy = (float)((int32_t)y - NEST_UI_BRIGHTNESS_CENTER_Y);
-    float degrees = atan2f(dx, -dy) * 180.0f / NEST_UI_PI;
-    if (degrees < 0.0f) {
-        degrees += 360.0f;
+    float angle = angle_from_point(x, y);
+    uint8_t brightness = brightness_from_angle(angle);
+    if (!nest_lcd_lock(1000)) {
+        return s_light_brightness;
     }
+    s_brightness_local_ms = esp_timer_get_time() / 1000;
+    s_light_brightness = brightness;
+    s_ui.bright_angle = angle;
+    update_color_page();
+    nest_lcd_unlock();
+    return s_light_brightness;
+}
 
-    return (uint8_t)clamp_i32((int32_t)lroundf(degrees * 255.0f / 360.0f), 0, 255);
+uint16_t nest_ui_hue_from_point(uint16_t x, uint16_t y)
+{
+    uint16_t hue = ((uint16_t)lroundf(angle_from_point(x, y))) % 360;
+    if (!nest_lcd_lock(1000)) {
+        return s_ui.hue;
+    }
+    s_ui.hue = hue;
+    update_color_page();
+    nest_lcd_unlock();
+    return s_ui.hue;
+}
+
+uint16_t nest_ui_get_hue(void)
+{
+    return s_ui.hue;
+}
+
+void nest_ui_set_hue(uint16_t hue)
+{
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    s_ui.hue = hue % 360;
+    update_color_page();
+    nest_lcd_unlock();
+}
+
+void nest_ui_get_current_color(nest_ui_light_color_t *out)
+{
+    if (!out) {
+        return;
+    }
+    if (!nest_lcd_lock(1000)) {
+        out->r = out->g = out->b = 0;
+        return;
+    }
+    hsv_to_rgb(s_ui.hue, NEST_UI_PALETTE_SAT, 1.0f, &out->r, &out->g, &out->b);
+    nest_lcd_unlock();
 }
 
 uint8_t nest_ui_get_light_brightness(void)
@@ -1101,52 +1349,67 @@ uint8_t nest_ui_get_light_brightness(void)
 
 void nest_ui_set_light_brightness(uint8_t brightness)
 {
-    s_light_brightness = brightness;
-    if (!s_lvgl_ready || !nest_lcd_lock(100)) {
+    if (!nest_lcd_lock(1000)) {
         return;
     }
-    render_light_controls_locked(NULL);
+    s_brightness_local_ms = esp_timer_get_time() / 1000;
+    s_light_brightness = brightness;
+    /* Inverse of brightness_from_angle(): park the marker on the right half. */
+    s_ui.bright_angle = 180.0f * (1.0f - (float)brightness / 255.0f);
+    update_color_page();
     nest_lcd_unlock();
 }
 
 const nest_ui_light_effect_t *nest_ui_select_light_effect(uint8_t index)
 {
-    if (index >= NEST_UI_LIGHT_EFFECT_COUNT) {
+    if (index >= NEST_UI_COUNT_OF(s_effects)) {
         return NULL;
     }
-
-    s_selected_effect = index;
-    if (s_lvgl_ready && nest_lcd_lock(100)) {
-        render_light_controls_locked(NULL);
-        nest_lcd_unlock();
+    if (!nest_lcd_lock(1000)) {
+        return NULL;
     }
-    return &s_effects[s_selected_effect].value;
+    s_ui.effect_index = index;
+    update_effect_page();
+    nest_lcd_unlock();
+    return &s_effects[index];
 }
 
 const nest_ui_light_effect_t *nest_ui_select_next_light_effect(int8_t direction)
 {
-    if (direction == 0) {
-        return &s_effects[s_selected_effect].value;
+    int8_t index = (int8_t)s_ui.effect_index + (direction > 0 ? 1 : -1);
+    if (index < 0) {
+        index = NEST_UI_COUNT_OF(s_effects) - 1;
+    } else if (index >= NEST_UI_COUNT_OF(s_effects)) {
+        index = 0;
     }
-
-    int16_t next = (int16_t)s_selected_effect + (direction > 0 ? 1 : -1);
-    while (next < 0) {
-        next += NEST_UI_LIGHT_EFFECT_COUNT;
-    }
-    next %= NEST_UI_LIGHT_EFFECT_COUNT;
-    return nest_ui_select_light_effect((uint8_t)next);
-}
-
-const nest_ui_light_color_t *nest_ui_select_light_color(uint8_t index)
-{
-    if (index >= NEST_UI_LIGHT_COLOR_COUNT) {
+    if (!nest_lcd_lock(1000)) {
         return NULL;
     }
+    s_ui.effect_index = (uint8_t)index;
+    update_effect_page();
+    nest_lcd_unlock();
+    return &s_effects[index];
+}
 
-    s_selected_color = index;
-    if (s_lvgl_ready && nest_lcd_lock(100)) {
-        render_light_controls_locked(NULL);
-        nest_lcd_unlock();
+void nest_ui_handle_music_control(nest_ui_control_t control)
+{
+    nest_music_control_t music_control = NEST_MUSIC_CONTROL_NONE;
+    switch (control) {
+    case NEST_UI_CONTROL_MUSIC_PREV:
+        music_control = NEST_MUSIC_CONTROL_PREV;
+        break;
+    case NEST_UI_CONTROL_MUSIC_PLAY:
+        music_control = NEST_MUSIC_CONTROL_PLAY_TOGGLE;
+        break;
+    case NEST_UI_CONTROL_MUSIC_NEXT:
+        music_control = NEST_MUSIC_CONTROL_NEXT;
+        break;
+    default:
+        return;
     }
-    return &s_colors[s_selected_color].value;
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    nest_music_handle_control(music_control);
+    nest_lcd_unlock();
 }

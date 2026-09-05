@@ -13,13 +13,19 @@ typedef enum {
     NEST_UI_PAGE_ENV = 0,
     NEST_UI_PAGE_EFFECT,
     NEST_UI_PAGE_COLOR,
+    NEST_UI_PAGE_MUSIC,
 } nest_ui_page_t;
 
 typedef enum {
     NEST_UI_CONTROL_NONE = 0,
     NEST_UI_CONTROL_BRIGHTNESS,
     NEST_UI_CONTROL_EFFECT,
-    NEST_UI_CONTROL_COLOR,
+    NEST_UI_CONTROL_HUE,
+    NEST_UI_CONTROL_COLOR_SYNC,
+    NEST_UI_CONTROL_MUSIC_PREV,
+    NEST_UI_CONTROL_MUSIC_PLAY,
+    NEST_UI_CONTROL_MUSIC_NEXT,
+    NEST_UI_CONTROL_WIFI_CONFIG,
 } nest_ui_control_t;
 
 typedef struct {
@@ -44,9 +50,15 @@ nest_ui_control_t nest_ui_control_at(uint16_t x, uint16_t y, uint8_t *index);
 uint8_t nest_ui_brightness_from_point(uint16_t x, uint16_t y);
 uint8_t nest_ui_get_light_brightness(void);
 void nest_ui_set_light_brightness(uint8_t brightness);
+uint16_t nest_ui_hue_from_point(uint16_t x, uint16_t y);
+uint16_t nest_ui_get_hue(void);
+void nest_ui_set_hue(uint16_t hue);
+void nest_ui_get_current_color(nest_ui_light_color_t *out);
+void nest_ui_show_toast(const char *text);
+void nest_ui_update_wifi_state(bool connected);
+void nest_ui_handle_music_control(nest_ui_control_t control);
 const nest_ui_light_effect_t *nest_ui_select_light_effect(uint8_t index);
 const nest_ui_light_effect_t *nest_ui_select_next_light_effect(int8_t direction);
-const nest_ui_light_color_t *nest_ui_select_light_color(uint8_t index);
 
 #ifdef __cplusplus
 }

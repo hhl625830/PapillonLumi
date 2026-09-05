@@ -1,0 +1,5 @@
+# Name,   Type, SubType, Offset,   Size, Flags
+# Keep the single app layout, but use the available 16 MB flash for future UI assets.
+nvs,      data, nvs,     ,         0x6000,
+phy_init, data, phy,     ,         0x1000,
+factory,  app,  factory, 0x10000,  0xF00000,

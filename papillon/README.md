@@ -20,12 +20,24 @@ The firmware limits LED brightness in software, but the hardware should still be
 ## Build
 
 ```sh
-source ~/.espressif/v5.5.3/esp-idf/export.sh
+source ~/.espressif/v6.0.2/esp-idf/export.sh
 idf.py set-target esp32c3
 idf.py build
 ```
 
-Flash and monitor:
+Or use the convenience script that pins the v6.0.2 toolchain:
+
+```sh
+bash scripts/build_v6_0_2.sh
+```
+
+Build, flash, and monitor in one command:
+
+```sh
+bash scripts/flash_v6_0_2.sh /dev/cu.usbmodemXXXX
+```
+
+Flash and monitor an existing build:
 
 ```sh
 idf.py -p /dev/cu.usbmodemXXXX flash monitor
@@ -52,6 +64,42 @@ To provision again, erase NVS or flash with `idf.py erase-flash flash monitor`.
 - Light-control BLE advertises as `PAPILLON-xxxxxx`, where `xxxxxx` comes from the chip MAC.
 - The custom service UUID remains `9f7d0001-3d5a-4f6b-9f8d-8b6f3a2c0001`.
 - Multiple boards can use the same firmware image; phone-side tools should distinguish boards by BLE address / `deviceId`.
+
+## ESP-NOW Group Control
+
+When `CONFIG_PAPILLON_ESPNOW_ENABLE=y` (default), the firmware also listens
+for Papillon command frames broadcast by the control terminal
+(`../papillon_nest`), so one gesture on the nest drives every butterfly in
+range at once. Commands still arrive over BLE exactly as before; ESP-NOW is
+an additional group-broadcast channel.
+
+Wire format (must stay in sync with `papillon_nest/main/nest_espnow.c`):
+
+```
+offset 0..1  magic 0x50 0x4e  ("PN")
+offset 2     frame version (1)
+offset 3..   Papillon command payload, byte-identical to the BLE
+             command characteristic value
+```
+
+Channel alignment: this device never associates with an AP, so it hops
+across all 13 2.4 GHz channels (~150 ms each, ~2 s per sweep) until it
+catches a broadcast. Once a frame lands it parks on that channel for a
+minute of silence before resuming. Set `CONFIG_PAPILLON_ESPNOW_CHANNEL` to
+1..13 to pin it to a single channel instead (only works if the nest's AP
+uses that channel).
+
+The nest repeats each command in an 18-frame burst (~2 s) so a burst always
+overlaps one full channel sweep. Duplicate frames within a 500 ms window
+are dropped locally.
+
+Both transports share the same command decoder
+(`papillon_ble_parse_command`) and the same command queue, so a frame
+received over ESP-NOW is handled by exactly the same code path as a BLE
+write.
+
+Wi-Fi and NimBLE coexist on the single C3 radio; the build reserves ~45%
+of DRAM statically, leaving ~173 KB of heap at runtime.
 
 ## Current Behavior
 

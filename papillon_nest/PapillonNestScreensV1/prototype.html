@@ -1,0 +1,1713 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PAPILLON Nest 控制终端 · 逐屏原型 V1</title>
+<style>
+  :root {
+    --paper: #f6f7f9;
+    --ink: #10131a;
+    --ink-soft: #4f5867;
+    --ink-faint: #8a93a3;
+    --line: #d9dee7;
+    --line-soft: #e9edf3;
+    --coral: #ff5d6c;
+    --coral-deep: #e52f42;
+    --mint: #22c7b8;
+    --blue: #5ab7ff;
+    --blue-deep: #1457d9;
+    --green: #34c759;
+    --yellow: #f5c84c;
+    --screen: #080b10;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #eef1f5;
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .shell {
+    display: grid;
+    grid-template-columns: minmax(280px, 330px) minmax(420px, 1fr) minmax(280px, 330px);
+    gap: 26px;
+    width: min(1360px, calc(100vw - 40px));
+    min-height: 100vh;
+    margin: 0 auto;
+    padding: 26px 0;
+    align-items: start;
+  }
+  .panel {
+    display: grid;
+    gap: 18px;
+    padding: 22px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: #fff;
+  }
+  .label {
+    margin: 0;
+    color: var(--ink-faint);
+    font-size: 11px;
+    font-weight: 720;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .panel h1 {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 780;
+    line-height: 1.12;
+  }
+  .caption {
+    margin: 0;
+    color: var(--ink-faint);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  /* ---------- 左栏：屏幕清单 ---------- */
+  .screen-list { display: grid; gap: 6px; }
+  .screen-item {
+    display: grid;
+    grid-template-columns: 30px 1fr;
+    gap: 10px;
+    align-items: start;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+  }
+  .screen-item:hover { background: var(--paper); }
+  .screen-item.active {
+    border-color: var(--line);
+    background: var(--paper);
+  }
+  .screen-no {
+    color: var(--ink-faint);
+    font-size: 11px;
+    font-weight: 760;
+    padding-top: 2px;
+  }
+  .screen-item.active .screen-no { color: var(--ink); }
+  .screen-item strong { display: block; font-size: 13px; font-weight: 760; }
+  .screen-item span { display: block; margin-top: 2px; color: var(--ink-faint); font-size: 11px; line-height: 1.45; }
+  .notes {
+    padding: 14px;
+    border: 1px solid var(--line-soft);
+    border-radius: 6px;
+    background: var(--paper);
+  }
+  .notes-body { margin-top: 8px; }
+  .notes-body p { margin: 0 0 6px; color: var(--ink-soft); font-size: 12px; line-height: 1.55; }
+  .notes-body p:last-child { margin-bottom: 0; }
+  .notes-body em { font-style: normal; color: var(--ink); font-weight: 700; }
+  .hints { display: grid; gap: 6px; }
+  .hint-row {
+    display: grid;
+    grid-template-columns: 86px 1fr;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-soft);
+    color: var(--ink-soft);
+    font-size: 11.5px;
+  }
+  .hint-row strong { color: var(--ink); font-weight: 740; }
+
+  /* ---------- 中栏：设备 ---------- */
+  .stage { display: grid; justify-items: center; gap: 16px; padding-top: 10px; }
+  .device {
+    width: 462px;
+    max-width: 92vw;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: linear-gradient(160deg, #262c38 0%, #171b24 60%, #10131a 100%);
+    box-shadow: 0 30px 70px rgba(16, 19, 26, 0.28), inset 0 1px 1px rgba(255,255,255,0.10);
+    display: grid;
+    place-items: center;
+    position: relative;
+  }
+  .device::after {
+    content: "PAPILLON NEST";
+    position: absolute;
+    bottom: 15.5%;
+    color: rgba(255,255,255,0.28);
+    font-size: 8px;
+    font-weight: 740;
+    letter-spacing: 0.34em;
+  }
+  .screen {
+    width: 360px;
+    height: 360px;
+    border-radius: 50%;
+    background: var(--screen);
+    overflow: hidden;
+    position: relative;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+  }
+  .screen.dragging { cursor: grabbing; }
+  .device-caption {
+    margin: 0;
+    color: var(--ink-faint);
+    font-size: 11px;
+    font-weight: 640;
+    letter-spacing: 0.02em;
+  }
+
+  /* ---------- 页面轨道 ---------- */
+  .pages {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    width: 1440px;
+    transition: transform 0.42s cubic-bezier(0.22, 0.9, 0.28, 1);
+  }
+  .page {
+    position: relative;
+    width: 360px;
+    height: 360px;
+    flex: none;
+    color: #dfe6f0;
+  }
+  .page-title {
+    position: absolute;
+    top: 30px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    color: var(--ink-faint);
+    font-size: 11px;
+    font-weight: 740;
+    letter-spacing: 0.22em;
+  }
+  .page-dots {
+    position: absolute;
+    bottom: 14px;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: center;
+    gap: 7px;
+    z-index: 6;
+    pointer-events: none;
+  }
+  .page-dots span {
+    width: 5px;
+    height: 5px;
+    border-radius: 3px;
+    background: #3a4352;
+    transition: all 0.3s ease;
+  }
+  .page-dots span.on { width: 16px; background: #e8edf5; }
+  .toast {
+    position: absolute;
+    top: 54px;
+    left: 50%;
+    transform: translate(-50%, -8px);
+    padding: 5px 14px;
+    border-radius: 12px;
+    background: rgba(22, 27, 37, 0.9);
+    color: #e8edf5;
+    font-size: 11px;
+    font-weight: 680;
+    opacity: 0;
+    transition: all 0.28s ease;
+    z-index: 8;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ---------- 首页：表盘 ---------- */
+  #page-clock.arrive { animation: pageArrive 0.9s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+  @keyframes pageArrive {
+    from { opacity: 0; transform: translateY(30px) scale(0.97); }
+    to   { opacity: 1; transform: none; }
+  }
+  .clock-name {
+    position: absolute;
+    top: 52px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 10px;
+    font-weight: 740;
+    letter-spacing: 0.14em;
+    color: #5a6473;
+  }
+  .clock-name b { font-weight: 740; }
+  .clock-name .sfx { margin-left: 7px; }
+  .clock-batt {
+    position: absolute;
+    top: 70px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 9px;
+    font-weight: 700;
+    color: #4a5262;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+  }
+  .batt-shell {
+    width: 16px; height: 8px;
+    border: 1px solid #4a5262;
+    border-radius: 2px;
+    position: relative;
+    padding: 1px;
+  }
+  .batt-shell::after {
+    content: "";
+    position: absolute;
+    right: -3px; top: 2px;
+    width: 2px; height: 4px;
+    border-radius: 0 1px 1px 0;
+    background: #4a5262;
+  }
+  .batt-fill { height: 100%; border-radius: 1px; background: currentColor; }
+  .clock-metric {
+    position: absolute;
+    top: 165px;
+    width: 58px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+  }
+  .clock-metric .m-icon {
+    display: flex;
+    color: #5a6473;
+  }
+  .clock-metric .m-icon svg { width: 13px; height: 13px; display: block; }
+  .clock-metric .m-value {
+    font-size: 13px;
+    font-weight: 640;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .clock-metric.temp { left: 6px; }
+  .clock-metric.hum { right: 6px; }
+  .clock-date {
+    position: absolute;
+    top: 246px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 680;
+    color: #77808f;
+    letter-spacing: 0.06em;
+  }
+  .wifi-icon {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 9px;
+    color: #4a5262;
+    cursor: pointer;
+    transition: color .25s, filter .25s;
+  }
+  .wifi-icon svg { width: 13px; height: 13px; display: block; }
+  .wifi-icon.on { color: #ffffff; filter: drop-shadow(0 0 5px rgba(255,255,255,.55)); }
+
+  /* ---------- WiFi 配置弹层 ---------- */
+  .wifi-modal {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 50% 38%, #141a24 0%, #0b0f16 78%);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    padding: 44px 16px 18px;
+    z-index: 20;
+  }
+  .wifi-modal.open { display: flex; }
+  .wifi-head {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 24px 1fr auto;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .wifi-back {
+    background: none; border: 0; color: #aab3c2; font-size: 22px; line-height: 1;
+    cursor: pointer; padding: 0; justify-self: start;
+  }
+  .wifi-title { font-size: 13px; font-weight: 760; color: #eef2f8; text-align: center; letter-spacing: .04em; }
+  .wifi-status { font-size: 10px; color: #6f7888; justify-self: end; }
+  .wifi-status.on { color: #34c759; }
+  .wifi-body { width: 100%; flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  .wifi-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; flex: 1; }
+  .wifi-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 6px; border: 0; background: none; color: #c9d2df;
+    width: 100%; text-align: left; cursor: pointer; border-radius: 8px;
+    font-size: 12px;
+  }
+  .wifi-item:active { background: rgba(255,255,255,.06); }
+  .wifi-item.cur { color: #fff; }
+  .wifi-item.cur .wifi-ssid::after { content: " · 已连接"; color: #34c759; font-size: 10px; }
+  .wifi-ssid { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wifi-bars { display: flex; align-items: flex-end; gap: 1.5px; height: 13px; }
+  .wifi-bars i { width: 3px; background: #4a5262; border-radius: 1px; }
+  .wifi-bars i:nth-child(1) { height: 4px; }
+  .wifi-bars i:nth-child(2) { height: 7px; }
+  .wifi-bars i:nth-child(3) { height: 10px; }
+  .wifi-bars i:nth-child(4) { height: 13px; }
+  .wifi-bars i.lit { background: #aab3c2; }
+  .wifi-lock { color: #6f7888; }
+  .wifi-form { display: flex; flex-direction: column; flex: 1; }
+  .wifi-ssid-pick { font-size: 12px; color: #fff; text-align: center; margin-bottom: 8px; }
+  .wifi-pw-wrap {
+    display: flex; align-items: center; gap: 6px;
+    background: rgba(255,255,255,.06); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px;
+  }
+  .wifi-pw { flex: 1; font-size: 14px; color: #fff; letter-spacing: .08em; min-height: 18px; font-family: ui-monospace, Menlo, monospace; }
+  .wifi-show { background: none; border: 0; color: #8a93a3; font-size: 10px; cursor: pointer; }
+  .wifi-kb { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+  .wifi-kb .kb-row { display: flex; gap: 4px; justify-content: center; }
+  .wifi-kb button {
+    flex: 1; max-width: 30px; height: 30px; border: 0; border-radius: 6px;
+    background: #2a323f; color: #e8edf5; font-size: 13px; font-weight: 640;
+    cursor: pointer; display: grid; place-items: center;
+  }
+  .wifi-kb button:active { background: #3a4453; }
+  .wifi-kb button.wide { max-width: 48px; flex: 1.4; font-size: 11px; color: #aab3c2; }
+  .wifi-kb button.space { max-width: 120px; flex: 3; }
+  .wifi-connect {
+    margin-top: 10px; height: 34px; border: 0; border-radius: 9px;
+    background: linear-gradient(90deg,#22c7b8,#5ab7ff); color: #06121f;
+    font-size: 13px; font-weight: 760; cursor: pointer; letter-spacing: .04em;
+  }
+  .wifi-connect:disabled { opacity: .5; }
+  .wifi-connecting { font-size: 11px; color: #8a93a3; text-align: center; margin-top: 8px; }
+
+  /* ---------- 第二页：九星灯效 ---------- */
+  .solar-system {
+    position: absolute;
+    inset: 0;
+  }
+  .orbit {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    border: 1px solid rgba(126, 182, 228, 0.14);
+    pointer-events: none;
+  }
+  .orbit-1 { width: 124px; height: 124px; }
+  .orbit-2 { width: 156px; height: 156px; }
+  .orbit-3 { width: 188px; height: 188px; }
+  .orbit-4 { width: 220px; height: 220px; }
+  .orbit-5 { width: 252px; height: 252px; border-color: rgba(126, 182, 228, 0.10); }
+  .sun {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 46px;
+    height: 46px;
+    margin: -23px 0 0 -23px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 34% 28%, #fff7e6, #ffd54f 38%, #ff8f16 72%, #a34400);
+    box-shadow: 0 0 22px #ff9d1f55, 0 0 48px #ff7e1f33, inset 0 0 0 1px rgba(255,255,255,0.16);
+    pointer-events: none;
+  }
+  .planet-ring { position: absolute; inset: 0; }
+  .planet-dot {
+    position: absolute;
+    border: none;
+    border-radius: 50%;
+    padding: 0;
+    cursor: pointer;
+    background-color: transparent;
+    outline: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 0.32s cubic-bezier(0.3, 1.4, 0.4, 1), box-shadow 0.3s ease, filter 0.3s ease;
+    box-shadow: none;
+  }
+  .planet-dot:focus, .planet-dot:focus-visible { outline: none; box-shadow: none; }
+  .planet-dot.saturn { border-radius: 0; }
+  .planet-dot.on {
+    transform: scale(1.45);
+    box-shadow: 0 0 14px 2px currentColor;
+    z-index: 3;
+  }
+  .planet-dot .planet-label {
+    position: absolute;
+    font-size: 8px;
+    font-weight: 500;
+    color: rgba(235, 242, 255, 0.55);
+    white-space: nowrap;
+    pointer-events: none;
+    transition: color 0.3s ease;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.7);
+  }
+  .planet-dot.on .planet-label { color: rgba(255,255,255,0.92); font-weight: 700; }
+  .planet-label.right { left: calc(100% + 4px); top: 50%; transform: translateY(-50%); }
+  .planet-label.bottom { top: calc(100% + 2px); left: 50%; transform: translateX(-50%); }
+  .planet-label.left { right: calc(100% + 4px); top: 50%; transform: translateY(-50%); }
+  .planet-label.top { bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); }
+  .planet-info {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 34px;
+    text-align: center;
+    pointer-events: none;
+  }
+  .planet-mode {
+    font-size: 9px;
+    font-weight: 720;
+    letter-spacing: 0.2em;
+    color: #5a6473;
+  }
+  .planet-name-row {
+    margin-top: 5px;
+    font-size: 13px;
+    font-weight: 680;
+    letter-spacing: 0.08em;
+  }
+  .planet-name-row .planet-name { color: #529cff; }
+  .planet-name-row .planet-desc {
+    margin-left: 4px;
+    font-size: 10px;
+    font-weight: 500;
+    color: #77808f;
+    letter-spacing: 0.06em;
+  }
+
+  /* ---------- 第三页：色盘 ---------- */
+  .palette-stage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 360px;
+    height: 360px;
+  }
+  .palette-stage::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 284px;
+    height: 284px;
+    border-radius: 50%;
+    background: #fff;
+    z-index: 0;
+  }
+  .wheel-hue {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(#ff5d6c, #ffcc00, #50ff50, #00ffff, #5d6cff, #ff5d6c);
+    -webkit-mask: radial-gradient(circle at center, transparent 0 62px, #000 62px 130px);
+    mask: radial-gradient(circle at center, transparent 0 62px, #000 62px 130px);
+    cursor: crosshair;
+    z-index: 1;
+  }
+  .wheel-hue-marker {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    margin: -9px 0 0 -9px;
+    border-radius: 50%;
+    background: #fff;
+    border: 2px solid rgba(11,15,22,0.35);
+    box-shadow: 0 0 0 2px rgba(255,255,255,0.8), 0 2px 5px rgba(0,0,0,0.25);
+    pointer-events: none;
+    z-index: 4;
+  }
+  .wheel-bright {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(#fff, #7f7f7f 50%, #000, #7f7f7f, #fff);
+    -webkit-mask: radial-gradient(circle at center, transparent 0 143px, #000 143px 180px);
+    mask: radial-gradient(circle at center, transparent 0 143px, #000 143px 180px);
+    cursor: crosshair;
+    z-index: 2;
+  }
+  .wheel-bright-marker {
+    position: absolute;
+    width: 34px;
+    height: 34px;
+    margin: -17px 0 0 -17px;
+    border-radius: 50%;
+    background: #1a1d24;
+    border: 2px solid #fff;
+    box-shadow: 0 0 0 2px #0b0f16, 0 2px 6px rgba(0,0,0,0.35);
+    pointer-events: none;
+    display: grid;
+    place-content: center;
+    z-index: 5;
+  }
+  .wheel-bright-marker span {
+    font-size: 9px;
+    font-weight: 760;
+    color: #fff;
+  }
+  .color-core {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    display: grid;
+    place-content: center;
+    text-align: center;
+    background: #22c7b8;
+    box-shadow: 0 0 0 3px #fff, 0 3px 10px rgba(0,0,0,0.12);
+    transition: background 0.1s linear, box-shadow 0.1s linear;
+    cursor: pointer;
+    z-index: 3;
+  }
+  .color-core:active {
+    box-shadow: 0 0 0 3px #fff, 0 0 0 8px rgba(34,199,184,0.28);
+  }
+  .color-core .hex {
+    font-size: 14px;
+    font-weight: 760;
+    letter-spacing: 0.06em;
+    transition: color 0.1s linear;
+  }
+  .color-core .sync-hint {
+    margin-top: 3px;
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    opacity: 0.72;
+  }
+
+  /* ---------- 第四页：MP3 ---------- */
+  .src-toggle {
+    position: absolute;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 12px;
+    background: #161b25;
+  }
+  .src-btn {
+    border: 0;
+    border-radius: 10px;
+    padding: 4px 14px;
+    background: transparent;
+    color: #77808f;
+    font-size: 10px;
+    font-weight: 740;
+    letter-spacing: 0.1em;
+    cursor: pointer;
+    transition: all 0.25s ease;
+  }
+  .src-btn.on { background: #2a3242; color: #e8edf5; }
+  .mp3-art {
+    position: absolute;
+    top: 88px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 112px;
+    height: 112px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, #22304a 0%, #3a2a52 50%, #21313e 100%);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    cursor: pointer;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.45), inset 0 0 0 1px rgba(255,255,255,0.08);
+  }
+  .mp3-art.playing::before {
+    content: "";
+    position: absolute;
+    inset: -40%;
+    background: conic-gradient(from 0deg, transparent 0 70%, rgba(90, 183, 255, 0.16) 82%, rgba(255, 93, 108, 0.2) 92%, transparent 100%);
+    animation: artSpin 5s linear infinite;
+  }
+  @keyframes artSpin { to { transform: rotate(1turn); } }
+  .mp3-art svg { position: relative; width: 66px; height: 66px; }
+  .mp3-title {
+    position: absolute;
+    top: 212px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 14px;
+    font-weight: 760;
+    letter-spacing: 0.06em;
+  }
+  .mp3-artist {
+    position: absolute;
+    top: 231px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 9.5px;
+    color: #77808f;
+    letter-spacing: 0.1em;
+  }
+  .mp3-progress {
+    position: absolute;
+    top: 258px;
+    left: 62px;
+    right: 62px;
+  }
+  .mp3-track { height: 4px; border-radius: 2px; background: #222936; position: relative; }
+  .mp3-track-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: 2px;
+    background: #e8edf5;
+    width: 0;
+  }
+  .mp3-times {
+    margin-top: 5px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 9px;
+    font-weight: 680;
+    color: #5a6473;
+    font-variant-numeric: tabular-nums;
+  }
+  .mp3-ctrl {
+    position: absolute;
+    top: 292px;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 30px;
+  }
+  .mp3-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 0;
+    background: transparent;
+    color: #aab4c4;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: color 0.2s ease, transform 0.2s ease;
+  }
+  .mp3-btn:hover { color: #e8edf5; }
+  .mp3-btn:active { transform: scale(0.9); }
+  .mp3-btn.play {
+    width: 50px;
+    height: 50px;
+    background: #1c2330;
+    color: #e8edf5;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.10);
+  }
+  .mp3-btn svg { width: 16px; height: 16px; display: block; }
+
+  /* ---------- 开机动画 ---------- */
+  .boot {
+    position: absolute;
+    inset: 0;
+    background: #000;
+    z-index: 20;
+    overflow: hidden;
+    transition: opacity 0.9s ease;
+  }
+  .boot.hide { opacity: 0; pointer-events: none; }
+  .boot-dial {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+  }
+  .butterfly {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 120px;
+    height: 120px;
+    margin: -60px 0 0 -60px;
+    will-change: transform, opacity;
+  }
+  .bf-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    transition: opacity 1.2s linear;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,0.45));
+    pointer-events: none;
+    animation: breathe 2.4s ease-in-out infinite alternate;
+  }
+  .butterfly.slow .bf-img { animation-duration: 3.2s; }
+  #bfColor { object-position: center; opacity: 0; animation: breatheLg 2.4s ease-in-out infinite alternate; }
+  .butterfly.slow #bfColor { animation-duration: 3.2s; }
+  @keyframes breathe {
+    0% { transform: translateY(0) scale(1); }
+    100% { transform: translateY(-3px) scale(1.02); }
+  }
+  @keyframes breatheLg {
+    0% { transform: translateY(0) scale(1.15); }
+    100% { transform: translateY(-3px) scale(1.17); }
+  }
+  .boot-glow {
+    position: absolute;
+    left: 180px;
+    top: 172px;
+    width: 150px;
+    height: 150px;
+    margin: -75px 0 0 -75px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(90,183,255,0.22) 0%, rgba(255,93,108,0.12) 45%, transparent 70%);
+    opacity: 0;
+    transition: opacity 0.8s ease;
+  }
+  .boot-skip {
+    position: absolute;
+    right: 22px;
+    bottom: 26px;
+    border: 0;
+    background: transparent;
+    color: #5a6473;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    cursor: pointer;
+    padding: 6px 10px;
+  }
+  .boot-skip:hover { color: #aab4c4; }
+  .boot-phase {
+    position: absolute;
+    left: 0;
+    bottom: 26px;
+    right: 70px;
+    text-align: center;
+    color: #3a4352;
+    font-size: 9px;
+    font-weight: 720;
+    letter-spacing: 0.24em;
+  }
+
+  /* ---------- 右栏：模拟 ---------- */
+  .sim-row {
+    display: grid;
+    grid-template-columns: 1fr 118px;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 0;
+    border-top: 1px solid var(--line-soft);
+  }
+  .sim-row:first-of-type { border-top: 0; }
+  .sim-row label { display: grid; gap: 3px; }
+  .sim-row strong { font-size: 13px; font-weight: 760; }
+  .sim-row span { color: var(--ink-faint); font-size: 11px; }
+  .sim-row output {
+    color: var(--ink-faint);
+    font-size: 12px;
+    font-weight: 740;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="range"] { width: 100%; accent-color: var(--ink); margin: 0; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .ghost-btn {
+    min-height: 38px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 720;
+    cursor: pointer;
+  }
+  .ghost-btn:hover { background: var(--paper); }
+  .ghost-btn.toggle.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+  @media (max-width: 1180px) {
+    .shell { grid-template-columns: 1fr; }
+    .stage { order: -1; }
+  }
+</style>
+</head>
+<body>
+<main class="shell">
+
+  <!-- 左栏：逐屏清单 -->
+  <aside class="panel">
+    <div>
+      <p class="label">PAPILLON Nest · Screens V1</p>
+      <h1>控制终端逐屏原型</h1>
+      <p class="caption">Waveshare ESP32-S3-Touch-LCD-1.85 · 360×360 圆屏 · 目标平台 LVGL 9。左右滑动（或键盘 ← →）切换页面。</p>
+    </div>
+    <nav class="screen-list" id="screenList"></nav>
+    <div class="notes">
+      <p class="label">本屏设计说明</p>
+      <div class="notes-body" id="notesBody"></div>
+    </div>
+    <div class="hints">
+      <p class="label">手势</p>
+      <div class="hint-row"><strong>左右滑</strong><span>页面切换（表盘 / 九星 / 色盘 / MP3）</span></div>
+      <div class="hint-row"><strong>点按行星</strong><span>切换灯效并发送到当前蝴蝶</span></div>
+      <div class="hint-row"><strong>色环拖动</strong><span>取色；圆心上下拖动调亮度</span></div>
+      <div class="hint-row"><strong>点按封面</strong><span>MP3 播放 / 暂停</span></div>
+    </div>
+  </aside>
+
+  <!-- 中栏：设备 -->
+  <section class="stage">
+    <div class="device">
+      <div class="screen" id="screen">
+        <div class="pages" id="pages">
+
+          <!-- 页 1：表盘时钟 -->
+          <div class="page" id="page-clock">
+            <svg width="360" height="360" viewBox="0 0 360 360">
+              <g id="tickGroup"></g>
+              <line id="handHour" x1="180" y1="180" x2="180" y2="106" stroke="#eef2f8" stroke-width="6" stroke-linecap="round"/>
+              <line id="handMin" x1="180" y1="180" x2="180" y2="76" stroke="#c9d2df" stroke-width="3.6" stroke-linecap="round"/>
+              <line id="handSec" x1="180" y1="196" x2="180" y2="60" stroke="#ff5d6c" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="180" cy="180" r="5.5" fill="#ff5d6c"/>
+              <circle cx="180" cy="180" r="2" fill="#0b0f16"/>
+            </svg>
+            <div class="clock-name" id="clockName">PAPILLON<b class="sfx" id="clockSuffix">· 420D9E</b></div>
+            <div class="clock-batt" id="clockBatt">
+              <span class="batt-shell"><span class="batt-fill" id="battFill" style="width:80%"></span></span>
+              <span id="battText">82%</span>
+              <span class="wifi-icon" id="wifiIcon" role="button" title="配置 Wi-Fi">
+                <svg viewBox="0 0 16 16"><path fill="currentColor" d="M8 12.6a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4ZM5.6 9.2 7 10.6a1.3 1.3 0 0 0 1.8 0l1.4-1.4a3.6 3.6 0 0 0-4.6 0ZM3 6.3 4.4 7.7a5.9 5.9 0 0 1 7.2 0L13 6.3a8.1 8.1 0 0 0-10 0Zm-2-3 1.4 1.4C3.9 7.3 12.1 7.3 14.6 4.7L16 3.3A10.3 10.3 0 0 0 .0 3.3Z"/></svg>
+              </span>
+            </div>
+            <div class="clock-metric temp">
+              <span class="m-icon" id="tempIcon"><svg viewBox="0 0 16 16"><rect x="7.2" y="1.8" width="1.6" height="7.4" rx="0.8" fill="currentColor"/><circle cx="8" cy="12" r="2.7" fill="currentColor"/></svg></span>
+              <div class="m-value" id="tempValue">26.0°</div>
+            </div>
+            <div class="clock-metric hum">
+              <span class="m-icon" id="humIcon"><svg viewBox="0 0 16 16"><path fill="currentColor" d="M8 1.4c-.2 0-.4.1-.5.3-3.7 5.4-5 7.1-5 9.1a5.5 5.5 0 0 0 11 0c0-2-1.3-3.7-5-9.1-.1-.2-.3-.3-.5-.3Zm0 13a3.5 3.5 0 0 1-3.5-3.5c0-1.2.9-2.8 3.5-6 2.6 3.2 3.5 4.8 3.5 6A3.5 3.5 0 0 1 8 14.4Z"/></svg></span>
+              <div class="m-value" id="humValue">48%</div>
+            </div>
+            <div class="clock-date" id="clockDate">8月28日 周五</div>
+          </div>
+
+          <!-- 页 2：九星灯效 -->
+          <div class="page" id="page-planets">
+            <div class="solar-system" id="solarSystem">
+              <div class="orbit orbit-1"></div>
+              <div class="orbit orbit-2"></div>
+              <div class="orbit orbit-3"></div>
+              <div class="orbit orbit-4"></div>
+              <div class="orbit orbit-5"></div>
+              <div class="sun"></div>
+              <div class="planet-ring" id="planetRing"></div>
+            </div>
+            <div class="planet-info">
+              <div class="planet-mode" id="planetMode">MODE 08</div>
+              <div class="planet-name-row">
+                <span class="planet-name" id="planetName">地球</span>
+                <span class="planet-desc" id="planetDesc">蓝色环行</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 页 3：色盘 -->
+          <div class="page" id="page-palette">
+            <div class="palette-stage" id="paletteStage">
+              <div class="wheel-hue" id="wheelHue"></div>
+              <div class="wheel-hue-marker" id="hueMarker"></div>
+              <div class="wheel-bright" id="wheelBright"></div>
+              <div class="wheel-bright-marker" id="brightMarker"><span id="brightMarkerVal">255</span></div>
+              <div class="color-core" id="colorCore">
+                <div class="hex" id="hexText">#22C7B8</div>
+                <div class="sync-hint" id="syncHint">点按同步</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 页 4：MP3 -->
+          <div class="page" id="page-mp3">
+            <div class="src-toggle">
+              <button class="src-btn on" id="srcSd" type="button">SD 卡</button>
+              <button class="src-btn" id="srcNet" type="button">在线</button>
+            </div>
+            <div class="mp3-art" id="mp3Art">
+              <svg viewBox="0 0 100 100">
+                <g class="wingL">
+                  <path d="M47 50 C30 26, 8 24, 7 40 C6 54, 28 60, 46 56 Z" fill="#ff5d6c" opacity="0.9"/>
+                  <path d="M46 60 C28 62, 16 76, 23 85 C30 92, 44 79, 47 66 Z" fill="#5ab7ff" opacity="0.85"/>
+                </g>
+                <g class="wingR">
+                  <path d="M53 50 C70 26, 92 24, 93 40 C94 54, 72 60, 54 56 Z" fill="#a64cff" opacity="0.9"/>
+                  <path d="M54 60 C72 62, 84 76, 77 85 C70 92, 56 79, 53 66 Z" fill="#22c7b8" opacity="0.85"/>
+                </g>
+                <ellipse cx="50" cy="54" rx="3.2" ry="13" fill="#dfe6f0"/>
+                <path d="M47 42 Q43 33 39 30 M53 42 Q57 33 61 30" stroke="#dfe6f0" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div class="mp3-title" id="mp3Title">蝶入</div>
+            <div class="mp3-artist" id="mp3Artist">Papillon Lumi · 1/3 · SD</div>
+            <div class="mp3-progress">
+              <div class="mp3-track"><div class="mp3-track-fill" id="mp3Fill"></div></div>
+              <div class="mp3-times"><span id="mp3Now">0:42</span><span id="mp3Total">3:12</span></div>
+            </div>
+            <div class="mp3-ctrl">
+              <button class="mp3-btn" id="btnPrev" type="button" aria-label="上一曲">
+                <svg viewBox="0 0 16 16"><path d="M3 2v12M13 2L6 8l7 6z" fill="currentColor"/></svg>
+              </button>
+              <button class="mp3-btn play" id="btnPlay" type="button" aria-label="播放">
+                <svg viewBox="0 0 16 16" id="playIcon"><path d="M4 2l10 6-10 6z" fill="currentColor"/></svg>
+              </button>
+              <button class="mp3-btn" id="btnNext" type="button" aria-label="下一曲">
+                <svg viewBox="0 0 16 16"><path d="M13 2v12M3 2l7 6-7 6z" fill="currentColor"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="page-dots" id="pageDots"></div>
+        <div class="toast" id="toast"></div>
+
+        <!-- WiFi 配置弹层 -->
+        <div class="wifi-modal" id="wifiModal">
+          <div class="wifi-head">
+            <button class="wifi-back" id="wifiBack" type="button" aria-label="返回">‹</button>
+            <div class="wifi-title">Wi-Fi 配置</div>
+            <span class="wifi-status" id="wifiStatus">未联网</span>
+          </div>
+          <div class="wifi-body">
+            <div class="wifi-list" id="wifiList"></div>
+            <div class="wifi-form" id="wifiForm" hidden>
+              <div class="wifi-ssid-pick" id="wifiSsidPick">网络</div>
+              <div class="wifi-pw-wrap">
+                <span class="wifi-pw" id="wifiPw"></span>
+                <button class="wifi-show" id="wifiShow" type="button">显示</button>
+              </div>
+              <div class="wifi-kb" id="wifiKb"></div>
+              <button class="wifi-connect" id="wifiConnect" type="button">连接</button>
+              <div class="wifi-connecting" id="wifiConnecting" hidden>正在连接…</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 开机动画 -->
+        <div class="boot" id="boot">
+          <svg class="boot-dial" id="bootDial" width="360" height="360" viewBox="0 0 360 360"></svg>
+          <div class="boot-glow" id="bootGlow"></div>
+          <div class="butterfly slow" id="butterfly">
+            <img class="bf-img" id="bfWhite" src="butterfly-white.png" alt="white butterfly">
+            <img class="bf-img" id="bfColor" src="butterfly-color.png" alt="color butterfly">
+          </div>
+          <div class="boot-phase" id="bootPhase">PAPILLON</div>
+          <button class="boot-skip" id="bootSkip" type="button">跳过 ›</button>
+        </div>
+      </div>
+    </div>
+    <p class="device-caption">ESP32-S3-Touch-LCD-1.85 · 360×360 · CST816 触摸 · RTC + 网络校时</p>
+  </section>
+
+  <!-- 右栏：模拟控制 -->
+  <aside class="panel">
+    <div>
+      <p class="label">Simulation</p>
+      <h1 style="font-size:21px;">环境与设备模拟</h1>
+    </div>
+    <div>
+      <div class="sim-row">
+        <label><strong>环境温度</strong><span>≥30° 进入温度提醒色</span></label>
+        <input id="simTemp" type="range" min="18" max="38" step="0.5" value="26">
+      </div>
+      <div class="sim-row">
+        <label><strong>环境湿度</strong><span>≥60% 进入湿度提醒色</span></label>
+        <input id="simHum" type="range" min="35" max="82" value="48">
+      </div>
+      <div class="sim-row">
+        <label><strong>电量</strong><span>中枢锂电池</span></label>
+        <input id="simBatt" type="range" min="5" max="100" value="82">
+      </div>
+      <div class="sim-row">
+        <label><strong>蝴蝶亮度</strong><span>色盘页同步显示</span></label>
+        <input id="simBright" type="range" min="0" max="100" value="80">
+      </div>
+      <div class="sim-row">
+        <label><strong>数值</strong><span id="simReadout">26.0° / 48% / 82% / 80</span></label>
+        <output id="bleBadge">BLE ✓</output>
+      </div>
+    </div>
+    <div>
+      <p class="label">开机动画</p>
+      <div class="btn-row" style="margin-top:8px;">
+        <button class="ghost-btn" id="btnReplay" type="button">重播动画</button>
+        <button class="ghost-btn" id="btnSkipBoot" type="button">跳过</button>
+      </div>
+      <p class="caption" style="margin-top:10px;">白蝶飞入 → 落表盘渐变彩蝶 → 飞出 → 首页滑入，全程 18 秒（参考蓝蝴蝶 alpha 视频）。</p>
+    </div>
+    <div>
+      <p class="label">连接</p>
+      <div class="btn-row" style="margin-top:8px;">
+        <button class="ghost-btn toggle on" id="btnBle" type="button">已连接 PAPILLON-420D9E</button>
+      </div>
+      <div class="btn-row" style="margin-top:8px;">
+        <button class="ghost-btn toggle" id="btnWifi" type="button">Wi-Fi 离线</button>
+      </div>
+      <p class="caption" style="margin-top:10px;">Wi-Fi 用于「在线」音源与 SNTP 校时；点表盘顶栏 Wi-Fi 图标可现场配网（屏上软键盘）。</p>
+    </div>
+  </aside>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ================= 数据 ================= */
+  const PLANETS = [
+    { name: "水星", color: "#a4aebc", desc: "银灰轨迹", mode: 6, r: 54, angle: 10, size: 17, img: "mercury.png", labelDir: "right" },
+    { name: "金星", color: "#ffdd9a", desc: "暖金呼吸", mode: 7, r: 68, angle: 55, size: 21, img: "venus.png", labelDir: "bottom" },
+    { name: "地球", color: "#529cff", desc: "蓝色环行", mode: 8, r: 82, angle: 100, size: 25, img: "earth.png", labelDir: "right" },
+    { name: "火星", color: "#ff6f4e", desc: "珊瑚脉冲", mode: 9, r: 96, angle: 150, size: 21, img: "mars.png", labelDir: "left" },
+    { name: "木星", color: "#ffb86f", desc: "琥珀慢行", mode: 10, r: 112, angle: 190, size: 34, img: "jupiter.png", labelDir: "left" },
+    { name: "土星", color: "#eece8e", desc: "沙金光环", mode: 11, r: 126, angle: 235, size: 30, imgW: 64, imgH: 41, img: "saturn.png", labelDir: "bottom" },
+    { name: "天王星", color: "#68e1da", desc: "青色掠过", mode: 12, r: 140, angle: 280, size: 25, img: "uranus.png", labelDir: "left" },
+    { name: "海王星", color: "#4c76ff", desc: "深蓝慢闪", mode: 13, r: 138, angle: 325, size: 23, img: "neptune.png", labelDir: "top" },
+    { name: "冥王星", color: "#be96ff", desc: "紫色微光", mode: 14, r: 140, angle: 30, size: 17, img: "pluto.png", labelDir: "right" }
+  ];
+  const TRACKS = {
+    sd: [
+      { title: "蝶入", artist: "Papillon Lumi", dur: 192 },
+      { title: "星轨漫游", artist: "Nest Radio", dur: 245 },
+      { title: "夜航信号", artist: "Lumi", dur: 168 }
+    ],
+    net: [
+      { title: "云端电台 · 晨光", artist: "在线流", dur: -1 },
+      { title: "九星歌单 · 巡游", artist: "在线流", dur: -1 }
+    ]
+  };
+  const SCREENS = [
+    { no: "00", name: "开机 · 蝶入", desc: "白蝶飞入 → 落表盘渐变彩蝶 → 飞出 → 首页滑入，18 秒" },
+    { no: "01", name: "首页 · 表盘", desc: "黑底三针表盘 + 时分刻度；左温右湿；RTC 离线 + 网络校时" },
+    { no: "02", name: "灯效 · 九星", desc: "太阳系轨道布局：太阳中心 + 九大行星实图沿轨道分布，点选切换九种灯效（mode 6–14）" },
+    { no: "03", name: "颜色 · 色盘", desc: "圆心显示选中颜色与 HEX，点按同步到蝴蝶；内环调色相，外环只调亮度" },
+    { no: "04", name: "音乐 · MP3", desc: "SD 卡 / 在线双源播放器，进度 + 上下曲切换" }
+  ];
+  const NOTES = [
+    "<p><em>时间轴</em>：0–7s 白蝶自屏外飞入（翅频快）；7–12s 落于表盘中心，翅膀由白渐变为珊瑚/薄荷/蓝紫四色；12–14.5s 彩蝶呼吸、暗刻度浮现；14.5–17s 向右上飞出；17–18s 黑场淡出、首页上滑进场。</p><p><em>实现</em>：LVGL 动画路径或 alpha 视频解码；18 秒期间触摸任意处可跳过。</p>",
+    "<p><em>结构</em>：外圈 60 刻度（12 大刻度加重）；时/分/秒三针，秒针珊瑚色带尾针。</p><p><em>信息</em>：左固定温度、右固定湿度（≥30° 粉→红、≥60% 浅蓝→深蓝，位置永不互换）；顶部设备名 + MAC 后缀与电量；6 点位日期。</p><p><em>时间源</em>：PCF85063 RTC 离线走时，联网后 SNTP 校时。</p><p><em>Wi-Fi</em>：点击顶栏 Wi-Fi 图标弹起全屏配置层（SSID 列表 + 屏上软键盘输密码），见右栏「连接」区可快捷模拟联网。</p>",
+    "<p><em>布局</em>：太阳系轨道式布局。中心为发光太阳，五条同心圆轨道从内到外分布九大行星，行星以真实影像展示（圆形裁切，土星保留完整光环）；行星带中文标签，点选后放大并发光。底部显示当前行星名、描述与 MODE 号。</p><p><em>交互</em>：点按行星即选中并发送 BLE 行星命令（0E–16）。</p><p><em>语义</em>：颜色即行星灯色，轨道半径对应距离，与小程序九星命名一致。</p>",
+    "<p><em>结构</em>：圆心为当前选中颜色实心圆，显示颜色 HEX 与「点按同步」提示；向外一圈完整色相环（红→黄→绿→青→蓝→紫），最外为亮度环（白→灰→黑渐变），亮度环上带数值标记。</p><p><em>交互</em>：拖动内环改变色相（圆心颜色与 HEX 实时更新）；拖动外环只调节亮度（0–255），不改变颜色；点按圆心把当前颜色同步到电子蝴蝶。</p><p><em>反馈</em>：松手或点按圆心发送 SET_COLOR / SET_BRIGHTNESS，顶部 toast 提示已同步。</p>",
+    "<p><em>结构</em>：顶部 SD/在线双源切换；封面 + 标题 + 进度条 + 上一曲/播放/下一曲。</p><p><em>交互</em>：点按封面播放/暂停；在线源显示直播流（无总时长）。</p><p><em>实现</em>：SD 经 SPI 加载 MP3；在线经 Wi-Fi HTTP 流；音频走板载 PCM5101。</p>"
+  ];
+
+  const state = {
+    page: 0,
+    temp: 26, humidity: 48, battery: 82, ble: true,
+    brightness: 80, hue: 174, brightAngle: 0,
+    planet: 2,
+    wifi: false, ssid: "",
+    mp3: { source: "sd", track: 0, playing: false, pos: 42 }
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  /* ================= WiFi ================= */
+  const WIFI_NETS = [
+    { ssid: "Papillon_Studio", rssi: -42, sec: true },
+    { ssid: "HomeMesh_5G", rssi: -55, sec: true },
+    { ssid: "TP-LINK_8888", rssi: -63, sec: true },
+    { ssid: "Free_WiFi", rssi: -70, sec: false },
+    { ssid: "ChinaNet-4G", rssi: -78, sec: true }
+  ];
+  const KB_ALPHA = [
+    ["q","w","e","r","t","y","u","i","o","p"],
+    ["a","s","d","f","g","h","j","k","l"],
+    ["⇧","z","x","c","v","b","n","m","⌫"],
+    ["123",",","␣",".","@"]
+  ];
+  const KB_NUM = [
+    ["1","2","3","4","5","6","7","8","9","0"],
+    ["-","/","?",":","(",")","$","&","!","\""],
+    ["#","%","_",".",",","'","*","=","⌫"],
+    ["abc","@","␣","+"]
+  ];
+  function barsFor(rssi) {
+    const n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -75 ? 2 : 1;
+    return [1,2,3,4].map(i => `<i class="${i <= n ? "lit" : ""}"></i>`).join("");
+  }
+  function renderWifi() {
+    const ic = $("wifiIcon");
+    ic.classList.toggle("on", state.wifi);
+    const st = $("wifiStatus");
+    if (state.wifi) { st.textContent = state.ssid || "已联网"; st.classList.add("on"); }
+    else { st.textContent = "未联网"; st.classList.remove("on"); }
+    $("btnWifi").classList.toggle("on", state.wifi);
+    $("btnWifi").textContent = state.wifi ? `已连接 ${state.ssid || ""}` : "Wi-Fi 离线";
+  }
+  function openWifi() {
+    $("wifiModal").classList.add("open");
+    showWifiList();
+    renderWifi();
+  }
+  function closeWifi() { $("wifiModal").classList.remove("open"); }
+  function showWifiList() {
+    $("wifiForm").hidden = true;
+    $("wifiList").hidden = false;
+    const list = $("wifiList");
+    list.innerHTML = WIFI_NETS.map((n, i) => `
+      <button class="wifi-item ${state.wifi && n.ssid === state.ssid ? "cur" : ""}" data-i="${i}" type="button">
+        <span class="wifi-bars">${barsFor(n.rssi)}</span>
+        <span class="wifi-ssid">${n.ssid}</span>
+        ${n.sec ? '<span class="wifi-lock">🔒</span>' : ""}
+      </button>`).join("");
+    list.querySelectorAll(".wifi-item").forEach(b => {
+      b.addEventListener("click", () => { wifiTarget = WIFI_NETS[+b.dataset.i]; openPassword(wifiTarget); });
+    });
+  }
+  let wifiTarget = null, kbShift = false, kbNum = false, showPw = false;
+  function openPassword(net) {
+    $("wifiList").hidden = true;
+    $("wifiForm").hidden = false;
+    $("wifiSsidPick").textContent = net.ssid;
+    $("wifiPw").textContent = "";
+    $("wifiConnect").disabled = false;
+    $("wifiConnecting").hidden = true;
+    wifiTarget = net; kbShift = false; kbNum = false; showPw = false;
+    renderKb();
+  }
+  function renderKb() {
+    const lay = kbNum ? KB_NUM : KB_ALPHA;
+    const kb = $("wifiKb");
+    kb.innerHTML = lay.map(row => `<div class="kb-row">${row.map(k => {
+      let cls = "kb-key", label = k;
+      if (k === "␣") { cls += " space"; label = "空格"; }
+      else if (k === "123" || k === "abc") cls += " wide";
+      else if (k === "⌫") cls += " wide";
+      else if (k === "⇧") cls += " wide";
+      const ch = (kbShift && k.length === 1 && /[a-z]/.test(k)) ? k.toUpperCase() : label;
+      return `<button class="${cls}" data-k="${k}" type="button">${ch}</button>`;
+    }).join("")}</div>`).join("");
+    kb.querySelectorAll("button").forEach(b => b.addEventListener("click", () => onKey(b.dataset.k)));
+  }
+  function onKey(k) {
+    const pw = $("wifiPw");
+    if (k === "⌫") { pw.textContent = pw.textContent.slice(0, -1); }
+    else if (k === "⇧") { kbShift = !kbShift; renderKb(); }
+    else if (k === "123" || k === "abc") { kbNum = !kbNum; kbShift = false; renderKb(); }
+    else if (k === "␣") { pw.textContent += " "; }
+    else if (k === " ") { pw.textContent += " "; }
+    else { pw.textContent += (kbShift && k.length === 1 && /[a-z]/.test(k)) ? k.toUpperCase() : k; if (kbShift && /[a-z]/.test(k)) { kbShift = false; renderKb(); } }
+    $("wifiConnect").disabled = pw.textContent.length === 0;
+  }
+  function doConnect() {
+    if (!wifiTarget) return;
+    $("wifiConnect").disabled = true;
+    $("wifiConnecting").hidden = false;
+    setTimeout(() => {
+      state.wifi = true; state.ssid = wifiTarget.ssid;
+      renderWifi();
+      closeWifi();
+      toast(`Wi-Fi 已连接 · ${state.ssid}`);
+    }, 900);
+  }
+  $("wifiIcon").addEventListener("click", openWifi);
+  $("wifiBack").addEventListener("click", () => { if (!$("wifiForm").hidden) showWifiList(); else closeWifi(); });
+  $("wifiConnect").addEventListener("click", doConnect);
+  $("wifiShow").addEventListener("click", () => {
+    showPw = !showPw; const pw = $("wifiPw");
+    pw.textContent = showPw ? "•".repeat(pw.textContent.length) : pw.textContent;
+  });
+  $("wifiModal").addEventListener("pointerdown", e => e.stopPropagation());
+  $("btnWifi").addEventListener("click", () => {
+    if (state.wifi) { state.wifi = false; state.ssid = ""; }
+    else { state.wifi = true; state.ssid = state.ssid || "Papillon_Studio"; }
+    renderWifi();
+    toast(state.wifi ? `Wi-Fi 已连接 · ${state.ssid}` : "Wi-Fi 已断开");
+  });
+
+  const pagesEl = $("pages"), screenEl = $("screen");
+
+  /* ================= 工具 ================= */
+  function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+  function mixHex(c1, c2, r) {
+    const p = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+    const a = p(c1), b = p(c2);
+    return "#" + a.map((v, i) => Math.round(v + (b[i] - v) * r).toString(16).padStart(2, "0")).join("");
+  }
+  function hsvToHex(h, s, v) {
+    const f = (n) => {
+      const k = (n + h / 60) % 6;
+      const val = v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+      return Math.round(val * 255).toString(16).padStart(2, "0");
+    };
+    return "#" + f(5) + f(3) + f(1);
+  }
+  function tempColor(t) { return t < 30 ? "#aab4c4" : mixHex("#ff9aa5", "#e52f42", clamp((t - 30) / 8, 0, 1)); }
+  function humColor(h) { return h < 60 ? "#aab4c4" : mixHex("#7cc4ff", "#1457d9", clamp((h - 60) / 22, 0, 1)); }
+  function fmtTime(s) {
+    if (s < 0) return "直播";
+    s = Math.max(0, Math.floor(s));
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 1400);
+  }
+
+  /* ================= 表盘刻度 ================= */
+  (function buildTicks() {
+    const g = $("tickGroup"), bg = $("bootDial");
+    let html = "", bootHtml = "";
+    for (let i = 0; i < 60; i++) {
+      const major = i % 5 === 0;
+      const a = (i * 6 - 90) * Math.PI / 180;
+      const r1 = 178, r2 = major ? 160 : 166;
+      const x1 = 180 + r1 * Math.cos(a), y1 = 180 + r1 * Math.sin(a);
+      const x2 = 180 + r2 * Math.cos(a), y2 = 180 + r2 * Math.sin(a);
+      const line = `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${major ? "#9aa5b6" : "#333c4a"}" stroke-width="${major ? 3 : 1.4}" stroke-linecap="round"/>`;
+      html += line;
+      bootHtml += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#2a3240" stroke-width="${major ? 2.4 : 1}"/>`;
+    }
+    g.innerHTML = html;
+    bg.innerHTML = bootHtml;
+  })();
+
+  /* ================= 时钟 ================= */
+  function renderClock() {
+    const now = new Date();
+    const h = now.getHours() % 12 + now.getMinutes() / 60;
+    const m = now.getMinutes() + now.getSeconds() / 60;
+    const s = now.getSeconds() + now.getMilliseconds() / 1000;
+    $("handHour").setAttribute("transform", `rotate(${h * 30} 180 180)`);
+    $("handMin").setAttribute("transform", `rotate(${m * 6} 180 180)`);
+    $("handSec").setAttribute("transform", `rotate(${s * 6} 180 180)`);
+
+    const tc = tempColor(state.temp), hc = humColor(state.humidity);
+    $("tempValue").textContent = state.temp.toFixed(1) + "°";
+    $("tempValue").style.color = tc;
+    $("tempIcon").style.color = tc;
+    $("humValue").textContent = Math.round(state.humidity) + "%";
+    $("humValue").style.color = hc;
+    $("humIcon").style.color = hc;
+
+    const week = "日一二三四五六"[now.getDay()];
+    $("clockDate").textContent = `${now.getMonth() + 1}月${now.getDate()}日 周${week}`;
+
+    const batt = state.battery;
+    $("battText").textContent = Math.round(batt) + "%";
+    const bc = batt > 50 ? "#34c759" : batt > 20 ? "#f5c84c" : "#ff5d6c";
+    $("clockBatt").style.color = bc;
+    $("battFill").style.width = clamp(batt, 8, 100) + "%";
+    $("battFill").style.background = bc;
+
+    const nameEl = $("clockName");
+    nameEl.style.color = state.ble ? "#5a6473" : "#3a4350";
+    $("clockSuffix").style.color = state.ble ? "#22c7b8" : "#3a4350";
+  }
+  setInterval(renderClock, 200);
+
+  /* ================= 九星灯效 ================= */
+  (function buildPlanets() {
+    const ring = $("planetRing");
+    PLANETS.forEach((p, i) => {
+      const rad = p.angle * Math.PI / 180;
+      const x = 180 + p.r * Math.cos(rad);
+      const y = 180 + p.r * Math.sin(rad);
+      const w = p.imgW || p.size;
+      const h = p.imgH || p.size;
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "planet-dot" + (p.imgW ? " saturn" : "");
+      dot.style.left = x + "px";
+      dot.style.top = y + "px";
+      dot.style.width = w + "px";
+      dot.style.height = h + "px";
+      dot.style.margin = `-${h / 2}px 0 0 -${w / 2}px`;
+      dot.style.backgroundImage = `url('assets/planets/${p.img}?v=3')`;
+      dot.style.backgroundSize = "cover";
+      dot.style.backgroundPosition = "center";
+      dot.style.color = p.color;
+      dot.title = p.name;
+
+      // 标签方向
+      const dir = p.labelDir || "right";
+      const label = document.createElement("span");
+      label.className = "planet-label " + dir;
+      label.textContent = p.name;
+      dot.appendChild(label);
+
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (moved) return;
+        state.planet = i;
+        renderPlanets();
+        if (state.ble) toast(`灯效 · ${p.name} 已发送`);
+        else toast("未连接 · 灯效未发送");
+      });
+      ring.appendChild(dot);
+    });
+  })();
+
+  function renderPlanets() {
+    const dots = $("planetRing").children;
+    for (let i = 0; i < dots.length; i++) dots[i].classList.toggle("on", i === state.planet);
+    const p = PLANETS[state.planet];
+    $("planetMode").textContent = "MODE " + String(p.mode).padStart(2, "0");
+    $("planetName").textContent = p.name;
+    $("planetName").style.color = p.color;
+    $("planetDesc").textContent = p.desc;
+  }
+
+  /* ================= 色盘 ================= */
+  function currentHex() { return hsvToHex(state.hue, 0.82, 1); }
+  function hexLuma(hex) {
+    const v = parseInt(hex.slice(1), 16);
+    return (0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255)) / 255;
+  }
+  function renderPalette() {
+    const hex = currentHex();
+    const lit = hsvToHex(state.hue, 0.82, state.brightness / 100);
+    $("colorCore").style.background = lit;
+    $("hexText").textContent = hex.toUpperCase();
+    const ink = hexLuma(lit) > 0.55 ? "#181a20" : "#ffffff";
+    $("hexText").style.color = ink;
+    $("syncHint").style.color = ink;
+    const ba = (state.brightAngle - 90) * Math.PI / 180;
+    $("brightMarker").style.left = (180 + 161 * Math.cos(ba)) + "px";
+    $("brightMarker").style.top = (180 + 161 * Math.sin(ba)) + "px";
+    $("brightMarkerVal").textContent = Math.round(state.brightness / 100 * 255);
+    const ha = (state.hue - 90) * Math.PI / 180;
+    $("hueMarker").style.left = (180 + 96 * Math.cos(ha)) + "px";
+    $("hueMarker").style.top = (180 + 96 * Math.sin(ha)) + "px";
+  }
+  function brightnessFromAngle(angle) {
+    return clamp(Math.round(100 - Math.min(angle, 360 - angle) / 180 * 100), 0, 100);
+  }
+  function angleFromBrightness(brightness) {
+    return (1 - brightness / 100) * 180;
+  }
+  let palLock = false;
+  let palMode = null; // "bright" | "hue"
+  function palettePick(e) {
+    const r = $("paletteStage").getBoundingClientRect();
+    const dx = e.clientX - (r.left + r.width / 2);
+    const dy = e.clientY - (r.top + r.height / 2);
+    const dist = Math.hypot(dx, dy);
+    const angle = (Math.atan2(dy, dx) * 180 / Math.PI + 90 + 360) % 360;
+    if (palMode === "bright" || (palMode === null && dist >= 140 && dist <= 180)) {
+      state.brightAngle = angle;
+      state.brightness = brightnessFromAngle(angle);
+      $("simBright").value = state.brightness;
+      renderReadout();
+    } else if (palMode === "hue" || (palMode === null && dist >= 58 && dist <= 132)) {
+      state.hue = angle;
+    }
+    renderPalette();
+  }
+  $("paletteStage").addEventListener("pointerdown", (e) => {
+    e.stopPropagation(); palLock = true;
+    $("paletteStage").setPointerCapture(e.pointerId);
+    const r = $("paletteStage").getBoundingClientRect();
+    const dist = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+    palMode = dist >= 140 && dist <= 180 ? "bright" : (dist >= 58 && dist <= 132 ? "hue" : null);
+    palettePick(e);
+  });
+  $("paletteStage").addEventListener("pointermove", (e) => { if (palLock) { e.stopPropagation(); palettePick(e); } });
+  $("paletteStage").addEventListener("pointerup", (e) => {
+    palLock = false;
+    const r = $("paletteStage").getBoundingClientRect();
+    const dist = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+    if (palMode === "bright" && dist >= 140 && dist <= 180) toast(state.ble ? `亮度 ${Math.round(state.brightness / 100 * 255)} 已同步` : "未连接 · 亮度未发送");
+    if (palMode === "hue" && dist >= 58 && dist <= 132) toast(state.ble ? `颜色 ${$("hexText").textContent} 已同步` : "未连接 · 颜色未发送");
+    palMode = null;
+  });
+  $("colorCore").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const hex = $("hexText").textContent;
+    toast(state.ble ? `颜色 ${hex} 已同步到蝴蝶` : "未连接 · 颜色未发送");
+  });
+  $("simBright").addEventListener("input", (e) => {
+    state.brightness = Number(e.target.value);
+    state.brightAngle = angleFromBrightness(state.brightness);
+    renderPalette(); renderReadout();
+  });
+
+  /* ================= MP3 ================= */
+  function tracks() { return TRACKS[state.mp3.source]; }
+  function renderMp3() {
+    const t = tracks()[state.mp3.track];
+    $("srcSd").classList.toggle("on", state.mp3.source === "sd");
+    $("srcNet").classList.toggle("on", state.mp3.source === "net");
+    $("mp3Title").textContent = t.title;
+    $("mp3Artist").textContent = `${t.artist} · ${state.mp3.track + 1}/${tracks().length} · ${state.mp3.source === "sd" ? "SD" : "在线"}`;
+    const total = t.dur;
+    $("mp3Total").textContent = fmtTime(total);
+    $("mp3Now").textContent = total < 0 ? "直播" : fmtTime(state.mp3.pos);
+    $("mp3Fill").style.width = total > 0 ? clamp(state.mp3.pos / total * 100, 0, 100) + "%" : (state.mp3.playing ? "100%" : "0%");
+    $("mp3Art").classList.toggle("playing", state.mp3.playing);
+    $("playIcon").innerHTML = state.mp3.playing
+      ? '<rect x="3" y="2" width="3.4" height="12" fill="currentColor"/><rect x="9.6" y="2" width="3.4" height="12" fill="currentColor"/>'
+      : '<path d="M4 2l10 6-10 6z" fill="currentColor"/>';
+  }
+  setInterval(() => {
+    if (!state.mp3.playing) return;
+    const t = tracks()[state.mp3.track];
+    if (t.dur < 0) { state.mp3.pos += 1; }
+    else {
+      state.mp3.pos += 1;
+      if (state.mp3.pos >= t.dur) {
+        state.mp3.pos = 0;
+        state.mp3.track = (state.mp3.track + 1) % tracks().length;
+      }
+    }
+    renderMp3();
+  }, 1000);
+  $("btnPlay").addEventListener("click", (e) => { e.stopPropagation(); togglePlay(); });
+  $("mp3Art").addEventListener("click", (e) => { e.stopPropagation(); togglePlay(); });
+  function togglePlay() {
+    state.mp3.playing = !state.mp3.playing;
+    renderMp3();
+  }
+  $("btnPrev").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const n = tracks().length;
+    state.mp3.track = (state.mp3.track - 1 + n) % n;
+    state.mp3.pos = 0;
+    renderMp3(); toast("上一曲");
+  });
+  $("btnNext").addEventListener("click", (e) => {
+    e.stopPropagation();
+    state.mp3.track = (state.mp3.track + 1) % tracks().length;
+    state.mp3.pos = 0;
+    renderMp3(); toast("下一曲");
+  });
+  $("srcSd").addEventListener("click", (e) => { e.stopPropagation(); setSource("sd"); });
+  $("srcNet").addEventListener("click", (e) => { e.stopPropagation(); setSource("net"); });
+  function setSource(src) {
+    if (src === "net" && !state.wifi) { toast("未联网 · 在线音源不可用"); return; }
+    state.mp3.source = src;
+    state.mp3.track = 0;
+    state.mp3.pos = 0;
+    renderMp3();
+    toast(src === "sd" ? "音源 · SD 卡" : "音源 · 在线流");
+  }
+
+  /* ================= 页面切换 ================= */
+  function goPage(i) {
+    state.page = clamp(i, 0, 3);
+    pagesEl.style.transform = `translateX(${-360 * state.page}px)`;
+    renderDots();
+    renderScreenList();
+    renderNotes();
+  }
+  function renderDots() {
+    const d = $("pageDots");
+    if (d.children.length !== 4) {
+      d.innerHTML = "";
+      for (let i = 0; i < 4; i++) d.appendChild(document.createElement("span"));
+    }
+    for (let i = 0; i < 4; i++) d.children[i].classList.toggle("on", i === state.page);
+  }
+
+  /* ================= 滑动手势 ================= */
+  let sx = 0, sy = 0, st = 0, moved = false, tracking = false;
+  screenEl.addEventListener("pointerdown", (e) => {
+    if (palLock || booting || $("wifiModal").classList.contains("open")) return;
+    tracking = true; moved = false;
+    sx = e.clientX; sy = e.clientY; st = Date.now();
+    screenEl.classList.add("dragging");
+  });
+  screenEl.addEventListener("pointermove", (e) => {
+    if (!tracking) return;
+    if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) moved = true;
+  });
+  screenEl.addEventListener("pointerup", (e) => {
+    if (!tracking) return;
+    tracking = false;
+    screenEl.classList.remove("dragging");
+    const dx = e.clientX - sx, dy = e.clientY - sy, dt = Date.now() - st;
+    if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 900) {
+      goPage(state.page + (dx < 0 ? 1 : -1));
+    }
+  });
+  screenEl.addEventListener("pointercancel", () => { tracking = false; screenEl.classList.remove("dragging"); });
+  window.addEventListener("keydown", (e) => {
+    if (booting || $("wifiModal").classList.contains("open")) return;
+    if (e.key === "ArrowRight") goPage(state.page + 1);
+    if (e.key === "ArrowLeft") goPage(state.page - 1);
+  });
+
+  /* ================= 开机动画 ================= */
+  let booting = false, bootT0 = 0;
+  const LAND_X = 180, LAND_Y = 172;
+  function startBoot() {
+    booting = true;
+    state.page = 0;
+    pagesEl.style.transition = "none";
+    pagesEl.style.transform = "translateX(0)";
+    requestAnimationFrame(() => { pagesEl.style.transition = ""; });
+    goPage(0);
+    const boot = $("boot");
+    boot.style.display = "block";
+    boot.classList.remove("hide");
+    $("page-clock").classList.remove("arrive");
+    $("bfWhite").style.opacity = 1;
+    $("bfColor").style.opacity = 0;
+    $("bootGlow").style.opacity = 0;
+    $("bootDial").style.opacity = 0;
+    $("bootPhase").textContent = "PAPILLON";
+    bootT0 = performance.now();
+    requestAnimationFrame(bootFrame);
+  }
+  function bootFrame(now) {
+    if (!booting) return;
+    const t = (now - bootT0) / 1000;
+    const bf = $("butterfly");
+    const smooth = (p) => p * p * (3 - 2 * p);
+    let x, y, tilt = 0, scale = 1, opacity = 1;
+
+    if (t < 7) {
+      // 阶段 A：飞入（参考蓝蝴蝶 alpha 视频的弧线滑翔 + 波浪起伏）
+      const q = clamp(t / 7, 0, 1), p = smooth(q);
+      const A0 = { x: 352, y: 412 }, A1 = { x: 8, y: 96 }, A2 = { x: LAND_X, y: LAND_Y };
+      const u = 1 - p;
+      x = u*u*A0.x + 2*u*p*A1.x + p*p*A2.x;
+      y = u*u*A0.y + 2*u*p*A1.y + p*p*A2.y + 26 * Math.sin(p * 9 + 1.1) * Math.pow(1 - p, 0.7);
+      // 姿态跟随路径切线，叠加摆动
+      const dx = 2*u*(A1.x - A0.x) + 2*p*(A2.x - A1.x);
+      const dy = 2*u*(A1.y - A0.y) + 2*p*(A2.y - A1.y);
+      tilt = Math.atan2(dy, dx) * 180 / Math.PI + 90 + 16 * Math.sin(p * 11) * (1 - p);
+      // 振翅节奏：进入快、中段滑翔缓、近落点预备减速
+      let flap = 0.24 + 0.16 * Math.sin(p * 8);
+      if (p > 0.7) flap += ((p - 0.7) / 0.3) * 1.5;
+      bf.style.setProperty("--flap", clamp(flap, 0.18, 1.9).toFixed(2) + "s");
+      bf.classList.remove("slow");
+      $("bootPhase").textContent = "PAPILLON";
+    } else if (t < 12) {
+      // 阶段 B：落定 + 白→彩渐变
+      const p = clamp((t - 7) / 5, 0, 1);
+      x = LAND_X + 2.5 * Math.sin((t - 7) * 2.2);
+      y = LAND_Y + 3.5 * Math.sin((t - 7) * 2.2 + 0.5);
+      bf.classList.add("slow");
+      bf.style.removeProperty("--flap"); // 让 slow 的 2.1s 呼吸节奏生效
+      $("bfColor").style.opacity = p;
+      $("bfWhite").style.opacity = 1 - p;
+      $("bootGlow").style.opacity = p * 0.9;
+      $("bootPhase").textContent = "点亮";
+    } else if (t < 14.5) {
+      // 阶段 C：彩蝶呼吸 + 刻度浮现
+      const b = 1 + 0.05 * Math.sin((t - 12) * 2.6);
+      x = LAND_X; y = LAND_Y; scale = b;
+      $("bootDial").style.opacity = 0.55 * clamp((t - 12) / 2.5, 0, 1);
+      $("bootPhase").textContent = "PAPILLON NEST";
+    } else if (t < 17) {
+      // 阶段 D：飞出（弧线爬升，姿态跟随切线，振翅加速）
+      const q = clamp((t - 14.5) / 2.5, 0, 1), p = q * q;
+      const D0 = { x: LAND_X, y: LAND_Y }, D1 = { x: 198, y: -36 }, D2 = { x: 468, y: -118 };
+      const u = 1 - p;
+      x = u*u*D0.x + 2*u*p*D1.x + p*p*D2.x;
+      y = u*u*D0.y + 2*u*p*D1.y + p*p*D2.y;
+      const dx = 2*u*(D1.x - D0.x) + 2*p*(D2.x - D1.x);
+      const dy = 2*u*(D1.y - D0.y) + 2*p*(D2.y - D1.y);
+      tilt = Math.atan2(dy, dx) * 180 / Math.PI + 90 + 22 * Math.sin(p * 10) * (1 - p);
+      scale = 1 - 0.3 * p;
+      opacity = 1 - Math.pow(p, 2.2);
+      bf.classList.remove("slow");
+      bf.style.setProperty("--flap", (0.2 + 0.12 * p).toFixed(2) + "s");
+      $("bootPhase").textContent = "";
+    } else if (t < 18) {
+      // 阶段 E：黑场淡出
+      x = 460; y = -90; opacity = 0;
+    }
+
+    bf.style.transform = `translate(${x}px, ${y}px) rotate(${tilt}deg) scale(${scale})`;
+    bf.style.opacity = opacity;
+
+    if (t >= 18) endBoot();
+    else requestAnimationFrame(bootFrame);
+  }
+  function endBoot() {
+    booting = false;
+    $("boot").classList.add("hide");
+    setTimeout(() => { $("boot").style.display = "none"; }, 950);
+    $("page-clock").classList.add("arrive");
+    renderScreenList();
+    renderNotes();
+  }
+  $("bootSkip").addEventListener("click", (e) => { e.stopPropagation(); if (booting) endBoot(); });
+  $("btnSkipBoot").addEventListener("click", () => { if (booting) endBoot(); });
+  $("btnReplay").addEventListener("click", startBoot);
+
+  /* ================= 侧栏 ================= */
+  (function buildScreenList() {
+    const nav = $("screenList");
+    SCREENS.forEach((s, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "screen-item";
+      b.id = "nav-" + s.no.replace(/\s+/g, "");
+      b.innerHTML = `<span class="screen-no">${s.no}</span><span><strong>${s.name}</strong><span>${s.desc}</span></span>`;
+      b.addEventListener("click", () => {
+        if (i === 0) startBoot();
+        else goPage(i - 1);
+      });
+      nav.appendChild(b);
+    });
+  })();
+  function renderScreenList() {
+    const items = $("screenList").children;
+    const active = booting ? 0 : state.page + 1;
+    for (let i = 0; i < items.length; i++) items[i].classList.toggle("active", i === active);
+  }
+  function renderNotes() {
+    const i = booting ? 0 : state.page + 1;
+    $("notesBody").innerHTML = NOTES[i];
+  }
+
+  function renderReadout() {
+    $("simReadout").textContent = `${state.temp.toFixed(1)}° / ${Math.round(state.humidity)}% / ${Math.round(state.battery)}% / ${state.brightness}`;
+  }
+  $("simTemp").addEventListener("input", (e) => { state.temp = Number(e.target.value); renderReadout(); });
+  $("simHum").addEventListener("input", (e) => { state.humidity = Number(e.target.value); renderReadout(); });
+  $("simBatt").addEventListener("input", (e) => { state.battery = Number(e.target.value); renderReadout(); });
+  $("simBright").addEventListener("input", (e) => {
+    state.brightness = Number(e.target.value);
+    state.brightAngle = angleFromBrightness(state.brightness);
+    renderPalette(); renderReadout();
+  });
+  $("btnBle").addEventListener("click", () => {
+    state.ble = !state.ble;
+    $("btnBle").classList.toggle("on", state.ble);
+    $("btnBle").textContent = state.ble ? "已连接 PAPILLON-420D9E" : "已断开";
+    $("bleBadge").textContent = state.ble ? "BLE ✓" : "BLE ✗";
+    toast(state.ble ? "已连接 PAPILLON-420D9E" : "连接已断开");
+  });
+
+  /* ================= 初始化 ================= */
+  state.brightAngle = angleFromBrightness(state.brightness);
+  renderPlanets();
+  renderPalette();
+  renderMp3();
+  renderDots();
+  renderScreenList();
+  renderNotes();
+  renderWifi();
+  renderReadout();
+  startBoot();
+})();
+</script>
+</body>
+</html>

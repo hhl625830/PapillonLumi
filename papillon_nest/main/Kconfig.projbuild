@@ -13,4 +13,33 @@ menu "Papillon Nest Configuration"
         bool "Auto-connect first discovered butterfly"
         default y
 
+    config PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
+        bool "Enable Wi-Fi SNTP time sync"
+        default y
+
+    config PAPILLON_NEST_WIFI_SSID
+        string "Wi-Fi SSID for SNTP time sync"
+        default ""
+        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
+
+    config PAPILLON_NEST_WIFI_PASSWORD
+        string "Wi-Fi password for SNTP time sync"
+        default ""
+        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
+
+    config PAPILLON_NEST_WIFI_MAX_RETRY
+        int "Wi-Fi reconnect retries"
+        default 5
+        range 1 20
+        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
+
+    config PAPILLON_NEST_NTP_SERVER
+        string "NTP server"
+        default "pool.ntp.org"
+        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
+
+    config PAPILLON_NEST_TIMEZONE
+        string "POSIX timezone"
+        default "CST-8"
+
 endmenu

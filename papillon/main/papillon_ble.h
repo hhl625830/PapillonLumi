@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -11,7 +12,43 @@ extern "C" {
 
 #define PAPILLON_BLE_DEVICE_NAME "PAPILLON"
 #define PAPILLON_BLE_STATUS_VERSION 3
-#define PAPILLON_BLE_STATUS_PACKET_LEN 15
+/* Status packet layout (19 bytes):
+ *   [0]     status protocol version
+ *   [1]     mode
+ *   [2]     brightness
+ *   [3]     current_led_a
+ *   [4]     current_led_b
+ *   [5..6]  temperature_c_x100    int16 LE
+ *   [7..8]  humidity_percent_x100 uint16 LE
+ *   [9]     flags
+ *   [10..11] temperature_offset_x100 int16 LE
+ *   [12..13] humidity_offset_x100    int16 LE
+ *   [14]    env_alert_flags
+ *   [15]    wifi_status  (bitfield, see PAPILLON_BLE_WIFI_STATUS_*)  <-- added
+ *   [16]    fw_major     (firmware semver, for OTA display)          <-- added
+ *   [17]    fw_minor
+ *   [18]    fw_patch
+ * Older firmware that only sends 15 bytes is still parsed correctly — the
+ * mini program gates the new fields on packet length. */
+#define PAPILLON_BLE_STATUS_PACKET_LEN 19
+
+/* Wi-Fi configuration feedback bits reported in status packet [15].
+ * The mini program shows these so the user knows whether the butterfly's
+ * network was configured successfully without having to watch the serial log. */
+#define PAPILLON_BLE_WIFI_STATUS_CRED_RECEIVED 0x01  /* BLE credential blob fully received */
+#define PAPILLON_BLE_WIFI_STATUS_CONNECTED     0x02  /* device got IP from the AP (during OTA) */
+#define PAPILLON_BLE_WIFI_STATUS_CRED_SAVED    0x04  /* credentials persisted to NVS */
+#define PAPILLON_BLE_WIFI_STATUS_ERROR         0x08  /* last Wi-Fi attempt failed (bad creds / wrong password) */
+
+/* Read-only firmware version for OTA decisions. Layout (12 bytes):
+ *   [0..3]  version_code  uint32 LE  (monotonic build counter)
+ *   [4]     major         uint8
+ *   [5]     minor         uint8
+ *   [6]     patch         uint8
+ *   [7..8]  build         uint16 LE  (low 16 bits of version_code)
+ *   [9..11] reserved
+ * The mini program compares version_code against the OTA-server manifest. */
+#define PAPILLON_BLE_FW_VERSION_PACKET_LEN 12
 
 typedef enum {
     PAPILLON_BLE_MODE_OFF = 0,
@@ -29,6 +66,11 @@ typedef enum {
     PAPILLON_BLE_MODE_PLANET_URANUS = 12,
     PAPILLON_BLE_MODE_PLANET_NEPTUNE = 13,
     PAPILLON_BLE_MODE_PLANET_PLUTO = 14,
+    PAPILLON_BLE_MODE_COMPLEMENTARY = 15,
+    PAPILLON_BLE_MODE_SUNRISE = 16,
+    PAPILLON_BLE_MODE_SUNSET = 17,
+    PAPILLON_BLE_MODE_MUSIC = 18,
+    PAPILLON_BLE_MODE_WAVE = 19,
 } papillon_ble_mode_t;
 
 typedef enum {
@@ -54,6 +96,15 @@ typedef enum {
     PAPILLON_BLE_CMD_PLANET_URANUS = 0x14,
     PAPILLON_BLE_CMD_PLANET_NEPTUNE = 0x15,
     PAPILLON_BLE_CMD_PLANET_PLUTO = 0x16,
+    PAPILLON_BLE_CMD_SET_TEMP_WARN_C = 0x17,
+    PAPILLON_BLE_CMD_SET_HUM_WARN_PERCENT = 0x18,
+    PAPILLON_BLE_CMD_START_OTA = 0x19,
+    PAPILLON_BLE_CMD_COMPLEMENTARY = 0x1a,
+    PAPILLON_BLE_CMD_SUNRISE = 0x1b,
+    PAPILLON_BLE_CMD_SUNSET = 0x1c,
+    PAPILLON_BLE_CMD_MUSIC_MODE = 0x1d,
+    PAPILLON_BLE_CMD_MUSIC_ENERGY = 0x1e,
+    PAPILLON_BLE_CMD_WAVE = 0x1f,
 } papillon_ble_command_id_t;
 
 typedef struct {
@@ -65,6 +116,7 @@ typedef struct {
     uint8_t index;
     int16_t upper_bound_x100;
     int16_t value_x100;
+    uint8_t energy; /* MUSIC_ENERGY payload: 0-255 audio energy */
 } papillon_ble_command_t;
 
 typedef struct {
@@ -78,14 +130,46 @@ typedef struct {
     int16_t temperature_offset_x100;
     int16_t humidity_offset_x100;
     uint8_t env_alert_flags;
+    uint8_t wifi_status;     /* PAPILLON_BLE_WIFI_STATUS_* bitfield */
+    uint8_t fw_major;        /* firmware semver, for OTA display */
+    uint8_t fw_minor;
+    uint8_t fw_patch;
 } papillon_ble_status_t;
 
 typedef void (*papillon_ble_command_cb_t)(const papillon_ble_command_t *command, void *ctx);
 
+/* Decode a raw command payload. Shared by the BLE write handler and the
+ * ESP-NOW receiver so both transports accept the same bytes. */
+bool papillon_ble_parse_command(const uint8_t *data, size_t data_len, papillon_ble_command_t *command);
+
+typedef enum {
+    PAPILLON_BLE_ACK_OK = 0x00,
+    PAPILLON_BLE_ACK_LEN_ERR = 0x01,
+    PAPILLON_BLE_ACK_RANGE_ERR = 0x02,
+    PAPILLON_BLE_ACK_INVALID_CMD = 0x03,
+    PAPILLON_BLE_ACK_REJECTED = 0x04,
+    PAPILLON_BLE_ACK_NOT_READY = 0x05,
+} papillon_ble_ack_status_t;
+
+#define PAPILLON_BLE_ACK_PACKET_LEN 4
+
 esp_err_t papillon_ble_init(papillon_ble_command_cb_t command_cb, void *command_ctx);
 esp_err_t papillon_ble_notify_status(const papillon_ble_status_t *status);
+esp_err_t papillon_ble_notify_ack(uint8_t command_id, papillon_ble_ack_status_t status, uint16_t latency_ms);
 bool papillon_ble_is_connected(void);
 bool papillon_ble_is_notify_enabled(void);
+
+/* Consume the Wi-Fi credentials assembled from WIFI_CRED writes since the
+ * last call. Returns false if no complete credential blob is pending. */
+bool papillon_ble_take_wifi_credentials(char *ssid, size_t ssid_cap, char *password, size_t pass_cap);
+
+/* Called once when a complete, well-formed Wi-Fi credential blob has been
+ * received over BLE, so the app can flag "credentials received" and push a
+ * status notify immediately (the phone cannot otherwise tell whether the
+ * chunked write succeeded). `received_ok` is false when the blob has no
+ * SSID/PASSWORD separator. */
+typedef void (*papillon_ble_wifi_cred_cb_t)(bool received_ok, void *ctx);
+void papillon_ble_init_wifi_cred_cb(papillon_ble_wifi_cred_cb_t cb, void *ctx);
 
 #ifdef __cplusplus
 }

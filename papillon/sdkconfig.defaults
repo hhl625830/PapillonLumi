@@ -8,3 +8,20 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# OTA: single ota_0 slot + rollback safety net. After a successful OTA boot
+# the app calls esp_ota_mark_app_valid_cancel_rollback(); if the new image
+# fails to boot it falls back to factory.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# Allow plain http:// OTA URLs for LAN testing; production uses https.
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
+
+# Sunrise/sunset colour-temperature ramp duration (default 5 minutes).
+CONFIG_PAPILLON_SUN_DURATION_MS=2700000
+
+# ESP-NOW group control needs Wi-Fi + BLE to coexist on the same C3 radio.
+CONFIG_ESP_WIFI_ENABLED=y
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+CONFIG_ESP_WIFI_NVS_ENABLED=y
+# Modem sleep would drop ESPNOW frames; stay awake.
+CONFIG_ESP_WIFI_PS_NONE=y

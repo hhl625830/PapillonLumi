@@ -31,6 +31,10 @@
 #define CST816_GESTURE_SWIPE_RIGHT 0x04
 
 #define NEST_TOUCH_POLL_PERIOD_MS 20
+/* While a finger is down we sample faster, but not on every loop iteration:
+ * two I2C transfers per iteration flooded the bus for no extra accuracy. */
+#define NEST_TOUCH_ACTIVE_POLL_PERIOD_MS 8
+#define NEST_TOUCH_I2C_TIMEOUT_MS 20
 #define NEST_TOUCH_DEBOUNCE_MS 120
 #define NEST_TOUCH_SWIPE_MIN_PX 36
 #define NEST_TOUCH_MOVE_MIN_PX 2
@@ -77,13 +81,13 @@ static void IRAM_ATTR touch_isr(void *arg)
 
 static esp_err_t touch_read_reg(uint8_t reg, uint8_t *data, size_t len)
 {
-    return i2c_master_transmit_receive(s_touch_dev, &reg, 1, data, len, 100);
+    return i2c_master_transmit_receive(s_touch_dev, &reg, 1, data, len, NEST_TOUCH_I2C_TIMEOUT_MS);
 }
 
 static esp_err_t touch_write_reg(uint8_t reg, uint8_t value)
 {
     uint8_t payload[2] = { reg, value };
-    return i2c_master_transmit(s_touch_dev, payload, sizeof(payload), 100);
+    return i2c_master_transmit(s_touch_dev, payload, sizeof(payload), NEST_TOUCH_I2C_TIMEOUT_MS);
 }
 
 static esp_err_t read_touch_gesture(uint8_t *gesture)
@@ -290,7 +294,8 @@ bool nest_touch_poll(nest_touch_event_t *event)
     }
 
     int64_t now_ms = esp_timer_get_time() / 1000;
-    if (!s_touch_irq && now_ms - s_last_poll_ms < NEST_TOUCH_POLL_PERIOD_MS) {
+    uint32_t min_gap_ms = s_pressed ? NEST_TOUCH_ACTIVE_POLL_PERIOD_MS : NEST_TOUCH_POLL_PERIOD_MS;
+    if (!s_touch_irq && now_ms - s_last_poll_ms < min_gap_ms) {
         return false;
     }
     s_touch_irq = false;
@@ -317,7 +322,7 @@ bool nest_touch_poll(nest_touch_event_t *event)
             s_pressed = true;
             s_down_ms = now_ms;
             reset_trace(sample.x, sample.y);
-            ESP_LOGI(TAG, "touch down x=%u y=%u points=%u", sample.x, sample.y, sample.points);
+            ESP_LOGD(TAG, "touch down x=%u y=%u points=%u", sample.x, sample.y, sample.points);
             return emit_touch_event(event, NEST_TOUCH_EVENT_DOWN, sample.x, sample.y, sample.points, now_ms);
         } else {
             update_trace(sample.x, sample.y);
@@ -368,9 +373,17 @@ bool nest_touch_poll(nest_touch_event_t *event)
         return false;
     }
 
+    nest_touch_event_type_t release_swipe = NEST_TOUCH_EVENT_NONE;
+    if (!s_swipe_emitted) {
+        release_swipe = classify_swipe();
+    }
+
     s_pressed = false;
     s_release_pending = false;
     s_swipe_emitted = false;
+    if (release_swipe != NEST_TOUCH_EVENT_NONE) {
+        return emit_touch_event(event, release_swipe, s_last_x, s_last_y, 0, now_ms);
+    }
     return emit_touch_event(event, NEST_TOUCH_EVENT_UP, s_last_x, s_last_y, 0, now_ms);
 }
 

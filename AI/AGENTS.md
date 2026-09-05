@@ -1,5 +1,27 @@
 # PAPILLON AI Engineering Guide
 
+# AGENTS.md — Embedded Firmware Rules (C / C++ / ESP‑IDF / STM32 HAL)
+
+## Core constraints
+
+1. 面向资源受限MCU：重视栈大小、内存分配、堆碎片，尽量静态分配，谨慎malloc/free。
+2. 严格遵循现有工程：ESP‑IDF组件结构、HAL调用习惯，不要自创抽象。
+3. 中断回调：中断函数简短，禁止阻塞、printf、复杂处理；长逻辑丢到任务队列。
+4. 注意时序：I2C/SPI/UART时序、电源上电顺序，避免竞争条件。
+5. 错误处理：返回值必须检查，不要忽略HAL/IDF API返回码。
+6. 避免无限阻塞延时；优先RTOS任务、事件组、队列，少用while(1)阻塞。
+
+## Modification rules
+
+- 修改最小化，不要全盘重写驱动；复用现有驱动代码。
+- 新增宏、类型、函数放在合适头文件，保持头文件保护宏。
+- 编译后检查警告，尽量消除新引入warning。
+- 不要随意修改CMakeLists除非任务明确需要。
+
+## Deliverable
+
+改动后列出：修改文件、关键逻辑变更、潜在硬件风险点（时序、内存、中断）。
+
 项目编号：Project 001  
 项目定位：PAPILLON 是第一个“产品 + 技术 + 经验 + 历史”四位一体的 AI 管理工程模板。
 

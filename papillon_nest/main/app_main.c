@@ -1,25 +1,49 @@
 #include <inttypes.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
+#include "lvgl.h"
 #include "nest_ble_central.h"
 #include "nest_device_store.h"
+#include "nest_espnow.h"
+#include "nest_lcd.h"
+#include "nest_player.h"
+#include "nest_sd.h"
+#include "nest_audio.h"
+#include "nest_time.h"
 #include "nest_touch.h"
 #include "nest_ui.h"
+#include "nest_wifi.h"
+#include "nest_wifi_ui.h"
 
 static const char *TAG = "papillon_nest";
 
-#define NEST_MAIN_LOOP_PERIOD_MS 20
+/* The loop only samples the touch controller now; event dispatch happens on the
+ * LVGL task. Keep it quicker than the touch poll gate so sampling is not delayed. */
+#define NEST_MAIN_LOOP_PERIOD_MS 5
 #define NEST_STATUS_REFRESH_PERIOD_MS 5000
 #define NEST_TOUCH_TAP_MAX_PX 22
 #define NEST_TOUCH_LONG_PRESS_MS 700
 
+/* Touch samples are read on the app task (I2C, may block) and handed to the
+ * LVGL task through this queue. Dispatching inside an lv_timer means the event
+ * handler runs in the LVGL thread already holding the lock, so hit testing and
+ * rendering are serialised and a tap can never be lost to lock contention. */
+#define NEST_TOUCH_QUEUE_LEN 8
+#define NEST_TOUCH_DISPATCH_PERIOD_MS 10
+
 static bool s_brightness_dragging;
+static bool s_hue_dragging;
 static bool s_swipe_active;
+static nest_wifi_state_t s_last_wifi_state = NEST_WIFI_STATE_DISABLED;
+static QueueHandle_t s_touch_queue;
+static lv_timer_t *s_touch_dispatch_timer;
 
 static uint16_t abs_diff_u16(uint16_t a, uint16_t b)
 {
@@ -47,6 +71,11 @@ static void send_current_effect(const nest_ui_light_effect_t *effect)
         return;
     }
 
+    /* Group control: broadcast to every butterfly over ESP-NOW. */
+    if (nest_espnow_is_ready()) {
+        (void)nest_espnow_send_simple(effect->command_id);
+    }
+
     esp_err_t ret = nest_ble_central_send_current_simple(effect->command_id);
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "set current effect mode=%u command=0x%02x", effect->mode, effect->command_id);
@@ -56,28 +85,47 @@ static void send_current_effect(const nest_ui_light_effect_t *effect)
     }
 }
 
-static void send_current_color(const nest_ui_light_color_t *color)
+static void send_current_color(const nest_ui_light_color_t *color, bool from_center)
 {
     if (!color) {
         return;
     }
 
+    if (nest_espnow_is_ready()) {
+        (void)nest_espnow_send_color(color->r, color->g, color->b);
+    }
+
     esp_err_t ret = nest_ble_central_set_current_color(color->r, color->g, color->b);
     if (ret == ESP_OK) {
+        char buf[48];
+        snprintf(buf, sizeof(buf), from_center ? "颜色 #%02X%02X%02X 已同步到蝴蝶" : "颜色 #%02X%02X%02X 已同步",
+                 color->r, color->g, color->b);
+        nest_ui_show_toast(buf);
         ESP_LOGI(TAG, "set current color #%02x%02x%02x", color->r, color->g, color->b);
         request_status_if_ready();
-    } else if (ret != ESP_ERR_INVALID_STATE) {
+    } else if (ret == ESP_ERR_INVALID_STATE) {
+        nest_ui_show_toast("未连接 · 颜色未发送");
+    } else {
         ESP_LOGW(TAG, "set current color failed: %s", esp_err_to_name(ret));
     }
 }
 
 static void send_current_brightness(uint8_t brightness)
 {
+    if (nest_espnow_is_ready()) {
+        (void)nest_espnow_send_brightness(brightness);
+    }
+
     esp_err_t ret = nest_ble_central_set_current_brightness(brightness);
     if (ret == ESP_OK) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "亮度 %u 已同步", brightness);
+        nest_ui_show_toast(buf);
         ESP_LOGI(TAG, "set current brightness %u", brightness);
         request_status_if_ready();
-    } else if (ret != ESP_ERR_INVALID_STATE) {
+    } else if (ret == ESP_ERR_INVALID_STATE) {
+        nest_ui_show_toast("未连接 · 亮度未发送");
+    } else {
         ESP_LOGW(TAG, "set current brightness failed: %s", esp_err_to_name(ret));
     }
 }
@@ -88,21 +136,31 @@ static void handle_touch_event(const nest_touch_event_t *event)
         return;
     }
 
+    if (nest_wifi_ui_is_open()) {
+        (void)nest_wifi_ui_touch(event);
+        return;
+    }
+
     switch (event->type) {
     case NEST_TOUCH_EVENT_DOWN: {
         uint8_t index = 0;
-        if (nest_ui_control_at(event->x, event->y, &index) == NEST_UI_CONTROL_BRIGHTNESS) {
-            uint8_t brightness = nest_ui_brightness_from_point(event->x, event->y);
+        nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
+        if (control == NEST_UI_CONTROL_BRIGHTNESS) {
+            (void)nest_ui_brightness_from_point(event->x, event->y);
             s_brightness_dragging = true;
-            nest_ui_set_light_brightness(brightness);
+        } else if (control == NEST_UI_CONTROL_HUE) {
+            (void)nest_ui_hue_from_point(event->x, event->y);
+            s_hue_dragging = true;
         }
         break;
     }
 
     case NEST_TOUCH_EVENT_MOVE:
+        if (s_hue_dragging) {
+            (void)nest_ui_hue_from_point(event->x, event->y);
+        }
         if (s_brightness_dragging) {
-            uint8_t brightness = nest_ui_brightness_from_point(event->x, event->y);
-            nest_ui_set_light_brightness(brightness);
+            (void)nest_ui_brightness_from_point(event->x, event->y);
         }
         break;
 
@@ -110,6 +168,15 @@ static void handle_touch_event(const nest_touch_event_t *event)
         if (s_swipe_active) {
             s_swipe_active = false;
             s_brightness_dragging = false;
+            s_hue_dragging = false;
+            break;
+        }
+
+        if (s_hue_dragging) {
+            s_hue_dragging = false;
+            nest_ui_light_color_t color;
+            nest_ui_get_current_color(&color);
+            send_current_color(&color, false);
             break;
         }
 
@@ -119,19 +186,33 @@ static void handle_touch_event(const nest_touch_event_t *event)
             break;
         }
 
-        if ((nest_ui_get_page() == NEST_UI_PAGE_EFFECT || nest_ui_get_page() == NEST_UI_PAGE_COLOR) &&
-            is_tap_release(event)) {
+        if (nest_ui_get_page() == NEST_UI_PAGE_MUSIC && is_tap_release(event)) {
+            uint8_t index = 0;
+            nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
+            if (control == NEST_UI_CONTROL_MUSIC_PREV || control == NEST_UI_CONTROL_MUSIC_PLAY ||
+                control == NEST_UI_CONTROL_MUSIC_NEXT) {
+                nest_ui_handle_music_control(control);
+            }
+        } else if ((nest_ui_get_page() == NEST_UI_PAGE_EFFECT || nest_ui_get_page() == NEST_UI_PAGE_COLOR) &&
+                   is_tap_release(event)) {
             uint8_t index = 0;
             nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
             if (control == NEST_UI_CONTROL_EFFECT) {
                 send_current_effect(nest_ui_select_light_effect(index));
-            } else if (control == NEST_UI_CONTROL_COLOR) {
-                send_current_color(nest_ui_select_light_color(index));
+            } else if (control == NEST_UI_CONTROL_COLOR_SYNC) {
+                nest_ui_light_color_t color;
+                nest_ui_get_current_color(&color);
+                send_current_color(&color, true);
             } else {
                 request_status_if_ready();
                 nest_ui_show_device_snapshot();
             }
         } else if (nest_ui_get_page() == NEST_UI_PAGE_ENV && is_tap_release(event)) {
+            uint8_t index = 0;
+            if (nest_ui_control_at(event->x, event->y, &index) == NEST_UI_CONTROL_WIFI_CONFIG) {
+                nest_wifi_ui_open();
+                break;
+            }
             request_status_if_ready();
             nest_ui_show_device_snapshot();
         }
@@ -139,30 +220,36 @@ static void handle_touch_event(const nest_touch_event_t *event)
     }
 
     case NEST_TOUCH_EVENT_SWIPE_LEFT:
-        if (!s_brightness_dragging) {
+        if (!s_brightness_dragging && !s_hue_dragging) {
             s_swipe_active = true;
             nest_ui_next_page(1);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_RIGHT:
-        if (!s_brightness_dragging) {
+        if (!s_brightness_dragging && !s_hue_dragging) {
             s_swipe_active = true;
             nest_ui_next_page(-1);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_UP:
-        if (!s_brightness_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
+        if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
             s_swipe_active = true;
             send_current_effect(nest_ui_select_next_light_effect(1));
+        } else if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_MUSIC) {
+            s_swipe_active = true;
+            nest_ui_handle_music_control(NEST_UI_CONTROL_MUSIC_NEXT);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_DOWN:
-        if (!s_brightness_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
+        if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
             s_swipe_active = true;
             send_current_effect(nest_ui_select_next_light_effect(-1));
+        } else if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_MUSIC) {
+            s_swipe_active = true;
+            nest_ui_handle_music_control(NEST_UI_CONTROL_MUSIC_PREV);
         }
         break;
 
@@ -178,12 +265,69 @@ static void handle_touch_event(const nest_touch_event_t *event)
     }
 }
 
+/* Runs on the LVGL task inside lv_timer_handler(), so it already owns the LVGL
+ * lock: every touch event is guaranteed to be dispatched, and rendering happens
+ * right after in the same pass. */
+static void touch_dispatch_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!s_touch_queue) {
+        return;
+    }
+
+    nest_touch_event_t event;
+    bool handled = false;
+    while (xQueueReceive(s_touch_queue, &event, 0) == pdTRUE) {
+        ESP_LOGI(TAG, "dispatch: type=%s x=%u y=%u", nest_touch_event_name(event.type), event.x, event.y);
+        handle_touch_event(&event);
+        handled = true;
+    }
+
+    /* Render straight away instead of waiting for the 33 ms display refresh
+     * timer, so a keypress is visible on the very next frame. */
+    if (handled) {
+        lv_refr_now(NULL);
+    }
+}
+
+static bool post_touch_event(const nest_touch_event_t *event)
+{
+    if (!s_touch_queue || !event) {
+        return false;
+    }
+    if (xQueueSend(s_touch_queue, event, 0) == pdTRUE) {
+        ESP_LOGI(TAG, "post: type=%s x=%u y=%u", nest_touch_event_name(event->type), event->x, event->y);
+        return true;
+    }
+    /* Queue full: drop the oldest sample so the newest gesture still wins. */
+    nest_touch_event_t stale;
+    (void)xQueueReceive(s_touch_queue, &stale, 0);
+    return xQueueSend(s_touch_queue, event, 0) == pdTRUE;
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Papillon Nest V0 prototype start");
 
     nest_device_store_init();
+    ESP_ERROR_CHECK(nest_lcd_init());
     nest_ui_init();
+
+    /* Wi-Fi first: it owns netif/event loop and powers ESP-NOW + SNTP. */
+    esp_err_t wifi_ret = nest_wifi_init();
+    if (wifi_ret != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi init failed: %s; on-screen setup stays available on next boot",
+                 esp_err_to_name(wifi_ret));
+    }
+    esp_err_t espnow_ret = nest_espnow_init();
+    if (espnow_ret != ESP_OK) {
+        ESP_LOGW(TAG, "ESP-NOW init failed: %s; group control disabled", esp_err_to_name(espnow_ret));
+    }
+
+    esp_err_t time_ret = nest_time_init();
+    if (time_ret != ESP_OK) {
+        ESP_LOGW(TAG, "time init failed: %s; watch face uses system uptime fallback", esp_err_to_name(time_ret));
+    }
     nest_ui_show_boot();
 
     ESP_ERROR_CHECK(nest_ble_central_init());
@@ -192,19 +336,66 @@ void app_main(void)
         ESP_LOGW(TAG, "touch init failed: %s; UI remains display-only", esp_err_to_name(touch_ret));
     }
 
+    s_touch_queue = xQueueCreate(NEST_TOUCH_QUEUE_LEN, sizeof(nest_touch_event_t));
+    if (!s_touch_queue) {
+        ESP_LOGE(TAG, "create touch queue failed; touch stays disabled");
+    } else if (nest_lcd_lock(1000)) {
+        s_touch_dispatch_timer = lv_timer_create(touch_dispatch_timer_cb, NEST_TOUCH_DISPATCH_PERIOD_MS, NULL);
+        if (s_touch_dispatch_timer) {
+            ESP_LOGI(TAG, "touch dispatch timer created (period %u ms)", NEST_TOUCH_DISPATCH_PERIOD_MS);
+        } else {
+            ESP_LOGE(TAG, "create touch dispatch timer failed; touch stays disabled");
+        }
+        nest_lcd_unlock();
+    } else {
+        ESP_LOGE(TAG, "LVGL lock unavailable for touch dispatch timer; touch stays disabled");
+    }
+
+    /* Audio path: ES8311 DAC + I2S + TF card, then the decode task.
+     * M1 verification: first SD track starts playing on boot. */
+    esp_err_t audio_ret = nest_audio_init();
+    if (audio_ret != ESP_OK) {
+        ESP_LOGW(TAG, "audio init failed: %s; speaker stays off", esp_err_to_name(audio_ret));
+    }
+    esp_err_t sd_ret = nest_sd_init();
+    if (sd_ret != ESP_OK) {
+        ESP_LOGW(TAG, "SD card init failed: %s; music page keeps demo visuals",
+                 esp_err_to_name(sd_ret));
+    } else if (audio_ret == ESP_OK) {
+        esp_err_t player_ret = nest_player_init();
+        if (player_ret == ESP_OK && nest_player_get_track_count() > 0) {
+            ESP_LOGI(TAG, "SD ready with %u track(s), starting playback",
+                     (unsigned)nest_player_get_track_count());
+            nest_player_play_index(0);
+        } else if (player_ret != ESP_OK) {
+            ESP_LOGW(TAG, "player init failed: %s", esp_err_to_name(player_ret));
+        } else {
+            ESP_LOGW(TAG, "no playable .mp3/.wav files in the card root");
+        }
+    }
+
     int64_t last_status_refresh_ms = 0;
     while (true) {
         nest_touch_event_t event;
         if (nest_touch_poll(&event)) {
-            handle_touch_event(&event);
+            (void)post_touch_event(&event);
         }
 
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (now_ms - last_status_refresh_ms >= NEST_STATUS_REFRESH_PERIOD_MS) {
-            nest_ui_show_device_snapshot();
+            if (nest_ui_get_page() != NEST_UI_PAGE_ENV) {
+                nest_ui_show_device_snapshot();
+            }
             (void)nest_ble_central_start_scan();
             request_status_if_ready();
             last_status_refresh_ms = now_ms;
+        }
+
+        nest_wifi_state_t wifi_state = nest_wifi_get_state();
+        if (wifi_state != s_last_wifi_state) {
+            s_last_wifi_state = wifi_state;
+            nest_ui_update_wifi_state(wifi_state == NEST_WIFI_STATE_CONNECTED);
+            ESP_LOGI(TAG, "Wi-Fi state: %d", (int)wifi_state);
         }
 
         vTaskDelay(pdMS_TO_TICKS(NEST_MAIN_LOOP_PERIOD_MS));

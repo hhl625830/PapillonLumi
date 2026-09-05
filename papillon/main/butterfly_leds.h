@@ -20,6 +20,14 @@ esp_err_t butterfly_leds_show(const rgb_t group_a[BOARD_WS2812_LEDS_PER_GROUP],
 esp_err_t butterfly_leds_clear(void);
 rgb_t butterfly_leds_hsv(uint16_t hue, uint8_t saturation, uint8_t value);
 
+/* Self-heal: release both RMT TX channels + encoders and re-initialize.
+ * Called when a bounded transmit timeout is hit, so a stuck RMT peripheral
+ * recovers without a full reboot. */
+esp_err_t butterfly_leds_reset(void);
+
+/* Cumulative count of transmit faults (timeouts) since boot. */
+uint32_t butterfly_leds_fault_count(void);
+
 #ifdef __cplusplus
 }
 #endif

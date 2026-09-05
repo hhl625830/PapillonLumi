@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lcd_driver/esp_lcd_st77916/esp_lcd_st77916.h"
 
@@ -29,7 +30,10 @@
 #define NEST_LCD_SPI_QUEUE_DEPTH 10
 #define NEST_LCD_SPI_CMD_BITS 32
 #define NEST_LCD_SPI_PARAM_BITS 8
-#define NEST_LCD_SPI_MAX_TRANSFER_SIZE 2048
+/* Must be at least one full LVGL draw buffer (H_RES * DRAW_BUF_LINES * 2).
+ * Anything smaller makes esp_lcd split every flush into many transactions and
+ * stall waiting for the queue, which is what made the overlay feel sluggish. */
+#define NEST_LCD_SPI_MAX_TRANSFER_SIZE (NEST_LCD_H_RES * NEST_LVGL_DRAW_BUF_LINES * 2)
 
 #define NEST_LCD_PIN_SCLK GPIO_NUM_40
 #define NEST_LCD_PIN_DATA0 GPIO_NUM_46
@@ -73,7 +77,10 @@ static esp_lcd_panel_io_handle_t s_panel_io;
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_tca9554;
 static lv_display_t *s_display;
-static _lock_t s_lvgl_lock;
+/* Recursive on purpose: touch handling now runs inside the LVGL task (already
+ * holding the lock) and calls UI helpers that lock again on their own. Espressif's
+ * esp_lvgl_port uses a recursive mutex for exactly the same reason. */
+static SemaphoreHandle_t s_lvgl_lock;
 static bool s_ready;
 
 static const st77916_lcd_init_cmd_t s_vendor_init_new[] = {
@@ -351,8 +358,13 @@ static esp_err_t init_backlight(void)
         .duty = 0,
     };
     ESP_RETURN_ON_ERROR(ledc_channel_config(&ledc_channel), TAG, "configure backlight channel failed");
-    set_backlight(NEST_LCD_BACKLIGHT_DEFAULT);
+    set_backlight(0);
     return ESP_OK;
+}
+
+void nest_lcd_set_backlight(uint8_t percent)
+{
+    set_backlight(percent);
 }
 
 static esp_err_t install_lcd_io(uint32_t pclk_hz, esp_lcd_panel_io_handle_t *io_handle)
@@ -470,9 +482,9 @@ static void lvgl_task(void *arg)
     (void)arg;
     ESP_LOGI(TAG, "LVGL task started");
     while (true) {
-        _lock_acquire(&s_lvgl_lock);
+        xSemaphoreTakeRecursive(s_lvgl_lock, portMAX_DELAY);
         uint32_t wait_ms = lv_timer_handler();
-        _lock_release(&s_lvgl_lock);
+        xSemaphoreGiveRecursive(s_lvgl_lock);
 
         wait_ms = MAX(wait_ms, NEST_LVGL_TASK_MIN_DELAY_MS);
         wait_ms = MIN(wait_ms, NEST_LVGL_TASK_MAX_DELAY_MS);
@@ -482,6 +494,11 @@ static void lvgl_task(void *arg)
 
 static esp_err_t init_lvgl(void)
 {
+    if (!s_lvgl_lock) {
+        s_lvgl_lock = xSemaphoreCreateRecursiveMutex();
+        ESP_RETURN_ON_FALSE(s_lvgl_lock, ESP_ERR_NO_MEM, TAG, "create LVGL mutex failed");
+    }
+
     lv_init();
 
     s_display = lv_display_create(NEST_LCD_H_RES, NEST_LCD_V_RES);
@@ -542,17 +559,20 @@ bool nest_lcd_ready(void)
 
 bool nest_lcd_lock(uint32_t timeout_ms)
 {
-    if (!s_ready) {
+    if (!s_ready || !s_lvgl_lock) {
         return false;
     }
-    (void)timeout_ms;
-    _lock_acquire(&s_lvgl_lock);
-    return true;
+    /* 0 keeps its historical try-lock meaning, but the lock is recursive, so a
+     * caller that already owns it can never deadlock against itself. */
+    TickType_t wait = timeout_ms == 0 ? 0 : pdMS_TO_TICKS(timeout_ms);
+    return xSemaphoreTakeRecursive(s_lvgl_lock, wait) == pdTRUE;
 }
 
 void nest_lcd_unlock(void)
 {
-    _lock_release(&s_lvgl_lock);
+    if (s_lvgl_lock) {
+        xSemaphoreGiveRecursive(s_lvgl_lock);
+    }
 }
 
 lv_display_t *nest_lcd_display(void)
@@ -566,4 +586,59 @@ esp_err_t nest_lcd_set_touch_reset(bool level)
         return ESP_ERR_INVALID_STATE;
     }
     return tca9554_set_bits(NEST_TCA9554_EXIO_TOUCH_RST, level);
+}
+
+esp_err_t nest_lcd_i2c_write_reg(uint8_t device_addr, uint8_t reg_addr, const uint8_t *data, size_t data_len)
+{
+    if (!s_i2c_bus || (!data && data_len > 0)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    i2c_master_dev_handle_t device = NULL;
+    i2c_device_config_t dev_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = device_addr,
+        .scl_speed_hz = NEST_I2C_FREQ_HZ,
+    };
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c_bus, &dev_config, &device), TAG, "add I2C device failed");
+
+    uint8_t payload[16];
+    esp_err_t ret = ESP_OK;
+    ESP_GOTO_ON_FALSE(data_len + 1 <= sizeof(payload), ESP_ERR_INVALID_SIZE, cleanup, TAG,
+                      "I2C write payload too large");
+    payload[0] = reg_addr;
+    if (data_len > 0) {
+        memcpy(&payload[1], data, data_len);
+    }
+
+    ret = i2c_master_transmit(device, payload, data_len + 1, 1000);
+
+cleanup:
+    esp_err_t rm_ret = i2c_master_bus_rm_device(device);
+    if (ret == ESP_OK && rm_ret != ESP_OK) {
+        ret = rm_ret;
+    }
+    return ret;
+}
+
+esp_err_t nest_lcd_i2c_read_reg(uint8_t device_addr, uint8_t reg_addr, uint8_t *data, size_t data_len)
+{
+    if (!s_i2c_bus || !data || data_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    i2c_master_dev_handle_t device = NULL;
+    i2c_device_config_t dev_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = device_addr,
+        .scl_speed_hz = NEST_I2C_FREQ_HZ,
+    };
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c_bus, &dev_config, &device), TAG, "add I2C device failed");
+
+    esp_err_t ret = i2c_master_transmit_receive(device, &reg_addr, 1, data, data_len, 1000);
+    esp_err_t rm_ret = i2c_master_bus_rm_device(device);
+    if (ret == ESP_OK && rm_ret != ESP_OK) {
+        ret = rm_ret;
+    }
+    return ret;
 }

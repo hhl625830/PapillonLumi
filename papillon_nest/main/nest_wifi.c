@@ -1,0 +1,462 @@
+#include "nest_wifi.h"
+
+#include <string.h>
+
+#include "esp_check.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "nvs_flash.h"
+#include "wifi_config.h"
+
+#define NEST_WIFI_NVS_NAMESPACE "nestwifi"
+#define NEST_WIFI_NVS_KEY_SSID "ssid"
+#define NEST_WIFI_NVS_KEY_PASS "pass"
+#define NEST_WIFI_CONNECTED_BIT BIT0
+#define NEST_WIFI_FAIL_BIT BIT1
+
+static const char *TAG = "nest_wifi";
+
+static EventGroupHandle_t s_wifi_events;
+static nest_wifi_state_t s_state = NEST_WIFI_STATE_DISABLED;
+static char s_active_ssid[NEST_WIFI_SSID_LEN];
+static int s_retry_count;
+static bool s_netif_ready;
+static bool s_wifi_started;
+static bool s_scan_in_flight;
+
+static void set_state(nest_wifi_state_t state)
+{
+    if (s_state == state) {
+        return;
+    }
+    s_state = state;
+    ESP_LOGI(TAG, "state -> %d", (int)state);
+}
+
+static esp_err_t init_nvs_once(void)
+{
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_RETURN_ON_ERROR(nvs_flash_erase(), TAG, "erase NVS failed");
+        ret = nvs_flash_init();
+    }
+    return ret == ESP_ERR_INVALID_STATE ? ESP_OK : ret;
+}
+
+static esp_err_t init_netif_once(void)
+{
+    if (s_netif_ready) {
+        return ESP_OK;
+    }
+
+    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "esp_netif_init failed");
+    esp_err_t ret = esp_event_loop_create_default();
+    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+        ESP_RETURN_ON_ERROR(ret, TAG, "create default event loop failed");
+    }
+
+    s_netif_ready = true;
+    return ESP_OK;
+}
+
+static bool load_credentials(char *ssid, size_t ssid_len, char *password, size_t pass_len)
+{
+    nvs_handle_t handle;
+    if (nvs_open(NEST_WIFI_NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
+        return false;
+    }
+
+    bool ok = false;
+    size_t len = ssid_len;
+    if (nvs_get_str(handle, NEST_WIFI_NVS_KEY_SSID, ssid, &len) == ESP_OK && len > 1) {
+        len = pass_len;
+        if (nvs_get_str(handle, NEST_WIFI_NVS_KEY_PASS, password, &len) == ESP_OK) {
+            ok = ssid[0] != '\0';
+        }
+    }
+    nvs_close(handle);
+    return ok;
+}
+
+static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
+{
+    (void)arg;
+
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        /* A scan disconnects first, which can surface a stale STA_START; do not
+         * auto-connect while a scan owns the radio or it re-enters the very
+         * connecting loop that makes esp_wifi_scan_start() fail forever. */
+        if (s_scan_in_flight) {
+            return;
+        }
+        (void)esp_wifi_connect();
+        return;
+    }
+
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        /* While an AP scan is in flight we deliberately disconnect and must NOT
+         * auto-reconnect: a reconnect loop holds the radio and makes
+         * esp_wifi_scan_start() fail with ESP_ERR_WIFI_STATE forever. */
+        if (s_scan_in_flight) {
+            return;
+        }
+        if (s_state == NEST_WIFI_STATE_CONNECTED) {
+            ESP_LOGW(TAG, "Wi-Fi dropped, reconnecting");
+            s_retry_count = 0;
+        }
+        if (s_retry_count < PAPILLON_WIFI_MAX_RETRY) {
+            s_retry_count++;
+            ESP_LOGI(TAG, "Wi-Fi reconnect attempt %d", s_retry_count);
+            set_state(NEST_WIFI_STATE_CONNECTING);
+            (void)esp_wifi_connect();
+        } else {
+            set_state(NEST_WIFI_STATE_FAILED);
+            if (s_wifi_events) {
+                xEventGroupSetBits(s_wifi_events, NEST_WIFI_FAIL_BIT);
+            }
+        }
+        return;
+    }
+
+    if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *event = (const ip_event_got_ip_t *)event_data;
+        ESP_LOGI(TAG, "Wi-Fi got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        s_retry_count = 0;
+        set_state(NEST_WIFI_STATE_CONNECTED);
+        if (s_wifi_events) {
+            xEventGroupSetBits(s_wifi_events, NEST_WIFI_CONNECTED_BIT);
+        }
+    }
+}
+
+static esp_err_t start_connect(const char *ssid, const char *password)
+{
+    wifi_config_t wifi_config = { 0 };
+    strlcpy((char *)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
+    strlcpy((char *)wifi_config.sta.password, password, sizeof(wifi_config.sta.password));
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+
+    strlcpy(s_active_ssid, ssid, sizeof(s_active_ssid));
+    s_retry_count = 0;
+    set_state(NEST_WIFI_STATE_CONNECTING);
+
+    if (s_wifi_started) {
+        ESP_RETURN_ON_ERROR(esp_wifi_disconnect(), TAG, "disconnect before new config failed");
+        ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wifi_config), TAG, "set Wi-Fi config failed");
+        ESP_RETURN_ON_ERROR(esp_wifi_connect(), TAG, "esp_wifi_connect failed");
+    }
+    return ESP_OK;
+}
+
+esp_err_t nest_wifi_init(void)
+{
+    if (s_wifi_started) {
+        return ESP_OK;
+    }
+
+    ESP_RETURN_ON_ERROR(init_nvs_once(), TAG, "NVS init failed");
+    ESP_RETURN_ON_ERROR(init_netif_once(), TAG, "network init failed");
+
+    s_wifi_events = xEventGroupCreate();
+    ESP_RETURN_ON_FALSE(s_wifi_events, ESP_ERR_NO_MEM, TAG, "create Wi-Fi event group failed");
+
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t wifi_init_config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_RETURN_ON_ERROR(esp_wifi_init(&wifi_init_config), TAG, "Wi-Fi init failed");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL), TAG,
+                        "register Wi-Fi handler failed");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL), TAG,
+                        "register IP handler failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "set Wi-Fi STA mode failed");
+
+    wifi_config_t wifi_config = { 0 };
+    char ssid[NEST_WIFI_SSID_LEN] = { 0 };
+    char password[NEST_WIFI_PASS_LEN] = { 0 };
+    bool have_credentials = load_credentials(ssid, sizeof(ssid), password, sizeof(password));
+    if (!have_credentials && PAPILLON_WIFI_SSID[0] != '\0') {
+        strlcpy(ssid, PAPILLON_WIFI_SSID, sizeof(ssid));
+        strlcpy(password, PAPILLON_WIFI_PASSWORD, sizeof(password));
+        have_credentials = true;
+        ESP_LOGI(TAG, "using compile-time Wi-Fi credentials (no NVS entry yet)");
+    }
+
+    if (have_credentials) {
+        strlcpy((char *)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
+        strlcpy((char *)wifi_config.sta.password, password, sizeof(wifi_config.sta.password));
+        wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+        strlcpy(s_active_ssid, ssid, sizeof(s_active_ssid));
+        set_state(NEST_WIFI_STATE_CONNECTING);
+    } else {
+        set_state(NEST_WIFI_STATE_IDLE);
+    }
+
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wifi_config), TAG, "set Wi-Fi config failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start Wi-Fi failed");
+
+    s_wifi_started = true;
+    ESP_LOGI(TAG, "Wi-Fi STA started (%s)", have_credentials ? s_active_ssid : "no credentials");
+    return ESP_OK;
+}
+
+nest_wifi_state_t nest_wifi_get_state(void)
+{
+    return s_state;
+}
+
+bool nest_wifi_is_connected(void)
+{
+    return s_state == NEST_WIFI_STATE_CONNECTED;
+}
+
+const char *nest_wifi_get_ssid(void)
+{
+    return s_active_ssid;
+}
+
+esp_err_t nest_wifi_connect(const char *ssid, const char *password)
+{
+    if (!ssid || ssid[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *pass = password ? password : "";
+
+    nvs_handle_t handle;
+    esp_err_t ret = nvs_open(NEST_WIFI_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "open NVS namespace failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    ret = nvs_set_str(handle, NEST_WIFI_NVS_KEY_SSID, ssid);
+    if (ret == ESP_OK) {
+        ret = nvs_set_str(handle, NEST_WIFI_NVS_KEY_PASS, pass);
+    }
+    if (ret == ESP_OK) {
+        ret = nvs_commit(handle);
+    }
+    nvs_close(handle);
+
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "save credentials failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    ESP_LOGI(TAG, "credentials saved for \"%s\"", ssid);
+
+    if (!s_wifi_started) {
+        ESP_RETURN_ON_ERROR(nest_wifi_init(), TAG, "late Wi-Fi init failed");
+        /* nest_wifi_init already picked up the just-saved credentials. */
+        return ESP_OK;
+    }
+    return start_connect(ssid, password ? password : "");
+}
+
+bool nest_wifi_error_is_storage(esp_err_t err)
+{
+    return err >= ESP_ERR_NVS_BASE && err < ESP_ERR_NVS_BASE + 0x100;
+}
+
+bool nest_wifi_has_saved_credentials(void)
+{
+    char ssid[NEST_WIFI_SSID_LEN] = { 0 };
+    char password[NEST_WIFI_PASS_LEN] = { 0 };
+    return load_credentials(ssid, sizeof(ssid), password, sizeof(password));
+}
+
+esp_err_t nest_wifi_forget(void)
+{
+    nvs_handle_t handle;
+    esp_err_t ret = nvs_open(NEST_WIFI_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "open NVS namespace failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    (void)nvs_erase_key(handle, NEST_WIFI_NVS_KEY_SSID);
+    (void)nvs_erase_key(handle, NEST_WIFI_NVS_KEY_PASS);
+    ret = nvs_commit(handle);
+    nvs_close(handle);
+
+    s_retry_count = PAPILLON_WIFI_MAX_RETRY; /* suppress auto reconnect */
+    s_active_ssid[0] = '\0';
+    set_state(NEST_WIFI_STATE_IDLE);
+    if (s_wifi_started) {
+        (void)esp_wifi_disconnect();
+    }
+    ESP_LOGI(TAG, "stored Wi-Fi credentials cleared");
+    return ret;
+}
+
+esp_err_t nest_wifi_disconnect(void)
+{
+    if (!s_wifi_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_retry_count = PAPILLON_WIFI_MAX_RETRY; /* suppress auto reconnect */
+    set_state(NEST_WIFI_STATE_IDLE);
+    return esp_wifi_disconnect();
+}
+
+/* Drop an incomplete UTF-8 sequence left at the end by an SSID truncation,
+ * otherwise LVGL renders a stray byte as a missing glyph (looks like mojibake). */
+static void trim_partial_utf8(char *s)
+{
+    size_t n = strlen(s);
+    while (n > 0) {
+        size_t start = n - 1;
+        while (start > 0 && ((unsigned char)s[start] & 0xC0) == 0x80) {
+            start--;
+        }
+
+        unsigned char lead = (unsigned char)s[start];
+        size_t need;
+        if ((lead & 0x80) == 0x00) {
+            need = 1;
+        } else if ((lead & 0xE0) == 0xC0) {
+            need = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+            need = 3;
+        } else if ((lead & 0xF8) == 0xF0) {
+            need = 4;
+        } else {
+            s[start] = '\0'; /* stray continuation byte */
+            n = start;
+            continue;
+        }
+
+        if (start + need == n) {
+            return; /* tail is a complete sequence */
+        }
+        s[start] = '\0';
+        n = start;
+    }
+}
+
+esp_err_t nest_wifi_scan(nest_wifi_ap_t *aps, uint8_t max, uint8_t *count)
+{
+    if (!aps || max == 0 || !count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *count = 0;
+    if (!s_wifi_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* A station stuck in a "connect -> fail -> reconnect" loop holds the radio,
+     * so esp_wifi_scan_start() fails immediately with ESP_ERR_WIFI_STATE (this
+     * is documented IDF behaviour, not a quirk). To guarantee a clean scan we
+     * must (1) suppress every auto-reconnect path and (2) wait until the driver
+     * has actually left the connecting state before starting the scan. */
+    ESP_LOGI(TAG, "scan: begin (state=%d)", (int)s_state);
+    s_scan_in_flight = true;
+
+    /* Stop any in-flight connection and, crucially, disarm the retry counter so
+     * the disconnect event does not schedule another esp_wifi_connect(). */
+    s_retry_count = PAPILLON_WIFI_MAX_RETRY;
+    (void)esp_wifi_disconnect();
+
+    /* esp_wifi_disconnect() is asynchronous: the driver stays in the connecting
+     * state until the disconnect is fully applied. Starting a scan too early is
+     * exactly the documented "scan fails because connecting" failure. Give the
+     * driver a solid beat (longer than the old 150 ms, which was too short) so
+     * it has left the connection state machine before we scan. */
+    vTaskDelay(pdMS_TO_TICKS(600));
+
+    wifi_scan_config_t scan_config = {
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time.active.min = 120,
+        .scan_time.active.max = 300,
+        .scan_time.passive = 120,
+    };
+    esp_err_t ret = esp_wifi_scan_start(&scan_config, true);
+    s_scan_in_flight = false;
+
+    /* Always try to restore the previous connection, no matter how we exit,
+     * so the watch face does not silently lose Wi-Fi after a failed scan. */
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "scan start failed: %s", esp_err_to_name(ret));
+        if (s_active_ssid[0] != '\0') {
+            s_retry_count = 0;
+            (void)esp_wifi_connect();
+        }
+        return ret;
+    }
+    ESP_LOGI(TAG, "scan: completed, reading AP list");
+
+    uint16_t ap_count = 0;
+    ret = esp_wifi_scan_get_ap_num(&ap_count);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "scan get ap num failed: %s", esp_err_to_name(ret));
+        if (s_active_ssid[0] != '\0') {
+            s_retry_count = 0;
+            (void)esp_wifi_connect();
+        }
+        return ret;
+    }
+    if (ap_count == 0) {
+        ESP_LOGI(TAG, "scan: 0 APs found");
+        if (s_active_ssid[0] != '\0') {
+            s_retry_count = 0;
+            (void)esp_wifi_connect();
+        }
+        return ESP_OK;
+    }
+    if (ap_count > 30) {
+        ap_count = 30;
+    }
+
+    wifi_ap_record_t records[30];
+    uint16_t record_count = ap_count;
+    ret = esp_wifi_scan_get_ap_records(&record_count, records);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "scan get ap records failed: %s", esp_err_to_name(ret));
+        if (s_active_ssid[0] != '\0') {
+            s_retry_count = 0;
+            (void)esp_wifi_connect();
+        }
+        return ret;
+    }
+
+    /* Records are RSSI-sorted by default; deduplicate by SSID. */
+    for (uint16_t i = 0; i < record_count && *count < max; ++i) {
+        /* ssid[33] is NUL-terminated by the driver, but a 32-byte SSID can end
+         * in the middle of a multi-byte UTF-8 character, which LVGL would
+         * render as a missing glyph. Trim that stray byte sequence. */
+        char name[NEST_WIFI_SSID_LEN];
+        strlcpy(name, (const char *)records[i].ssid, sizeof(name));
+        trim_partial_utf8(name);
+        if (name[0] == '\0') {
+            continue; /* hidden network */
+        }
+
+        bool dup = false;
+        for (uint8_t j = 0; j < *count; ++j) {
+            if (strcmp(aps[j].ssid, name) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        strlcpy(aps[*count].ssid, name, sizeof(aps[0].ssid));
+        aps[*count].rssi = records[i].rssi;
+        aps[*count].encrypted = records[i].authmode != WIFI_AUTH_OPEN;
+        (*count)++;
+    }
+
+    ESP_LOGI(TAG, "scan: found %u AP(s)", (unsigned)*count);
+
+    /* Resume a connection with the previously stored credentials if we had
+     * dropped it to scan; otherwise the watch face loses Wi-Fi until the user
+     * manually reconnects. */
+    if (s_active_ssid[0] != '\0') {
+        s_retry_count = 0;
+        (void)esp_wifi_connect();
+    }
+    return ESP_OK;
+}

@@ -42,6 +42,9 @@ typedef enum {
     NEST_PAPILLON_CMD_PLANET_URANUS = 0x14,
     NEST_PAPILLON_CMD_PLANET_NEPTUNE = 0x15,
     NEST_PAPILLON_CMD_PLANET_PLUTO = 0x16,
+    NEST_PAPILLON_CMD_MUSIC_MODE = 0x1d,
+    NEST_PAPILLON_CMD_MUSIC_ENERGY = 0x1e,
+    NEST_PAPILLON_CMD_WAVE = 0x1f,
 } nest_papillon_command_id_t;
 
 typedef struct {
@@ -62,6 +65,7 @@ bool nest_papillon_decode_status(const uint8_t *data, size_t len, nest_papillon_
 size_t nest_papillon_encode_simple_command(nest_papillon_command_id_t id, uint8_t *out, size_t out_len);
 size_t nest_papillon_encode_brightness_command(uint8_t brightness, uint8_t *out, size_t out_len);
 size_t nest_papillon_encode_color_command(uint8_t r, uint8_t g, uint8_t b, uint8_t *out, size_t out_len);
+size_t nest_papillon_encode_music_energy(uint8_t energy, uint8_t *out, size_t out_len);
 
 #ifdef __cplusplus
 }

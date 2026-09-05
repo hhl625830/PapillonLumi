@@ -7,6 +7,8 @@
 #include "esp_bit_defs.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_ota_ops.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -14,6 +16,11 @@
 #include "hdc1080.h"
 #include "nvs.h"
 #include "papillon_ble.h"
+#include "papillon_espnow.h"
+#include "papillon_events.h"
+#include "papillon_ota.h"
+#include "papillon_state.h"
+#include "papillon_wifi.h"
 #include "sdkconfig.h"
 
 #define LOOP_TICK_MS 50
@@ -25,11 +32,23 @@
 #define PLANET_FRAME_MS 90
 #define DEFAULT_FRAME_MS 80
 #define IDLE_DEFAULT_TIMEOUT_MS (5u * 60u * 1000u)
+#define SUN_DURATION_MS CONFIG_PAPILLON_SUN_DURATION_MS
 #define DEFAULT_BREATH_FRAMES 96
 #define DEFAULT_BREATH_HALF_FRAMES (DEFAULT_BREATH_FRAMES / 2)
 #define DEFAULT_BREATH_MIN_VALUE 10
 #define DEFAULT_BREATH_MAX_VALUE 96
 #define INVALID_LED_INDEX 0xff
+
+/* Music 律动 (nest -> butterfly over ESP-NOW). */
+#define MUSIC_FRAME_MS 40
+#define MUSIC_ENERGY_STALE_US (300 * 1000)
+#define MUSIC_ENERGY_FLOOR 24
+#define MUSIC_ENERGY_HUE_MAX 280
+
+/* Wave 联动 (MAC-hash phase, design doc scheme A). */
+#define WAVE_FRAME_MS 90
+#define WAVE_TAIL_LEN 3
+#define WAVE_TAIL_MIN 40
 
 #define STATUS_FLAG_SENSOR_AVAILABLE BIT0
 #define STATUS_FLAG_SENSOR_READ_OK BIT1
@@ -64,6 +83,8 @@
 #define CALIBRATION_NVS_NAMESPACE "papillon"
 #define CALIBRATION_NVS_TEMP_KEY "temp_off"
 #define CALIBRATION_NVS_HUM_KEY "hum_off"
+#define CALIBRATION_NVS_TEMP_WARN_KEY "temp_warn_c"
+#define CALIBRATION_NVS_HUM_WARN_KEY "hum_warn_pct"
 
 typedef struct {
     bool initialized;
@@ -85,10 +106,18 @@ typedef struct {
 
 static const char *TAG = "papillon_app";
 
+static void cmd_task(void *arg);
+static void render_task(void *arg);
+static void sensor_task(void *arg);
+static void notify_task(void *arg);
+static void idle_task(void *arg);
+static void ota_task(void *arg);
+
 static void render_current_mode(void);
 static uint8_t triangle_wave_u8(uint32_t frame, uint32_t frames);
 static bool set_env_color_stop(env_color_stop_t stops[ENV_COLOR_STOP_COUNT], uint8_t index, int16_t upper_bound_x100,
                                rgb_t color);
+static void check_sun_effect_timeout(void);
 
 static const rgb_t s_default_galaxy_colors[] = {
     { .r = 164, .g = 174, .b = 188 },  // Mercury
@@ -118,11 +147,15 @@ static rgb_t s_group_a[BOARD_WS2812_LEDS_PER_GROUP];
 static rgb_t s_group_b[BOARD_WS2812_LEDS_PER_GROUP];
 static QueueHandle_t s_command_queue;
 
-static papillon_ble_mode_t s_mode = PAPILLON_BLE_MODE_DEFAULT;
+/* The following state variables and env_alert_flags() helper are declared
+ * without `static` so that papillon_state.c can read them across the
+ * protocol/domain boundary. Every external consumer must go through
+ * papillon_state_snapshot() — do not access these from new code. */
+papillon_ble_mode_t s_mode = PAPILLON_BLE_MODE_DEFAULT;
 static rgb_t s_color = { .r = 255, .g = 255, .b = 255 };
-static uint8_t s_brightness = 255;
-static uint8_t s_current_led_a = INVALID_LED_INDEX;
-static uint8_t s_current_led_b = INVALID_LED_INDEX;
+uint8_t s_brightness = 255;
+uint8_t s_current_led_a = INVALID_LED_INDEX;
+uint8_t s_current_led_b = INVALID_LED_INDEX;
 static size_t s_scan_index;
 static uint16_t s_rainbow_frame;
 static uint16_t s_demo_frame;
@@ -130,6 +163,19 @@ static uint16_t s_planet_frame;
 static uint32_t s_default_frame;
 static uint32_t s_idle_elapsed_ms;
 static uint32_t s_env_alert_frame;
+static int64_t s_last_command_received_us;
+static volatile bool s_persistence_dirty;
+static int64_t s_persistence_dirty_since_us;
+static bool s_ota_in_progress;
+/* Bitfield reported to the phone via the status packet (PAPILLON_BLE_WIFI_STATUS_*).
+ * Non-static so papillon_state_snapshot() can read it. Tells the user whether the
+ * butterfly's network was configured successfully without reading the serial log. */
+uint8_t s_wifi_status = 0;
+static int64_t s_sun_transition_start_us;
+static uint8_t s_music_energy;
+static int64_t s_music_energy_rx_us;
+static uint32_t s_wave_frame;
+static uint8_t s_wave_phase;
 static env_alert_state_t s_temperature_alert = {
     .active_start_ms = -1,
 };
@@ -152,8 +198,10 @@ static bool s_sensor_filter_ready;
 static hdc1080_sample_t s_sensor_raw_sample;
 static hdc1080_sample_t s_sensor_sample;
 static hdc1080_sample_t s_sensor_calibrated_sample;
-static int16_t s_temperature_offset_x100;
-static int16_t s_humidity_offset_x100;
+int16_t s_temperature_offset_x100;
+int16_t s_humidity_offset_x100;
+static uint8_t s_temperature_warn_c = CONFIG_PAPILLON_TEMPERATURE_WARN_C;
+static uint8_t s_humidity_warn_pct = CONFIG_PAPILLON_HUMIDITY_WARN_PERCENT;
 static kalman_filter_t s_temperature_filter = {
     .process_noise = SENSOR_TEMPERATURE_KALMAN_Q,
     .measurement_noise = SENSOR_TEMPERATURE_KALMAN_R,
@@ -190,12 +238,34 @@ static esp_err_t load_calibration_offsets(void)
         ESP_LOGW(TAG, "read humidity offset failed: %s", esp_err_to_name(ret));
     }
 
+    uint8_t temperature_warn = 0;
+    ret = nvs_get_u8(handle, CALIBRATION_NVS_TEMP_WARN_KEY, &temperature_warn);
+    if (ret == ESP_OK && temperature_warn <= 100) {
+        s_temperature_warn_c = temperature_warn;
+    } else if (ret != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "read temperature warn failed: %s", esp_err_to_name(ret));
+    }
+
+    uint8_t humidity_warn = 0;
+    ret = nvs_get_u8(handle, CALIBRATION_NVS_HUM_WARN_KEY, &humidity_warn);
+    if (ret == ESP_OK && humidity_warn <= 100) {
+        s_humidity_warn_pct = humidity_warn;
+    } else if (ret != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "read humidity warn failed: %s", esp_err_to_name(ret));
+    }
+
     nvs_close(handle);
 
-    ESP_LOGI(TAG, "calibration offsets loaded: temperature=%+.2f C humidity=%+.2f %%RH",
-             (float)s_temperature_offset_x100 / 100.0f, (float)s_humidity_offset_x100 / 100.0f);
+    ESP_LOGI(TAG,
+             "calibration loaded: temperature_offset=%+.2f C humidity_offset=%+.2f %%RH temp_warn=%u C hum_warn=%u %%RH",
+             (float)s_temperature_offset_x100 / 100.0f, (float)s_humidity_offset_x100 / 100.0f,
+             (unsigned)s_temperature_warn_c, (unsigned)s_humidity_warn_pct);
     return ESP_OK;
 }
+
+/* save_calibration_offsets writes all 4 keys (temp/hum offsets and warn
+ * thresholds) in one commit, so it is reused for both calibration and
+ * threshold paths from the persistence task. */
 
 static esp_err_t save_calibration_offsets(void)
 {
@@ -208,19 +278,58 @@ static esp_err_t save_calibration_offsets(void)
         ret = nvs_set_i16(handle, CALIBRATION_NVS_HUM_KEY, s_humidity_offset_x100);
     }
     if (ret == ESP_OK) {
+        ret = nvs_set_u8(handle, CALIBRATION_NVS_TEMP_WARN_KEY, s_temperature_warn_c);
+    }
+    if (ret == ESP_OK) {
+        ret = nvs_set_u8(handle, CALIBRATION_NVS_HUM_WARN_KEY, s_humidity_warn_pct);
+    }
+    if (ret == ESP_OK) {
         ret = nvs_commit(handle);
     }
 
     nvs_close(handle);
 
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "calibration offsets saved: temperature=%+.2f C humidity=%+.2f %%RH",
-                 (float)s_temperature_offset_x100 / 100.0f, (float)s_humidity_offset_x100 / 100.0f);
+        ESP_LOGI(TAG,
+                 "calibration saved: temperature_offset=%+.2f C humidity_offset=%+.2f %%RH temp_warn=%u C hum_warn=%u %%RH",
+                 (float)s_temperature_offset_x100 / 100.0f, (float)s_humidity_offset_x100 / 100.0f,
+                 (unsigned)s_temperature_warn_c, (unsigned)s_humidity_warn_pct);
     } else {
-        ESP_LOGE(TAG, "save calibration offsets failed: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "save calibration failed: %s", esp_err_to_name(ret));
     }
 
     return ret;
+}
+
+/* Persistence task: coalesces NVS writes through a dirty flag + debounce.
+ * Runs at low priority so it never stalls BLE or LED paths. */
+#define PERSISTENCE_DEBOUNCE_US (2LL * 1000LL * 1000LL)
+#define PERSISTENCE_POLL_MS 500
+
+static void persistence_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        if (s_persistence_dirty) {
+            int64_t now_us = esp_timer_get_time();
+            if (s_persistence_dirty_since_us == 0) {
+                s_persistence_dirty_since_us = now_us;
+            } else if ((now_us - s_persistence_dirty_since_us) >= PERSISTENCE_DEBOUNCE_US) {
+                /* Single commit covers all 4 keys: temp/hum offsets +
+                 * temp/hum warn thresholds. */
+                if (save_calibration_offsets() == ESP_OK) {
+                    s_persistence_dirty = false;
+                    s_persistence_dirty_since_us = 0;
+                } else {
+                    /* Failure: keep dirty, retry next cycle. */
+                    s_persistence_dirty_since_us = now_us;
+                }
+            }
+        } else {
+            s_persistence_dirty_since_us = 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(PERSISTENCE_POLL_MS));
+    }
 }
 
 static void clear_groups(void)
@@ -247,6 +356,19 @@ static rgb_t scale_rgb_value(rgb_t color, uint8_t value)
     return color;
 }
 
+static rgb_t mix_rgb(rgb_t a, rgb_t b, uint16_t progress)
+{
+    if (progress > 1000) {
+        progress = 1000;
+    }
+    rgb_t out = {
+        .r = (uint8_t)(a.r + ((int32_t)b.r - a.r) * progress / 1000),
+        .g = (uint8_t)(a.g + ((int32_t)b.g - a.g) * progress / 1000),
+        .b = (uint8_t)(a.b + ((int32_t)b.b - a.b) * progress / 1000),
+    };
+    return out;
+}
+
 static void fill_groups(rgb_t color)
 {
     rgb_t scaled = apply_app_brightness(color);
@@ -256,6 +378,17 @@ static void fill_groups(rgb_t color)
     }
     s_current_led_a = INVALID_LED_INDEX;
     s_current_led_b = INVALID_LED_INDEX;
+}
+
+/* Additive RGB complement: red<->cyan, green<->magenta, blue<->yellow. */
+static rgb_t complementary_color(rgb_t color)
+{
+    rgb_t comp = {
+        .r = (uint8_t)(255 - color.r),
+        .g = (uint8_t)(255 - color.g),
+        .b = (uint8_t)(255 - color.b),
+    };
+    return comp;
 }
 
 static float abs_float(float value)
@@ -422,7 +555,7 @@ static void update_sensor_calibrated_sample(void)
         clamp_float(s_sensor_calibrated_sample.humidity_percent, SENSOR_MIN_HUMIDITY_PERCENT, SENSOR_MAX_HUMIDITY_PERCENT);
 }
 
-static int16_t sample_temperature_x100(void)
+int16_t sample_temperature_x100(void)
 {
     if (!s_sensor_filter_ready) {
         return 0;
@@ -437,7 +570,7 @@ static int16_t sample_temperature_x100(void)
     return (int16_t)value;
 }
 
-static uint16_t sample_humidity_x100(void)
+uint16_t sample_humidity_x100(void)
 {
     if (!s_sensor_filter_ready) {
         return 0;
@@ -456,13 +589,13 @@ static uint16_t sample_humidity_x100(void)
 static bool temperature_warning_active(void)
 {
     return s_sensor_filter_ready &&
-           s_sensor_calibrated_sample.temperature_c >= (float)CONFIG_PAPILLON_TEMPERATURE_WARN_C;
+           s_sensor_calibrated_sample.temperature_c >= (float)s_temperature_warn_c;
 }
 
 static bool humidity_warning_active(void)
 {
     return s_sensor_filter_ready &&
-           s_sensor_calibrated_sample.humidity_percent >= (float)CONFIG_PAPILLON_HUMIDITY_WARN_PERCENT;
+           s_sensor_calibrated_sample.humidity_percent >= (float)s_humidity_warn_pct;
 }
 
 static int64_t app_time_ms(void)
@@ -515,7 +648,7 @@ static bool env_alert_fast_flash_active(void)
     return alert_fast_flash_active(&s_temperature_alert) || alert_fast_flash_active(&s_humidity_alert);
 }
 
-static uint8_t env_alert_flags(void)
+uint8_t env_alert_flags(void)
 {
     uint8_t flags = 0;
 
@@ -538,9 +671,16 @@ static void update_env_alert_state(void)
 
     update_env_alert(&s_temperature_alert, temperature_warning_active(), "temperature", now);
     update_env_alert(&s_humidity_alert, humidity_warning_active(), "humidity", now);
+
+    papillon_env_alert_changed_t evt = {
+        .temperature_active = s_temperature_alert.active,
+        .humidity_active = s_humidity_alert.active,
+        .fast_flash = env_alert_fast_flash_active(),
+    };
+    esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_ENV_ALERT_CHANGED, &evt, sizeof(evt), 0);
 }
 
-static uint8_t status_flags(void)
+uint8_t status_flags(void)
 {
     uint8_t flags = 0;
 
@@ -569,29 +709,31 @@ static uint8_t status_flags(void)
     return flags;
 }
 
-static papillon_ble_status_t current_status(void)
-{
-    return (papillon_ble_status_t) {
-        .mode = s_mode,
-        .brightness = s_brightness,
-        .current_led_a = s_current_led_a,
-        .current_led_b = s_current_led_b,
-        .temperature_c_x100 = sample_temperature_x100(),
-        .humidity_percent_x100 = sample_humidity_x100(),
-        .flags = status_flags(),
-        .temperature_offset_x100 = s_temperature_offset_x100,
-        .humidity_offset_x100 = s_humidity_offset_x100,
-        .env_alert_flags = env_alert_flags(),
-    };
-}
-
 static void notify_status(void)
 {
-    papillon_ble_status_t status = current_status();
+    papillon_ble_status_t status = papillon_state_snapshot();
     esp_err_t ret = papillon_ble_notify_status(&status);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "BLE status notify failed: %s", esp_err_to_name(ret));
     }
+    esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_STATUS_NOTIFY_DUE, NULL, 0, 0);
+}
+
+/* Invoked by the BLE layer the moment a complete Wi-Fi credential blob has been
+ * received over BLE. Flags the result so the phone can show "网络已配置" (or an
+ * error) immediately, without waiting for the OTA to actually start. */
+static void wifi_cred_received_cb(bool received_ok, void *ctx)
+{
+    (void)ctx;
+
+    if (received_ok) {
+        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_CRED_RECEIVED;
+        ESP_LOGI(TAG, "Wi-Fi credentials received OK — flagging for phone");
+    } else {
+        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_ERROR;
+        ESP_LOGW(TAG, "Wi-Fi credentials malformed — flagging error for phone");
+    }
+    notify_status();
 }
 
 static void print_status(void)
@@ -632,6 +774,12 @@ static void read_sensor(void)
         s_sensor_read_ok = true;
         update_sensor_filter(&raw_sample);
         update_sensor_calibrated_sample();
+        papillon_sensor_ready_t evt = {
+            .temperature_c_x100 = sample_temperature_x100(),
+            .humidity_percent_x100 = sample_humidity_x100(),
+            .filter_ready = s_sensor_filter_ready,
+        };
+        esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_SENSOR_READY, &evt, sizeof(evt), 0);
         ESP_LOGI(TAG,
                  "HDC1080 raw=%.2f C %.2f %%RH, filtered=%.2f C %.2f %%RH, calibrated=%.2f C %.2f %%RH, delta=%.2f C %.2f %%RH",
                  s_sensor_raw_sample.temperature_c, s_sensor_raw_sample.humidity_percent, s_sensor_sample.temperature_c,
@@ -652,6 +800,24 @@ static void reset_effect_phase(void)
     s_demo_frame = 0;
     s_planet_frame = 0;
     s_default_frame = 0;
+    s_wave_frame = 0;
+    /* (Re)start any sunrise/sunset ramp from "now". Only read while in
+     * SUNRISE/SUNSET mode, so resetting it on every mode switch is harmless. */
+    s_sun_transition_start_us = esp_timer_get_time();
+}
+
+/* Hash the Wi-Fi STA MAC's last bytes into a stable 0..LEDs-per-group-1 wave
+ * phase offset. Called once after ESP-NOW (and thus Wi-Fi) is up. */
+static void init_wave_phase(void)
+{
+    uint8_t mac[6] = { 0 };
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+        s_wave_phase = 0;
+        ESP_LOGW(TAG, "read MAC failed, wave phase defaulting to 0");
+        return;
+    }
+    s_wave_phase = (uint8_t)((mac[4] + mac[5]) % BOARD_WS2812_LEDS_PER_GROUP);
+    ESP_LOGI(TAG, "wave phase=%u (mac ...%02x%02x)", (unsigned)s_wave_phase, mac[4], mac[5]);
 }
 
 static bool mode_is_planet(papillon_ble_mode_t mode)
@@ -683,6 +849,8 @@ static void set_mode(papillon_ble_mode_t mode)
 {
     if (s_mode != mode) {
         ESP_LOGI(TAG, "mode changed: %u -> %u", (unsigned)s_mode, (unsigned)mode);
+        papillon_mode_changed_t evt = { .mode = (uint8_t)mode };
+        esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_MODE_CHANGED, &evt, sizeof(evt), 0);
     }
     s_mode = mode;
     reset_effect_phase();
@@ -690,6 +858,8 @@ static void set_mode(papillon_ble_mode_t mode)
 
 static void handle_command(const papillon_ble_command_t *command)
 {
+    papillon_ble_ack_status_t ack_status = PAPILLON_BLE_ACK_OK;
+
     switch (command->id) {
     case PAPILLON_BLE_CMD_OFF:
         set_mode(PAPILLON_BLE_MODE_OFF);
@@ -716,11 +886,19 @@ static void handle_command(const papillon_ble_command_t *command)
     case PAPILLON_BLE_CMD_SET_COLOR:
         s_color = (rgb_t) { .r = command->r, .g = command->g, .b = command->b };
         set_mode(PAPILLON_BLE_MODE_FULL);
+        {
+            papillon_color_changed_t evt = { .r = s_color.r, .g = s_color.g, .b = s_color.b };
+            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_COLOR_CHANGED, &evt, sizeof(evt), 0);
+        }
         ESP_LOGI(TAG, "command SET COLOR r=%u g=%u b=%u", command->r, command->g, command->b);
         break;
 
     case PAPILLON_BLE_CMD_SET_BRIGHTNESS:
         s_brightness = command->brightness;
+        {
+            papillon_brightness_changed_t evt = { .brightness = s_brightness };
+            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_BRIGHTNESS_CHANGED, &evt, sizeof(evt), 0);
+        }
         ESP_LOGI(TAG, "command SET BRIGHTNESS %u", s_brightness);
         break;
 
@@ -738,17 +916,71 @@ static void handle_command(const papillon_ble_command_t *command)
         ESP_LOGI(TAG, "command DEFAULT");
         break;
 
+    case PAPILLON_BLE_CMD_COMPLEMENTARY:
+        set_mode(PAPILLON_BLE_MODE_COMPLEMENTARY);
+        ESP_LOGI(TAG, "command COMPLEMENTARY");
+        break;
+
+    case PAPILLON_BLE_CMD_SUNRISE:
+        set_mode(PAPILLON_BLE_MODE_SUNRISE);
+        ESP_LOGI(TAG, "command SUNRISE");
+        break;
+
+    case PAPILLON_BLE_CMD_SUNSET:
+        set_mode(PAPILLON_BLE_MODE_SUNSET);
+        ESP_LOGI(TAG, "command SUNSET");
+        break;
+
+    case PAPILLON_BLE_CMD_MUSIC_MODE:
+        set_mode(PAPILLON_BLE_MODE_MUSIC);
+        s_music_energy = 0;
+        s_music_energy_rx_us = esp_timer_get_time();
+        ESP_LOGI(TAG, "command MUSIC MODE");
+        break;
+
+    case PAPILLON_BLE_CMD_MUSIC_ENERGY:
+        /* Best-effort stream: just refresh the latest energy + timestamp.
+         * Time decay in render_music_frame falls back to the floor when the
+         * stream stops. Logged at debug level — this fires every ~80 ms. */
+        s_music_energy = command->energy;
+        s_music_energy_rx_us = esp_timer_get_time();
+        ESP_LOGD(TAG, "music energy %u", (unsigned)s_music_energy);
+        break;
+
+    case PAPILLON_BLE_CMD_WAVE:
+        set_mode(PAPILLON_BLE_MODE_WAVE);
+        ESP_LOGI(TAG, "command WAVE (phase %u)", (unsigned)s_wave_phase);
+        break;
+
     case PAPILLON_BLE_CMD_SET_TEMPERATURE_OFFSET:
         s_temperature_offset_x100 = command->value_x100;
         update_sensor_calibrated_sample();
-        save_calibration_offsets();
+        s_persistence_dirty = true;
+        {
+                papillon_calibration_changed_t evt = {
+                    .temperature_offset_x100 = s_temperature_offset_x100,
+                    .humidity_offset_x100 = s_humidity_offset_x100,
+                    .temperature_warn_c = s_temperature_warn_c,
+                    .humidity_warn_pct = s_humidity_warn_pct,
+                };
+                esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+            }
         ESP_LOGI(TAG, "command SET TEMPERATURE OFFSET %+.2f C", (float)s_temperature_offset_x100 / 100.0f);
         break;
 
     case PAPILLON_BLE_CMD_SET_HUMIDITY_OFFSET:
         s_humidity_offset_x100 = command->value_x100;
         update_sensor_calibrated_sample();
-        save_calibration_offsets();
+        s_persistence_dirty = true;
+        {
+                papillon_calibration_changed_t evt = {
+                    .temperature_offset_x100 = s_temperature_offset_x100,
+                    .humidity_offset_x100 = s_humidity_offset_x100,
+                    .temperature_warn_c = s_temperature_warn_c,
+                    .humidity_warn_pct = s_humidity_warn_pct,
+                };
+                esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+            }
         ESP_LOGI(TAG, "command SET HUMIDITY OFFSET %+.2f %%RH", (float)s_humidity_offset_x100 / 100.0f);
         break;
 
@@ -759,6 +991,7 @@ static void handle_command(const papillon_ble_command_t *command)
                      command->index, (float)command->upper_bound_x100 / 100.0f, command->r, command->g, command->b);
             render_current_mode();
         } else {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
             ESP_LOGW(TAG, "reject temperature color stop index=%u upper=%+.2f C", command->index,
                      (float)command->upper_bound_x100 / 100.0f);
         }
@@ -771,8 +1004,69 @@ static void handle_command(const papillon_ble_command_t *command)
                      command->index, (float)command->upper_bound_x100 / 100.0f, command->r, command->g, command->b);
             render_current_mode();
         } else {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
             ESP_LOGW(TAG, "reject humidity color stop index=%u upper=%+.2f %%RH", command->index,
                      (float)command->upper_bound_x100 / 100.0f);
+        }
+        break;
+
+    case PAPILLON_BLE_CMD_SET_TEMP_WARN_C:
+        if (command->brightness > 100) {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
+            ESP_LOGW(TAG, "reject temp warn C=%u (> 100)", (unsigned)command->brightness);
+            break;
+        }
+        s_temperature_warn_c = command->brightness;
+        s_persistence_dirty = true;
+        {
+            papillon_calibration_changed_t evt = {
+                .temperature_offset_x100 = s_temperature_offset_x100,
+                .humidity_offset_x100 = s_humidity_offset_x100,
+                .temperature_warn_c = s_temperature_warn_c,
+                .humidity_warn_pct = s_humidity_warn_pct,
+            };
+            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+        }
+        ESP_LOGI(TAG, "command SET TEMP WARN %u C", (unsigned)s_temperature_warn_c);
+        break;
+
+    case PAPILLON_BLE_CMD_SET_HUM_WARN_PERCENT:
+        if (command->brightness > 100) {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
+            ESP_LOGW(TAG, "reject hum warn %u %%RH (> 100)", (unsigned)command->brightness);
+            break;
+        }
+        s_humidity_warn_pct = command->brightness;
+        s_persistence_dirty = true;
+        {
+            papillon_calibration_changed_t evt = {
+                .temperature_offset_x100 = s_temperature_offset_x100,
+                .humidity_offset_x100 = s_humidity_offset_x100,
+                .temperature_warn_c = s_temperature_warn_c,
+                .humidity_warn_pct = s_humidity_warn_pct,
+            };
+            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+        }
+        ESP_LOGI(TAG, "command SET HUM WARN %u %%RH", (unsigned)s_humidity_warn_pct);
+        break;
+
+    case PAPILLON_BLE_CMD_START_OTA:
+        ESP_LOGI(TAG, "command START OTA");
+        if (s_ota_in_progress) {
+            ack_status = PAPILLON_BLE_ACK_NOT_READY;
+        } else if (!papillon_ota_configured()) {
+            ack_status = PAPILLON_BLE_ACK_NOT_READY;
+            ESP_LOGW(TAG, "OTA rejected: PAPILLON_OTA_URL is not configured");
+        } else {
+            s_ota_in_progress = true;
+            /* OTA runs on its own large-stack task so the blocking download
+             * never stalls the command / render paths. */
+            BaseType_t ota_rc = xTaskCreate(ota_task, "ota", 10240, NULL, 3, NULL);
+            if (ota_rc != pdTRUE) {
+                s_ota_in_progress = false;
+                ack_status = PAPILLON_BLE_ACK_NOT_READY;
+                ESP_LOGE(TAG, "failed to spawn OTA task");
+            }
         }
         break;
 
@@ -782,12 +1076,16 @@ static void handle_command(const papillon_ble_command_t *command)
             set_mode(planet_mode);
             ESP_LOGI(TAG, "command PLANET mode=%u", (unsigned)planet_mode);
         } else {
+            ack_status = PAPILLON_BLE_ACK_INVALID_CMD;
             ESP_LOGW(TAG, "unknown command 0x%02x", command->id);
         }
         break;
     }
 
     notify_status();
+
+    uint16_t latency_ms = (uint16_t)((esp_timer_get_time() - s_last_command_received_us) / 1000);
+    papillon_ble_notify_ack(command->id, ack_status, latency_ms);
 }
 
 static void command_cb(const papillon_ble_command_t *command, void *ctx)
@@ -798,24 +1096,24 @@ static void command_cb(const papillon_ble_command_t *command, void *ctx)
         return;
     }
 
+    s_last_command_received_us = esp_timer_get_time();
     if (xQueueSend(s_command_queue, command, 0) != pdTRUE) {
         ESP_LOGW(TAG, "command queue full, drop command 0x%02x", command->id);
     }
 }
 
-static void drain_commands(void)
-{
-    papillon_ble_command_t command = { 0 };
-
-    while (xQueueReceive(s_command_queue, &command, 0) == pdTRUE) {
-        s_idle_elapsed_ms = 0;
-        handle_command(&command);
-    }
-}
-
 static void update_idle_mode(void)
 {
-    if (s_mode == PAPILLON_BLE_MODE_DEFAULT) {
+    /* BLE 连接意味着小程序正在使用设备,禁用 idle timeout,避免固件自动切回
+     * 呼吸灯与小程序 UI 不同步。仅当手机完全断开后才允许 idle 回退。 */
+    if (papillon_ble_is_connected()) {
+        s_idle_elapsed_ms = 0;
+        return;
+    }
+
+    if (s_mode == PAPILLON_BLE_MODE_DEFAULT ||
+        s_mode == PAPILLON_BLE_MODE_SUNRISE ||
+        s_mode == PAPILLON_BLE_MODE_SUNSET) {
         s_idle_elapsed_ms = 0;
         return;
     }
@@ -830,6 +1128,23 @@ static void update_idle_mode(void)
         render_current_mode();
         notify_status();
     }
+}
+
+static void check_sun_effect_timeout(void)
+{
+    if (s_mode != PAPILLON_BLE_MODE_SUNRISE && s_mode != PAPILLON_BLE_MODE_SUNSET) {
+        return;
+    }
+
+    int64_t elapsed_us = esp_timer_get_time() - s_sun_transition_start_us;
+    if (elapsed_us < (int64_t)SUN_DURATION_MS * 1000LL) {
+        return;
+    }
+
+    ESP_LOGI(TAG, "sun effect finished after %u ms, enter default mode", (unsigned)SUN_DURATION_MS);
+    set_mode(PAPILLON_BLE_MODE_DEFAULT);
+    render_current_mode();
+    notify_status();
 }
 
 static void render_scan_frame(void)
@@ -859,6 +1174,176 @@ static void render_rainbow_frame(void)
     s_current_led_a = INVALID_LED_INDEX;
     s_current_led_b = INVALID_LED_INDEX;
     s_rainbow_frame = (s_rainbow_frame + 4) % 360;
+}
+
+static void render_complementary_frame(void)
+{
+    /* Wing A shows the chosen colour, wing B its RGB complement. Static, so
+     * it shares the FULL mode's re-render cadence. */
+    rgb_t color_a = apply_app_brightness(s_color);
+    rgb_t color_b = apply_app_brightness(complementary_color(s_color));
+
+    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        s_group_a[i] = color_a;
+        s_group_b[i] = color_b;
+    }
+
+    s_current_led_a = INVALID_LED_INDEX;
+    s_current_led_b = INVALID_LED_INDEX;
+}
+
+/* 45 min "butterfly day rhythm": sunrise wakes from deep blue to warm white;
+ * sunset retreats from gold to violet and low ember. Progress is wall-clock
+ * (esp_timer) so the ramp is smooth regardless of the LED frame cadence. */
+static void render_sun_frame(bool sunrise)
+{
+    int64_t elapsed_us = esp_timer_get_time() - s_sun_transition_start_us;
+    if (elapsed_us < 0) {
+        elapsed_us = 0;
+    }
+    uint32_t elapsed_ms = (uint32_t)(elapsed_us / 1000);
+    if (elapsed_ms > SUN_DURATION_MS) {
+        elapsed_ms = SUN_DURATION_MS;
+    }
+
+    uint32_t progress = (uint32_t)((uint64_t)elapsed_ms * 1000 / SUN_DURATION_MS);
+    uint8_t breath = triangle_wave_u8((uint32_t)(elapsed_ms / 600), 96);
+    uint8_t sparkle = triangle_wave_u8((uint32_t)(elapsed_ms / 900), 32);
+    rgb_t body;
+    rgb_t edge;
+    uint8_t body_value;
+    uint8_t edge_value;
+
+    if (sunrise) {
+        if (progress < 111) {
+            body = mix_rgb((rgb_t) { 8, 16, 42 }, (rgb_t) { 24, 34, 72 }, progress * 1000 / 111);
+            edge = body;
+            body_value = 8 + (uint8_t)((uint32_t)breath * 10 / 255);
+            edge_value = body_value;
+        } else if (progress < 333) {
+            uint16_t p = (uint16_t)((progress - 111) * 1000 / 222);
+            body = mix_rgb((rgb_t) { 24, 34, 72 }, (rgb_t) { 255, 122, 122 }, p);
+            edge = mix_rgb((rgb_t) { 255, 112, 68 }, (rgb_t) { 255, 176, 118 }, p);
+            body_value = 18 + (uint8_t)((uint32_t)p * 42 / 1000);
+            edge_value = 30 + (uint8_t)((uint32_t)breath * 30 / 255);
+        } else if (progress < 667) {
+            uint16_t p = (uint16_t)((progress - 333) * 1000 / 334);
+            body = mix_rgb((rgb_t) { 255, 122, 122 }, (rgb_t) { 255, 190, 70 }, p);
+            edge = mix_rgb((rgb_t) { 255, 176, 118 }, (rgb_t) { 255, 214, 120 }, p);
+            body_value = 60 + (uint8_t)((uint32_t)p * 90 / 1000);
+            edge_value = 80 + (uint8_t)((uint32_t)sparkle * 36 / 255);
+        } else if (progress < 889) {
+            uint16_t p = (uint16_t)((progress - 667) * 1000 / 222);
+            body = mix_rgb((rgb_t) { 255, 190, 70 }, (rgb_t) { 255, 236, 210 }, p);
+            edge = mix_rgb((rgb_t) { 255, 214, 120 }, (rgb_t) { 255, 244, 224 }, p);
+            body_value = 150 + (uint8_t)((uint32_t)p * 28 / 1000);
+            edge_value = 156 + (uint8_t)((uint32_t)breath * 22 / 255);
+        } else {
+            uint16_t p = (uint16_t)((progress - 889) * 1000 / 111);
+            body = mix_rgb((rgb_t) { 255, 236, 210 }, (rgb_t) { 255, 226, 160 }, p);
+            edge = mix_rgb((rgb_t) { 255, 244, 224 }, (rgb_t) { 255, 204, 90 }, sparkle);
+            body_value = 162;
+            edge_value = 132 + (uint8_t)((uint32_t)sparkle * 38 / 255);
+        }
+    } else {
+        if (progress < 222) {
+            body = mix_rgb((rgb_t) { 255, 236, 210 }, (rgb_t) { 255, 190, 64 }, progress * 1000 / 222);
+            edge = mix_rgb((rgb_t) { 255, 222, 128 }, (rgb_t) { 255, 156, 58 }, sparkle);
+            body_value = 166 - (uint8_t)((uint32_t)progress * 24 / 222);
+            edge_value = 132 + (uint8_t)((uint32_t)breath * 32 / 255);
+        } else if (progress < 556) {
+            uint16_t p = (uint16_t)((progress - 222) * 1000 / 334);
+            body = mix_rgb((rgb_t) { 255, 190, 64 }, (rgb_t) { 116, 62, 180 }, p);
+            edge = mix_rgb((rgb_t) { 255, 94, 82 }, (rgb_t) { 92, 70, 190 }, p);
+            body_value = 142 - (uint8_t)((uint32_t)p * 52 / 1000);
+            edge_value = 126 - (uint8_t)((uint32_t)p * 38 / 1000);
+        } else if (progress < 778) {
+            uint16_t p = (uint16_t)((progress - 556) * 1000 / 222);
+            body = mix_rgb((rgb_t) { 116, 62, 180 }, (rgb_t) { 22, 28, 74 }, p);
+            edge = mix_rgb((rgb_t) { 92, 70, 190 }, (rgb_t) { 45, 28, 88 }, p);
+            body_value = 90 - (uint8_t)((uint32_t)p * 42 / 1000);
+            edge_value = 80 - (uint8_t)((uint32_t)p * 36 / 1000);
+        } else if (progress < 956) {
+            uint16_t p = (uint16_t)((progress - 778) * 1000 / 178);
+            body = mix_rgb((rgb_t) { 22, 28, 74 }, (rgb_t) { 48, 18, 20 }, p);
+            edge = mix_rgb((rgb_t) { 96, 40, 26 }, (rgb_t) { 128, 54, 24 }, sparkle);
+            body_value = 38 - (uint8_t)((uint32_t)p * 16 / 1000);
+            edge_value = 30 + (uint8_t)((uint32_t)sparkle * 18 / 255);
+        } else {
+            uint16_t p = (uint16_t)((progress - 956) * 1000 / 44);
+            body = mix_rgb((rgb_t) { 48, 18, 20 }, (rgb_t) { 7, 10, 24 }, p);
+            edge = mix_rgb((rgb_t) { 128, 54, 24 }, (rgb_t) { 10, 8, 18 }, p);
+            body_value = 20 - (uint8_t)((uint32_t)p * 12 / 1000);
+            edge_value = 18 - (uint8_t)((uint32_t)p * 10 / 1000);
+        }
+    }
+
+    rgb_t body_scaled = apply_app_brightness(scale_rgb_value(body, body_value));
+    rgb_t edge_scaled = apply_app_brightness(scale_rgb_value(edge, edge_value));
+    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        bool is_edge = (i == 0 || i == BOARD_WS2812_LEDS_PER_GROUP - 1 ||
+                        ((elapsed_ms / 700) + i) % 11 == 0);
+        s_group_a[i] = is_edge ? edge_scaled : body_scaled;
+        s_group_b[i] = (((elapsed_ms / 700) + i + 1) % 11 == 0) ? edge_scaled : body_scaled;
+    }
+
+    s_current_led_a = INVALID_LED_INDEX;
+    s_current_led_b = INVALID_LED_INDEX;
+}
+
+static void render_sunrise_frame(void)
+{
+    render_sun_frame(true);
+}
+
+static void render_sunset_frame(void)
+{
+    render_sun_frame(false);
+}
+
+/* Music 律动: energy (0-255) drives hue (0=red .. 280=purple) and a brightness
+ * floor, with time decay so the wings fall back when the nest stops pushing. */
+static void render_music_frame(void)
+{
+    uint8_t energy = s_music_energy;
+    if (esp_timer_get_time() - s_music_energy_rx_us > MUSIC_ENERGY_STALE_US) {
+        energy = 0;
+    }
+
+    uint16_t hue = (uint16_t)((uint32_t)energy * MUSIC_ENERGY_HUE_MAX / 255);
+    uint8_t value = MUSIC_ENERGY_FLOOR +
+                    (uint8_t)((uint32_t)(255 - MUSIC_ENERGY_FLOOR) * energy / 255);
+    rgb_t color = apply_app_brightness(butterfly_leds_hsv(hue, 255, value));
+
+    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        s_group_a[i] = color;
+        s_group_b[i] = color;
+    }
+    s_current_led_a = INVALID_LED_INDEX;
+    s_current_led_b = INVALID_LED_INDEX;
+}
+
+/* Wave 联动: a bright head sweeps each wing with a short fading tail. The
+ * phase is a fixed per-device offset hashed from the MAC, so every butterfly
+ * in the group sits at a different point of the same wave — no per-device
+ * addressing required (design doc section 4.2, scheme A). */
+static void render_wave_frame(void)
+{
+    clear_groups();
+
+    uint8_t head = (uint8_t)((s_wave_frame + s_wave_phase) % BOARD_WS2812_LEDS_PER_GROUP);
+
+    for (uint8_t i = 0; i <= WAVE_TAIL_LEN; ++i) {
+        uint8_t value = 255 - (uint16_t)i * (255 - WAVE_TAIL_MIN) / WAVE_TAIL_LEN;
+        rgb_t color = apply_app_brightness(scale_rgb_value(s_color, value));
+        uint8_t idx = (uint8_t)((head + BOARD_WS2812_LEDS_PER_GROUP - i) % BOARD_WS2812_LEDS_PER_GROUP);
+        s_group_a[idx] = color;
+        s_group_b[idx] = color;
+    }
+
+    s_current_led_a = head;
+    s_current_led_b = head;
+    ++s_wave_frame;
 }
 
 static void render_demo_frame(void)
@@ -1073,8 +1558,25 @@ static uint32_t frame_interval_ms(void)
         return PLANET_FRAME_MS;
     case PAPILLON_BLE_MODE_DEFAULT:
         return DEFAULT_FRAME_MS;
+    case PAPILLON_BLE_MODE_MUSIC:
+        return MUSIC_FRAME_MS;
+    case PAPILLON_BLE_MODE_WAVE:
+        return WAVE_FRAME_MS;
     default:
         return LOOP_TICK_MS;
+    }
+}
+
+/* Push the current frame to the WS2812 strips, self-healing on RMT faults.
+ * A stuck RMT peripheral is released and re-initialized once per frame at
+ * most, so a hardware glitch never aborts the firmware (the old code used
+ * ESP_ERROR_CHECK, which would panic the whole chip). */
+static void render_show(void)
+{
+    esp_err_t ret = butterfly_leds_show(s_group_a, s_group_b);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "LED show failed (%s), resetting RMT", esp_err_to_name(ret));
+        butterfly_leds_reset();
     }
 }
 
@@ -1082,7 +1584,7 @@ static void render_current_mode(void)
 {
     if (env_alert_output_active()) {
         render_env_alert_frame();
-        ESP_ERROR_CHECK(butterfly_leds_show(s_group_a, s_group_b));
+        render_show();
         return;
     }
 
@@ -1103,12 +1605,32 @@ static void render_current_mode(void)
         render_rainbow_frame();
         break;
 
+    case PAPILLON_BLE_MODE_COMPLEMENTARY:
+        render_complementary_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_SUNRISE:
+        render_sunrise_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_SUNSET:
+        render_sunset_frame();
+        break;
+
     case PAPILLON_BLE_MODE_DEMO:
         render_demo_frame();
         break;
 
     case PAPILLON_BLE_MODE_DEFAULT:
         render_default_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_MUSIC:
+        render_music_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_WAVE:
+        render_wave_frame();
         break;
 
     case PAPILLON_BLE_MODE_PLANET_MERCURY:
@@ -1128,7 +1650,142 @@ static void render_current_mode(void)
         break;
     }
 
-    ESP_ERROR_CHECK(butterfly_leds_show(s_group_a, s_group_b));
+    render_show();
+}
+
+/* Phase 2.4 task layout.
+ *
+ * cmd_task (prio 5)        — owns the command queue; only writer of mode/color/brightness
+ * render_task (prio 4)     — drives WS2812 frames; reads state set by cmd_task
+ * sensor_task (prio 2)     — HDC1080 reads + filter; posts SENSOR_READY
+ * notify_task (prio 2)     — periodic BLE status notify + log print
+ * idle_task (prio 1)       — env_alert state machine, idle timeout, blue LED tick
+ *
+ * Single-core ESP32-C3: cmd_task runs to completion before yielding, so
+ * render_task never sees a torn multi-byte write from cmd_task. Worst
+ * case is one LOOP_TICK_MS (50ms) of stale read in render, which is
+ * imperceptible for the LED frame loop.
+ *
+ * Inter-task signaling goes through esp_event. The persistence_task
+ * remains a separate prio-2 task because NVS writes are bursty. */
+
+static void cmd_task(void *arg)
+{
+    (void)arg;
+    papillon_ble_command_t command = { 0 };
+
+    while (true) {
+        if (xQueueReceive(s_command_queue, &command, portMAX_DELAY) == pdTRUE) {
+            /* Any incoming command from BLE/ESP-NOW resets the idle timer
+             * so the device stays on the user-selected mode while in use. */
+            s_idle_elapsed_ms = 0;
+            handle_command(&command);
+        }
+    }
+}
+
+static void render_task(void *arg)
+{
+    (void)arg;
+    uint32_t elapsed_ms = 0;
+
+    while (true) {
+        check_sun_effect_timeout();
+        if (elapsed_ms >= frame_interval_ms()) {
+            elapsed_ms = 0;
+            render_current_mode();
+        }
+        elapsed_ms += LOOP_TICK_MS;
+        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+    }
+}
+
+static void sensor_task(void *arg)
+{
+    (void)arg;
+
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(SENSOR_INTERVAL_MS));
+        read_sensor();
+    }
+}
+
+static void notify_task(void *arg)
+{
+    (void)arg;
+    uint32_t elapsed_ms = 0;
+
+    while (true) {
+        if (elapsed_ms >= STATUS_INTERVAL_MS) {
+            elapsed_ms = 0;
+            print_status();
+            notify_status();
+        }
+        elapsed_ms += LOOP_TICK_MS;
+        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+    }
+}
+
+static void idle_task(void *arg)
+{
+    (void)arg;
+
+    while (true) {
+        update_env_alert_state();
+        blue_leds_tick(false, NULL);
+        update_idle_mode();
+        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+    }
+}
+
+/* OTA orchestration: credentials -> Wi-Fi connect -> HTTPS download -> reboot.
+ * Runs on a 10 KB stack because TLS/HTTP need deep call stacks. ESP-NOW channel
+ * hopping is suspended for the duration so it cannot rip the radio off the AP. */
+static void ota_task(void *arg)
+{
+    (void)arg;
+
+    char ssid[33] = { 0 };
+    char password[65] = { 0 };
+
+    if (!papillon_ble_take_wifi_credentials(ssid, sizeof(ssid), password, sizeof(password)) &&
+        !papillon_wifi_load_credentials(ssid, sizeof(ssid), password, sizeof(password))) {
+        ESP_LOGE(TAG, "OTA aborted: no Wi-Fi credentials (write WIFI_CRED first)");
+        goto done;
+    }
+
+    ESP_LOGI(TAG, "OTA: using Wi-Fi \"%s\"", ssid);
+    esp_err_t save_rc = papillon_wifi_save_credentials(ssid, password);
+    if (save_rc == ESP_OK) {
+        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_CRED_SAVED;
+    } else {
+        ESP_LOGW(TAG, "Wi-Fi credentials save failed: %s", esp_err_to_name(save_rc));
+    }
+
+#if CONFIG_PAPILLON_ESPNOW_ENABLE
+    papillon_espnow_suspend();
+#endif
+
+    esp_err_t ret = papillon_wifi_connect(ssid, password, CONFIG_PAPILLON_OTA_WIFI_CONNECT_TIMEOUT_MS);
+    if (ret == ESP_OK) {
+        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_CONNECTED;
+        notify_status();
+        /* Success reboots; failure returns for cleanup. */
+        ret = papillon_ota_start(CONFIG_PAPILLON_OTA_URL);
+        (void)papillon_wifi_disconnect();
+    } else {
+        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_ERROR;
+        notify_status();
+        ESP_LOGE(TAG, "OTA aborted: Wi-Fi connect failed: %s", esp_err_to_name(ret));
+    }
+
+#if CONFIG_PAPILLON_ESPNOW_ENABLE
+    papillon_espnow_resume();
+#endif
+
+done:
+    s_ota_in_progress = false;
+    vTaskDelete(NULL);
 }
 
 void app_main(void)
@@ -1143,7 +1800,24 @@ void app_main(void)
     ESP_ERROR_CHECK(blue_leds_init());
     ESP_ERROR_CHECK(butterfly_leds_init());
     ESP_ERROR_CHECK(papillon_ble_init(command_cb, NULL));
+    papillon_ble_init_wifi_cred_cb(wifi_cred_received_cb, NULL);
     ESP_ERROR_CHECK(load_calibration_offsets());
+
+    /* Persistence task: async NVS writes behind a dirty flag so BLE
+     * commands and status notifies never wait for flash commits. */
+    BaseType_t persistence_rc = xTaskCreate(persistence_task, "persist", 2048, NULL, 2, NULL);
+    ESP_ERROR_CHECK(persistence_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+
+#if CONFIG_PAPILLON_ESPNOW_ENABLE
+    /* Group control: share the BLE command queue so ESP-NOW commands are
+     * handled by exactly the same code path. */
+    esp_err_t espnow_ret = papillon_espnow_init(command_cb, NULL);
+    if (espnow_ret != ESP_OK) {
+        ESP_LOGW(TAG, "ESP-NOW group control unavailable: %s", esp_err_to_name(espnow_ret));
+    } else {
+        init_wave_phase();
+    }
+#endif
 
     esp_err_t sensor_ret = hdc1080_init();
     if (sensor_ret == ESP_OK) {
@@ -1155,39 +1829,43 @@ void app_main(void)
         ESP_LOGW(TAG, "HDC1080 unavailable: %s", esp_err_to_name(sensor_ret));
     }
 
+    ESP_ERROR_CHECK(papillon_events_init());
+
+    /* After the first sensor read the filter has a real estimate; publish
+     * SENSOR_READY so any listener can refresh derived state. */
+    if (s_sensor_filter_ready) {
+        papillon_sensor_ready_t evt = {
+            .temperature_c_x100 = sample_temperature_x100(),
+            .humidity_percent_x100 = sample_humidity_x100(),
+            .filter_ready = true,
+        };
+        esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_SENSOR_READY, &evt, sizeof(evt), 0);
+    }
+
     render_current_mode();
     notify_status();
 
-    uint32_t sensor_elapsed_ms = 0;
-    uint32_t status_elapsed_ms = 0;
-    uint32_t frame_elapsed_ms = 0;
+    /* Spawn the runtime tasks. Each runs in its own priority band so a
+     * long sensor read or BLE notify cannot stall the LED loop, and the
+     * LED loop cannot starve command dispatch. */
+    BaseType_t cmd_rc = xTaskCreate(cmd_task, "cmd", 4096, NULL, 5, NULL);
+    ESP_ERROR_CHECK(cmd_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+    BaseType_t render_rc = xTaskCreate(render_task, "render", 4096, NULL, 4, NULL);
+    ESP_ERROR_CHECK(render_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+    BaseType_t sensor_rc = xTaskCreate(sensor_task, "sensor", 2048, NULL, 2, NULL);
+    ESP_ERROR_CHECK(sensor_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+    BaseType_t notify_rc = xTaskCreate(notify_task, "notify", 2048, NULL, 2, NULL);
+    ESP_ERROR_CHECK(notify_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+    BaseType_t idle_rc = xTaskCreate(idle_task, "idle", 1024, NULL, 1, NULL);
+    ESP_ERROR_CHECK(idle_rc == pdTRUE ? ESP_OK : ESP_FAIL);
 
-    while (true) {
-        update_env_alert_state();
-        blue_leds_tick(false, NULL);
-        drain_commands();
-        update_idle_mode();
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    /* This image booted far enough to initialise everything — mark it valid so
+     * the bootloader won't roll back to factory. No-op for the factory slot. */
+    esp_ota_mark_app_valid_cancel_rollback();
+#endif
 
-        sensor_elapsed_ms += LOOP_TICK_MS;
-        status_elapsed_ms += LOOP_TICK_MS;
-        frame_elapsed_ms += LOOP_TICK_MS;
-
-        if (sensor_elapsed_ms >= SENSOR_INTERVAL_MS) {
-            sensor_elapsed_ms = 0;
-            read_sensor();
-        }
-
-        if (frame_elapsed_ms >= frame_interval_ms()) {
-            frame_elapsed_ms = 0;
-            render_current_mode();
-        }
-
-        if (status_elapsed_ms >= STATUS_INTERVAL_MS) {
-            status_elapsed_ms = 0;
-            print_status();
-            notify_status();
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
-    }
+    /* app_main has no work left; deleting it leaves the FreeRTOS IDLE
+     * task (prio 0) free to run, which keeps the task watchdog happy. */
+    vTaskDelete(NULL);
 }

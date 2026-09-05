@@ -93,6 +93,16 @@ papillon/docs/phase3_phone_validation.md
 0B LL HH  设置湿度偏移，int16 little-endian，单位 0.01 %RH
 0C II LL HH RR GG BB  设置温度提示色段
 0D II LL HH RR GG BB  设置湿度提示色段
+0E..16   行星灯效（水星..冥王星，按行星顺序）
+17 XX    设置温度告警阈值（0-100 C）
+18 XX    设置湿度告警阈值（0-100 %RH）
+19       触发 OTA（需先写 WIFI_CRED 特征下发 SSID/密码）
+1A       补色模式（A 翼显示当前颜色，B 翼显示其 RGB 补色）
+1B       日出（45 分钟蝴蝶作息灯效）
+1C       日落（45 分钟蝴蝶作息灯效）
+1D       音乐律动模式（nest 终端 ESP-NOW 群控专用，小程序 BLE 不使用）
+1E XX    音乐能量流 0-255（nest 终端 ESP-NOW 专用）
+1F       波浪联动（nest 终端 ESP-NOW 专用）
 ```
 
 示例：
@@ -116,6 +126,12 @@ papillon/docs/phase3_phone_validation.md
 0B 38 FF    湿度偏移 -2.00 %RH
 0D 00 58 1B 78 DC FF  湿度 <= 70.00 %RH 使用浅蓝
 0C 02 FF 7F FF 18 2C  温度最高档使用红色
+17 28      温度告警阈值 40 C
+18 50      湿度告警阈值 80 %RH
+19         触发 OTA（先写 WIFI_CRED）
+1A         补色模式（配合 05 先设颜色）
+1B         日出（45 分钟蝴蝶作息灯效）
+1C         日落（45 分钟蝴蝶作息灯效）
 ```
 
 注意：固件底层仍保留 `BOARD_WS2812_MAX_BRIGHTNESS` 亮度限制，`06 FF` 不等于 WS2812 满功率白光。
@@ -149,6 +165,12 @@ Byte14   env alert flags，v3 新增
 03 RAINBOW
 04 DEMO
 05 DEFAULT
+06..0E  PLANET_MERCURY..PLUTO（九大行星）
+0F COMPLEMENTARY（A 翼当前色 / B 翼 RGB 补色）
+10 SUNRISE（日出，45 分钟蝴蝶作息灯效）
+11 SUNSET（日落，45 分钟蝴蝶作息灯效）
+12 MUSIC（音乐律动，nest 终端 ESP-NOW 群控专用）
+13 WAVE（波浪联动，nest 终端 ESP-NOW 群控专用）
 ```
 
 flags：
@@ -295,3 +317,24 @@ command OFF
 - 状态包保持 20 字节以内，方便后续微信小程序兼容。
 - 断电后不保存灯效状态，重启默认进入 DEFAULT 九色轻呼吸灯模式。
 - 阶段五后温湿度校准偏移保存到 NVS，断电重启后自动恢复。
+
+## 10. 固件版本与 OTA 比对（FW_VERSION 特征）
+
+小程序做「联网升级蝴蝶」前，先读该特征拿到当前 `version_code`，再与 OTA 服务器
+manifest 的 `version_code` 比较，`server > device` 才触发 `START_OTA`。完整方案见
+`docs/firmware_versioning.md`。
+
+```text
+FW_VERSION UUID: 9f7d0007-3d5a-4f6b-9f8d-8b6f3a2c0001
+属性: read
+包长: 12 字节
+Byte0-3   version_code  uint32 little-endian（单调递增构建计数器 = OTA 判新依据）
+Byte4     major
+Byte5     minor
+Byte6     patch
+Byte7-8   build         uint16 little-endian（= version_code 低 16 位）
+Byte9-11  保留（0）
+```
+
+注意：`DEVICE_INFO`（9f7d0005）仍只报 `major.minor.patch`（v4 12 字节，长度不变），
+版本比对以 `FW_VERSION` 的 `version_code` 为准，二者不要混用。

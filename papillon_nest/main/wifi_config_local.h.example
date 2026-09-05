@@ -1,0 +1,10 @@
+#pragma once
+
+// Copy this file to `main/wifi_config_local.h` and fill in your own values.
+
+#define PAPILLON_WIFI_ENABLE_TIME_SYNC 1
+#define PAPILLON_WIFI_SSID ""
+#define PAPILLON_WIFI_PASSWORD ""
+#define PAPILLON_WIFI_MAX_RETRY 5
+#define PAPILLON_WIFI_NTP_SERVER "pool.ntp.org"
+#define PAPILLON_WIFI_TIMEZONE "CST-8"

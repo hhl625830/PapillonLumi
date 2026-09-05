@@ -1,4 +1,8 @@
 # Name,   Type, SubType, Offset,  Size, Flags
-nvs,      data, nvs,     0x9000,  24K,
+# nvs shrunk 24K -> 16K to make room for the otadata partition required by
+# the OTA flow. factory stays 2M; ota_0 fills the remaining space up to 4MB.
+nvs,      data, nvs,     0x9000,  16K,
+otadata,  data, ota,     0xd000,  8K,
 phy_init, data, phy,     0xf000,  4K,
 factory,  app,  factory, 0x10000, 2M,
+ota_0,    app,  ota_0,   0x210000, 1984K,

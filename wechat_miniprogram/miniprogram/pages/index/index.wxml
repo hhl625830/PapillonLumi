@@ -1,15 +1,11 @@
 <view class="page">
   <view class="hero-panel">
-    <view class="hero-wing-line">
-      <view class="hero-wing-left"></view>
-      <view class="hero-wing-right"></view>
-    </view>
+    <view class="hero-aurora"></view>
+    <view class="hero-aurora hero-aurora-2"></view>
     <view class="hero-header">
       <view class="brand-lockup">
-        <view class="butterfly-mark">
-          <view class="mark-wing mark-wing-left"></view>
-          <view class="mark-wing mark-wing-right"></view>
-          <view class="mark-body"></view>
+        <view class="butterfly-mark-shell {{connectedDeviceCount > 0 ? 'butterfly-on' : ''}}">
+          <image class="butterfly-mark" src="{{connectedDeviceCount > 0 ? '/assets/butterfly-color.png' : '/assets/butterfly-silver.png'}}" mode="aspectFit"></image>
         </view>
         <view>
           <view class="eyebrow">PAPILLON</view>
@@ -19,17 +15,13 @@
           </view>
         </view>
       </view>
-      <view class="connection-pill {{connectedDeviceCount > 0 ? 'connection-pill-on' : ''}}">
-        <view class="status-dot {{connectedDeviceCount > 0 ? 'status-dot-on' : ''}}"></view>
-        <text>{{connectionPillText}}</text>
-      </view>
     </view>
 
     <view class="hero-subtitle">{{connectionText}}</view>
 
     <view class="quick-actions">
       <button class="primary-btn" bindtap="startScan" loading="{{scanning}}" disabled="{{busy}}">{{scanButtonText}}</button>
-      <button class="secondary-btn" bindtap="disconnect" disabled="{{!connected}}">断开</button>
+      <button class="link-btn" bindtap="disconnect" disabled="{{!connected}}">断开</button>
     </view>
   </view>
 
@@ -62,6 +54,12 @@
     </view>
   </view>
 
+  <view wx:else class="empty-state">
+    <view class="empty-state-dot"></view>
+    <view class="empty-state-title">还没有发现设备</view>
+    <view class="empty-state-desc">点击上方「扫描 PAPILLON」开始搜索附近的灯板</view>
+  </view>
+
   <view class="section simulation-section">
     <view class="butterfly-stage">
       <view class="butterfly-stage-ratio"></view>
@@ -74,37 +72,32 @@
         <view class="blue-led-core"></view>
       </view>
     </view>
-    <view class="planet-orbit {{planetOrbitActive ? 'planet-orbit-on' : ''}}">
-      <view class="planet-orbit-head">
-        <view class="planet-orbit-kicker">九星轻呼吸</view>
-        <view class="planet-orbit-current" style="{{currentPlanetStyle}}">{{currentPlanetName}}</view>
-      </view>
-      <view class="planet-track">
-        <view wx:for="{{planetOrbitDots}}" wx:key="name" class="planet-item {{item.active ? 'planet-item-active' : ''}}">
-          <image class="planet-icon" src="{{item.icon}}" mode="aspectFit"></image>
-          <text class="planet-name" style="{{item.style}}">{{item.name}}</text>
-        </view>
-      </view>
-    </view>
     <view class="metrics-console">
-      <view class="metric-line metric-line-temp">
-        <view class="metric-symbol metric-symbol-temp">
-          <view class="temp-stem"></view>
-          <view class="temp-bulb"></view>
+      <view class="env-card env-card-temp {{flags.temperatureAlertActive ? 'env-card-alert' : ''}}">
+        <view class="env-card-label">
+          <image class="env-card-icon env-card-icon-temp" src="/assets/icons/temperature.svg" mode="aspectFit"/>
+          <text>温度</text>
         </view>
-        <view class="metric-copy">
-          <view class="metric-value">{{status.temperatureText}}</view>
-          <view class="metric-label">温度 · {{status.temperatureStateText}}</view>
+        <view class="env-card-value">{{status.temperatureText}}</view>
+        <view class="env-card-status">{{status.temperatureStateText}}</view>
+        <view class="env-gauge env-gauge-temp">
+          <view class="env-gauge-fill" style="{{status.temperatureGaugeStyle}}"></view>
+          <view class="env-gauge-marker" style="{{status.temperatureGaugeMarkerStyle}}"></view>
         </view>
+        <view class="env-card-foot">告警 {{status.temperatureThresholdText}}</view>
       </view>
-      <view class="metric-line metric-line-humidity">
-        <view class="metric-symbol metric-symbol-humidity">
-          <view class="drop-shape"></view>
+      <view class="env-card env-card-humidity {{flags.humidityAlertActive ? 'env-card-alert' : ''}}">
+        <view class="env-card-label">
+          <image class="env-card-icon env-card-icon-humidity" src="/assets/icons/humidity-{{status.humidityIconTier}}.svg" mode="aspectFit"/>
+          <text>湿度</text>
         </view>
-        <view class="metric-copy">
-          <view class="metric-value">{{status.humidityText}}</view>
-          <view class="metric-label">湿度 · {{status.humidityStateText}}</view>
+        <view class="env-card-value">{{status.humidityText}}</view>
+        <view class="env-card-status">{{status.humidityStateText}}</view>
+        <view class="env-gauge env-gauge-humidity">
+          <view class="env-gauge-fill" style="{{status.humidityGaugeStyle}}"></view>
+          <view class="env-gauge-marker" style="{{status.humidityGaugeMarkerStyle}}"></view>
         </view>
+        <view class="env-card-foot">告警 {{status.humidityThresholdText}}</view>
       </view>
     </view>
   </view>
@@ -123,16 +116,43 @@
       <button class="scope-btn {{controlScope == 'all' ? 'scope-btn-active' : ''}}" data-scope="all" bindtap="setControlScope" disabled="{{!controlScopeAllEnabled}}">全部</button>
     </view>
 
-    <view class="command-grid">
-      <button wx:for="{{effectOptions}}" wx:key="command" class="command-btn {{status.mode == item.mode ? 'command-btn-active' : ''}} {{pendingCommand == item.command ? 'command-btn-pending' : ''}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
-        <view class="command-scene-dots">
-          <view wx:for="{{item.dots}}" wx:for-item="dot" wx:key="name" class="command-scene-dot" style="background: {{dot.css}};"></view>
+    <view class="command-group">
+      <view class="command-group-label">基础灯效</view>
+      <view class="scene-grid scene-grid-basic">
+        <button wx:for="{{basicEffectOptions}}" wx:key="command" class="scene-tile scene-tile-basic {{status.mode == item.mode ? 'scene-tile-active' : ''}} {{pendingCommand == item.command ? 'scene-tile-pending' : ''}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
+          <view class="scene-tile-dots">
+            <view wx:for="{{item.dots}}" wx:for-item="dot" wx:key="name" class="scene-tile-dot" style="background: {{dot.css}};"></view>
+          </view>
+          <text class="scene-tile-name">{{item.name}}</text>
+        </button>
+      </view>
+    </view>
+
+    <view class="command-group">
+      <view class="planet-label-row">
+        <view class="command-group-label">行星灯效 · 太阳系</view>
+        <view wx:if="{{status.mode >= 6 && status.mode <= 14}}" class="orbit-current-chip" style="color: {{currentPlanetColor}};">当前 · {{status.modeText}}</view>
+      </view>
+      <view class="planet-orbit-grid">
+        <view class="orbit-wing orbit-wing-left"></view>
+        <view class="orbit-wing orbit-wing-right"></view>
+        <view class="orbit-ring orbit-ring-1"></view>
+        <view class="orbit-ring orbit-ring-2"></view>
+        <view class="orbit-ring orbit-ring-3"></view>
+        <view class="orbit-ring orbit-ring-4"></view>
+        <view class="orbit-ring orbit-ring-5"></view>
+        <view class="orbit-ring orbit-ring-6"></view>
+        <view class="orbit-ring orbit-ring-7"></view>
+        <view class="orbit-ring orbit-ring-8"></view>
+        <view class="orbit-ring orbit-ring-9"></view>
+        <view class="orbit-sun">
+          <view class="orbit-sun-glow"></view>
+          <view class="orbit-sun-core"></view>
         </view>
-        <view class="command-copy">
-          <text class="command-name">{{item.name}}</text>
-          <text class="command-desc">{{item.desc}}</text>
-        </view>
-      </button>
+        <button wx:for="{{planetEffectOptions}}" wx:key="command" class="orbit-planet {{status.mode == item.mode ? 'orbit-planet-active' : ''}} {{pendingCommand == item.command ? 'orbit-planet-pending' : ''}}" style="{{item.orbitStyle}}" aria-label="{{item.name}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
+          <image class="orbit-planet-icon" src="{{item.icon}}" mode="aspectFit" style="{{item.iconStyle}}"></image>
+        </button>
+      </view>
     </view>
 
     <view class="control-divider"></view>
@@ -176,57 +196,167 @@
         <view class="status-value">{{status.brightness}}</view>
       </view>
     </view>
-    <view class="environment-status-grid">
-      <view class="environment-status-card environment-status-card-{{status.temperatureStateTone}}">
-        <view class="status-label">温度状态</view>
-        <view class="status-value">{{status.temperatureStateText}}</view>
-        <view class="status-subvalue">{{status.temperatureText}} · {{status.temperatureThresholdText}}</view>
-      </view>
-      <view class="environment-status-card environment-status-card-{{status.humidityStateTone}}">
-        <view class="status-label">湿度状态</view>
-        <view class="status-value">{{status.humidityStateText}}</view>
-        <view class="status-subvalue">{{status.humidityText}} · {{status.humidityThresholdText}}</view>
-      </view>
-      <view class="environment-status-card environment-status-card-wide">
-        <view class="status-label">环境状态</view>
-        <view class="status-value">{{status.environmentStateText}}</view>
-        <view class="status-subvalue">{{flags.sensorReadOk ? 'HDC1080 读取正常' : '等待 HDC1080'}}</view>
-      </view>
-    </view>
-    <view class="board-light-panel">
-      <view class="board-light-head">
-        <view>
-          <view class="status-label">板载 2020 灯珠</view>
-          <view class="status-value">{{status.boardLightText}}</view>
-        </view>
-        <view class="board-light-badge {{flags.temperatureAlertActive || flags.humidityAlertActive ? 'board-light-badge-on' : ''}}">{{flags.temperatureAlertActive || flags.humidityAlertActive ? 'WARN' : 'OK'}}</view>
-      </view>
-      <view class="board-light-row">
-        <view class="board-light-item {{flags.temperatureAlertActive ? 'board-light-item-on' : ''}}">
-          <view class="board-light-lamp board-light-lamp-temp"></view>
-          <view>
-            <view class="board-light-name">左翼 · 温度</view>
-            <view class="board-light-state">{{status.blueLed1Text}}</view>
-          </view>
-        </view>
-        <view class="board-light-item {{flags.humidityAlertActive ? 'board-light-item-on' : ''}}">
-          <view class="board-light-lamp board-light-lamp-humidity"></view>
-          <view>
-            <view class="board-light-name">右翼 · 湿度</view>
-            <view class="board-light-state">{{status.blueLed2Text}}</view>
-          </view>
-        </view>
-      </view>
-      <view class="board-light-stage">{{status.alertStageText}}</view>
-    </view>
     <view class="flag-row">
       <view class="flag {{flags.sensorAvailable ? 'flag-on' : ''}}">传感器</view>
       <view class="flag {{flags.sensorReadOk ? 'flag-on' : ''}}">读取 OK</view>
       <view class="flag {{flags.bleConnected ? 'flag-on' : ''}}">BLE</view>
       <view class="flag {{flags.notifyEnabled ? 'flag-on' : ''}}">通知</view>
       <view class="flag {{flags.filterReady ? 'flag-on' : ''}}">滤波</view>
-      <view class="flag {{flags.temperatureWarning ? 'flag-on-blue' : ''}}">温度超标</view>
-      <view class="flag {{flags.humidityWarning ? 'flag-on-blue' : ''}}">湿度超标</view>
+      <view class="flag {{flags.temperatureWarning ? 'flag-on-coral' : ''}}">温度超标</view>
+      <view class="flag {{flags.humidityWarning ? 'flag-on-mint' : ''}}">湿度超标</view>
+      <view class="flag {{flags.wifiReady ? 'flag-on-blue' : (flags.wifiError ? 'flag-on-red' : '')}}">
+        <image class="wifi-flag-icon wifi-flag-icon-{{flags.wifiReady ? 'success' : (flags.wifiError ? 'error' : 'idle')}}" src="/assets/icons/wifi.svg" mode="aspectFit"/>
+        <text>Wi-Fi</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="section ota-section">
+    <view class="section-head">
+      <view>
+        <view class="section-kicker">联网升级</view>
+        <view class="section-title">电子蝴蝶 OTA</view>
+      </view>
+      <view class="ota-panel-badge {{ota.capable ? 'ota-panel-badge-on' : ''}} {{ota.unsupported ? 'ota-panel-badge-warn' : ''}}">{{otaBadgeText}}</view>
+    </view>
+
+    <view class="ota-section-hint">电子蝴蝶仅在升级时临时连接 Wi-Fi，升级/失败后会自动断开，不会长期在线。</view>
+
+    <view wx:if="{{ota.capable}}" class="ota-panel">
+      <view class="ota-versions">
+        <view class="ota-version-cell">
+          <view class="ota-version-label">设备当前版本</view>
+          <view class="ota-version-value {{ota.outdated ? 'ota-version-value-outdated' : ''}}">{{ota.deviceVersionText}}</view>
+        </view>
+        <view class="ota-version-cell">
+          <view class="ota-version-label">最新发布版本</view>
+          <view class="ota-version-value {{ota.outdated ? 'ota-version-value-outdated' : ''}}">v{{ota.latestVersion}}</view>
+        </view>
+      </view>
+
+      <!-- Wi-Fi 配置状态标识：三步进度 + 当前状态一句话（数据来自固件状态包第 15 字节） -->
+      <view class="wifi-config-status wifi-config-status-{{ota.wifiStatusTone}}">
+        <view class="wifi-config-head">
+          <text class="wifi-config-title">升级配网状态</text>
+          <view class="wifi-config-state">{{ota.wifiStatusText}}</view>
+        </view>
+        <view class="wifi-config-steps">
+          <block wx:for="{{ota.wifiSteps}}" wx:key="key" wx:for-item="step" wx:for-index="stepIndex">
+            <view class="wifi-step">
+              <view class="wifi-step-node wifi-step-node-{{step.state}}"></view>
+              <text class="wifi-step-label wifi-step-label-{{step.state}}">{{step.label}}</text>
+            </view>
+            <view wx:if="{{stepIndex < ota.wifiSteps.length - 1}}" class="wifi-step-line wifi-step-line-{{step.lineState}}"></view>
+          </block>
+        </view>
+      </view>
+
+      <view class="ota-input-row">
+        <text class="ota-input-label">Wi-Fi 名称（SSID）</text>
+        <input class="ota-input" placeholder="请输入手机连接的 Wi-Fi 名称" value="{{ota.ssid}}" bindinput="onOtaSsidInput" disabled="{{ota.busy || !ready}}" maxlength="32" />
+      </view>
+
+      <view class="ota-input-row">
+        <text class="ota-input-label">Wi-Fi 密码</text>
+        <view class="ota-password-wrap">
+          <input class="ota-input" password="{{!ota.passwordVisible}}" placeholder="WPA2 至少 8 位" value="{{ota.password}}" bindinput="onOtaPasswordInput" disabled="{{ota.busy || !ready}}" maxlength="64" />
+          <view class="ota-password-toggle {{ota.passwordVisible ? 'ota-password-toggle-on' : ''}}" bindtap="onOtaPasswordToggle" hover-class="ota-password-toggle-hover">
+            <view class="ota-password-eye"></view>
+          </view>
+        </view>
+      </view>
+
+      <view class="ota-input-row">
+        <text class="ota-input-label">固件地址（设备内置，无需填写）</text>
+        <input class="ota-input" placeholder="v{{ota.latestVersion}} 固件，升级时自动使用" value="{{ota.firmwareUrlDisplay}}" disabled="true" />
+      </view>
+
+      <view class="ota-actions">
+        <button class="primary-btn" bindtap="startOta" loading="{{ota.busy}}" disabled="{{!ready || ota.busy || !ota.canSubmit}}">下发 Wi-Fi 并升级</button>
+        <button class="secondary-btn" bindtap="fillCurrentWifi" disabled="{{!ready || ota.busy}}">填入手机当前 Wi-Fi</button>
+      </view>
+
+      <view wx:if="{{ota.state != 'idle'}}" class="ota-progress">
+        <view class="ota-progress-line">
+          <text>{{ota.progressTitle}}</text>
+          <text class="ota-progress-step">{{ota.progressPercent}}%</text>
+        </view>
+        <view class="ota-progress-bar">
+          <view class="ota-progress-bar-fill {{ota.progressFillClass}}" style="width: {{ota.progressPercent}}%;"></view>
+        </view>
+        <view class="ota-progress-detail">{{ota.detail}}</view>
+      </view>
+    </view>
+
+    <view wx:elif="{{connectedDeviceCount > 0}}" class="ota-empty">当前固件未开放 OTA 通道，请先烧录支持 v3 协议的最新固件</view>
+    <view wx:else class="ota-empty">扫描并连接电子蝴蝶后，可在此远程升级固件</view>
+  </view>
+
+  <view class="section sun-section">
+    <view class="section-head">
+      <view>
+        <view class="section-kicker">网络灯效</view>
+        <view class="section-title">日出 / 日落守候</view>
+      </view>
+      <view class="sun-panel-badge {{sun.windowKey == 'sunrise' || sun.windowKey == 'both' ? 'sun-panel-badge-on' : ''}} {{sun.windowKey == 'sunset' ? 'sun-panel-badge-warn' : ''}}">{{sunBadgeText}}</view>
+    </view>
+
+    <view class="sun-panel">
+      <view class="sun-hero-card sun-hero-card-{{sun.primaryEvent}}">
+        <view class="sun-card-top">
+          <view class="sun-card-label">
+            <view class="sun-symbol sun-symbol-{{sun.primaryEvent}}"></view>
+            <text>{{sun.primaryEventText}}</text>
+          </view>
+          <view class="sun-city-pill">{{sun.locating ? '识别中' : sun.locationName}}</view>
+        </view>
+        <view class="sun-primary-time">{{sun.primaryTimeText}}</view>
+        <view class="sun-sky">
+          <view class="sun-horizon"></view>
+          <view class="sun-arc"></view>
+          <view class="sun-arc-shadow"></view>
+          <view class="sun-dot" style="{{sun.arcDotStyle}}"></view>
+        </view>
+        <view class="sun-card-bottom">
+          <view class="sun-companion-time">{{sun.companionTimeText}}</view>
+        </view>
+      </view>
+
+      <view class="sun-primary-actions">
+        <button class="primary-btn" bindtap="fetchSunTimesNow" loading="{{sun.fetching}}" disabled="{{sun.fetching}}">{{sun.fetchButtonText}}</button>
+        <button class="secondary-btn sun-guard-btn {{sun.guardReady ? 'sun-guard-btn-on' : ''}}" bindtap="toggleSunGuard" disabled="{{sun.guardButtonDisabled}}">{{sun.guardButtonText}}</button>
+      </view>
+
+      <view class="sun-requirement {{sun.guardReady ? 'sun-requirement-on' : ''}}">
+        <view class="sun-requirement-main">{{sun.guardText}}<text wx:if="{{sun.nextEventText}}"> · {{sun.nextEventText}}</text></view>
+        <view class="sun-requirement-detail">{{sun.guardDetailText}}</view>
+      </view>
+
+      <view wx:if="{{sun.errorText}}" class="sun-error">{{sun.errorText}}</view>
+
+      <view wx:if="{{!sun.cloudAvailable && !sun.fetched}}" class="sun-empty">
+        <view class="sun-empty-title">未开通云开发</view>
+        <view class="sun-empty-desc">部署 getSunTimes 云函数后可自动获取今日时间。开通前可在设置里使用占位时间体验。</view>
+      </view>
+
+      <view class="sun-settings-toggle" bindtap="toggleSunSettings">
+        <text>位置与手动控制</text>
+        <text>{{sun.settingsOpen ? '收起' : '更改'}}</text>
+      </view>
+
+      <view wx:if="{{sun.settingsOpen}}" class="sun-settings-panel">
+        <view class="sun-location-summary">城市：{{sun.locating ? '识别中...' : sun.locationName}}</view>
+        <view class="sun-actions">
+          <button class="secondary-btn" bindtap="pickSunLocation" loading="{{sun.locating}}">自动识别城市</button>
+          <button class="secondary-btn" bindtap="applySunDefaultLocation">默认上海</button>
+        </view>
+
+        <view class="sun-actions">
+          <button class="secondary-btn" bindtap="setSunTimesManually" disabled="{{sun.fetching}}">占位 06:00 / 18:30</button>
+          <button class="secondary-btn" bindtap="triggerSunriseEffect" loading="{{pendingCommand == 'sunrise'}}" disabled="{{!canControl || !sun.fetched}}">立即日出</button>
+          <button class="secondary-btn" bindtap="triggerSunsetEffect" loading="{{pendingCommand == 'sunset'}}" disabled="{{!canControl || !sun.fetched}}">立即日落</button>
+        </view>
+      </view>
     </view>
   </view>
 
@@ -268,5 +398,6 @@
       </view>
     </view>
     <view wx:for="{{logs}}" wx:key="index" class="log-line">{{item}}</view>
+    <view wx:if="{{logs.length === 0}}" class="log-empty">暂无事件，扫描或连接设备后这里会显示运行日志</view>
   </view>
 </view>

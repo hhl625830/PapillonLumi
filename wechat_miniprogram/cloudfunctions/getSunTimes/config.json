@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "openapi": [],
+    "http": {
+      "request": [
+        { "url": "https://api.sunrise-sunset.org" },
+        { "url": "https://restapi.amap.com" },
+        { "url": "https://apis.map.qq.com" }
+      ]
+    }
+  }
+}

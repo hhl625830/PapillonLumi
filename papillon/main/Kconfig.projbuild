@@ -51,4 +51,75 @@ menu "Papillon Configuration"
         default 85
         range 0 100
 
+    config PAPILLON_ESPNOW_ENABLE
+        bool "Enable ESP-NOW group control receiver"
+        default y
+        help
+            Lets the control terminal broadcast one Papillon command to every
+            butterfly in range instead of talking to them one at a time over
+            BLE. The same command payload is decoded as the BLE write handler,
+            so both transports behave identically.
+
+    config PAPILLON_ESPNOW_CHANNEL
+        int "ESP-NOW listen channel"
+        default 0
+        range 0 13
+        help
+            0 (default) hops across all 2.4 GHz channels until it catches a
+            broadcast from the control terminal, then parks on that channel
+            for a minute of silence before resuming. Set 1..13 to pin the
+            receiver to a single channel, which only works when the control
+            terminal's AP uses that same channel.
+
+    config PAPILLON_FIRMWARE_VERSION_MAJOR
+        int "Firmware major version"
+        default 1
+        range 0 255
+
+    config PAPILLON_FIRMWARE_VERSION_MINOR
+        int "Firmware minor version"
+        default 2
+        range 0 255
+
+    config PAPILLON_FIRMWARE_VERSION_PATCH
+        int "Firmware patch version"
+        default 0
+        range 0 255
+
+    config PAPILLON_HARDWARE_MODEL
+        int "Hardware model identifier"
+        default 1
+        range 0 255
+        help
+            Bumped when the PCB changes in a way that affects the protocol
+            (e.g. different LED count or different sensor). v1 = original
+            PCB.
+
+    config PAPILLON_OTA_URL
+        string "OTA firmware URL"
+        default ""
+        help
+            HTTPS (or, in development, HTTP) URL the device downloads the
+            firmware image from. Leave empty to disable OTA. The mini program
+            triggers an update by writing Wi-Fi credentials over the WIFI_CRED
+            characteristic and then sending START_OTA (0x19).
+
+    config PAPILLON_OTA_HTTP_TIMEOUT_MS
+        int "OTA HTTP timeout in milliseconds"
+        default 15000
+        range 3000 120000
+
+    config PAPILLON_OTA_WIFI_CONNECT_TIMEOUT_MS
+        int "OTA Wi-Fi connect timeout in milliseconds"
+        default 20000
+        range 3000 60000
+
+    config PAPILLON_SUN_DURATION_MS
+        int "Sunrise/sunset transition duration in milliseconds"
+        default 2700000
+        range 5000 3600000
+        help
+            Length of the SUNRISE (0x1b) and SUNSET (0x1c) butterfly day
+            rhythm effect. Default is 45 minutes.
+
 endmenu
