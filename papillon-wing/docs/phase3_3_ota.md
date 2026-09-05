@@ -70,7 +70,7 @@ OTA 面板用小圆点展示设备联网状态：灰色未配置、黄色已收�
 ## 5. 验证结果
 
 ```
-papillon.bin: 1,239,088 bytes (app 分区剩余 39%)
+papillon-wing.bin: 1,239,088 bytes (app 分区剩余 39%)
 nm 确认以下符号均为 T(已链接):
   papillon_ota_start / papillon_ota_configured / papillon_wifi_connect
   esp_https_ota / esp_netif_create_default_wifi_sta

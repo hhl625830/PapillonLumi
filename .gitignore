@@ -7,12 +7,12 @@
 *.tmp
 
 # ESP-IDF generated files. sdkconfig may contain local settings.
-papillon/build/
-papillon/build_v6_0_2/
-papillon/managed_components/
-papillon/dependencies.lock
-papillon/sdkconfig
-papillon/sdkconfig.old
+papillon-wing/build/
+papillon-wing/build_v6_0_2/
+papillon-wing/managed_components/
+papillon-wing/dependencies.lock
+papillon-wing/sdkconfig
+papillon-wing/sdkconfig.old
 papillon_nest/build/
 papillon_nest/managed_components/
 papillon_nest/dependencies.lock

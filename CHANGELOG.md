@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 项目总名称统一为 **PapillonLumi**（README / PROJECT 文档同步更新）。
+- 电子蝴蝶固件目录 `papillon/` 更名为 `papillon-wing/`，工程名 `project(papillon-wing)`，OTA 构建产物更名为 `papillon-wing.bin`，manifest 产品代号为 `papillon-wing`；脚本、文档和 .gitignore 同步更新。
 - 当前原理图主线已切换为裸 ESP32-C3 方案，待确认硬件版本号和最终采购型号。
 - 待补充 ERC、DRC、Gerber、贴片坐标、正式 BOM 和调试记录。
 - 新增 `AI/Workflow/DevelopmentWorkflow.md`，明确 PAPILLON 后续采用“先调研、定方案、再实现、逐步验证、同步归档”的开发节奏。

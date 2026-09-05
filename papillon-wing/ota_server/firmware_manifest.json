@@ -1,11 +1,11 @@
 {
-  "product": "papillon-butterfly",
+  "product": "papillon-wing",
   "version_code": 4,
   "version_name": "1.2.0",
   "build": 4,
   "git_sha": "393c82c9",
   "build_date": "2026-09-05T04:02:51Z",
-  "firmware_bin": "build_v6_0_2/papillon.bin",
+  "firmware_bin": "build_v6_0_2/papillon-wing.bin",
   "size_bytes": 1296880,
   "sha256": "27c3f7e9cb8cb7d084231a3b8a0e9a5184a10deae51cc65e2f0cf7fdc24bc3ee",
   "ota_url": ""

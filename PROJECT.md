@@ -1,14 +1,14 @@
-# PAPILLON Project Archive
+# PapillonLumi Project Archive
 
 项目编号：Project 001  
-项目名称：PAPILLON  
+项目名称：PapillonLumi  
 项目类型：FPC 蝴蝶灯光板 + ESP32-C3 固件 + AI 工程知识库  
 建档日期：2026-07-13  
 当前阶段：资料归档与工程模板初始化
 
 ## 1. 项目定位
 
-PAPILLON 是一个蝴蝶形态的灯光产品，同时也是第一个 AI 管理项目。它的管理目标不是只保存工程文件，而是长期保存产品目标、技术理由、调试经验和版本历史。
+PapillonLumi 是一个蝴蝶形态的灯光产品，同时也是第一个 AI 管理项目。它的管理目标不是只保存工程文件，而是长期保存产品目标、技术理由、调试经验和版本历史。
 
 核心目标：
 
@@ -42,7 +42,7 @@ papillon_project/
 │   ├── Library/
 │   ├── BOM/
 │   └── Mechaniacl/  # 拼写应在后续迁移时修正为 Mechanical
-└── papillon/
+└── papillon-wing/
     ├── main/
     ├── docs/
     ├── CMakeLists.txt
@@ -50,7 +50,7 @@ papillon_project/
     └── sdkconfig.defaults
 ```
 
-说明：用户建议的最终结构是 `PAPILLON/Hardware/Firmware/Documents/AI/Archive`。当前先建立 AI 管理层和关键文档，不移动 EDA/ESP-IDF 工程目录，避免破坏 Cadence、ESP-IDF 或相对路径引用。
+说明：用户建议的最终结构是 `PapillonLumi/Hardware/Firmware/Documents/AI/Archive`。当前先建立 AI 管理层和关键文档，不移动 EDA/ESP-IDF 工程目录，避免破坏 Cadence、ESP-IDF 或相对路径引用。
 
 ## 3. 已阅读资料
 
@@ -70,16 +70,16 @@ papillon_project/
 
 固件资料：
 
-- `papillon/README.md`
-- `papillon/docs/esp32-c3fh4x_interface.md`
-- `papillon/main/board_config.h`
-- `papillon/main/app_main.c`
-- `papillon/main/butterfly_leds.c`
-- `papillon/main/blue_leds.c`
-- `papillon/main/hdc1080.c`
-- `papillon/main/wifi_service.c`
-- `papillon/main/time_service.c`
-- `papillon/main/Kconfig.projbuild`
+- `papillon-wing/README.md`
+- `papillon-wing/docs/esp32-c3fh4x_interface.md`
+- `papillon-wing/main/board_config.h`
+- `papillon-wing/main/app_main.c`
+- `papillon-wing/main/butterfly_leds.c`
+- `papillon-wing/main/blue_leds.c`
+- `papillon-wing/main/hdc1080.c`
+- `papillon-wing/main/wifi_service.c`
+- `papillon-wing/main/time_service.c`
+- `papillon-wing/main/Kconfig.projbuild`
 
 ## 4. 产品功能
 
@@ -132,7 +132,7 @@ papillon_project/
 
 ### 5.3 固件 GPIO 定义
 
-依据：`papillon/main/board_config.h`。
+依据：`papillon-wing/main/board_config.h`。
 
 | 功能 | GPIO |
 | --- | --- |
@@ -178,7 +178,7 @@ papillon_project/
 
 ## 7. 软件架构摘要
 
-主循环位于 `papillon/main/app_main.c`：
+主循环位于 `papillon-wing/main/app_main.c`：
 
 - 初始化 NVS、蓝色 LED、WS2812 和 HDC1080。
 - 启动 BLE 配网或已保存 Wi-Fi 连接。

@@ -70,7 +70,7 @@ mv "${BUILD_NUM_FILE}.tmp" "${BUILD_NUM_FILE}"
 # characteristic). The backend serves this file; the mini program compares
 # manifest.version_code > device.version_code to decide whether to update.
 # ---------------------------------------------------------------------------
-BIN="${PROJECT_DIR}/build_v6_0_2/papillon.bin"
+BIN="${PROJECT_DIR}/build_v6_0_2/papillon-wing.bin"
 if [[ -f "${BIN}" ]]; then
     SIZE=$(stat -f%z "${BIN}" 2>/dev/null || stat -c%s "${BIN}")
     SHA=$(shasum -a 256 "${BIN}" | cut -d' ' -f1)
@@ -78,13 +78,13 @@ if [[ -f "${BIN}" ]]; then
         | sed -E 's/^CONFIG_PAPILLON_OTA_URL="?([^"]*)"?$/\1/')
     cat > "${PROJECT_DIR}/firmware_manifest.json" <<EOF
 {
-  "product": "papillon-butterfly",
+  "product": "papillon-wing",
   "version_code": ${BUILD_NUM},
   "version_name": "${MAJOR}.${MINOR}.${PATCH}",
   "build": ${BUILD_NUM},
   "git_sha": "${GIT_SHA}",
   "build_date": "${BUILD_DATE}",
-  "firmware_bin": "build_v6_0_2/papillon.bin",
+  "firmware_bin": "build_v6_0_2/papillon-wing.bin",
   "size_bytes": ${SIZE},
   "sha256": "${SHA}",
   "ota_url": "${OTA_URL}"

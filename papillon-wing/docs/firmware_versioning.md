@@ -29,7 +29,7 @@
    ```
 3. 调用 `idf.py` 编译；`papillon_ble.c` 通过 `__has_include` 引入该头，把
    `PAPILLON_FW_BUILD` 编进 `FW_VERSION` 特征。
-4. 编译成功后计算 `build_v6_0_2/papillon.bin` 的 **SHA-256 + 大小**，写出
+4. 编译成功后计算 `build_v6_0_2/papillon-wing.bin` 的 **SHA-256 + 大小**，写出
    `firmware_manifest.json`（见第 4 节），并在 `docs/FIRMWARE_RELEASES.md`
    顶部自动插入发版记录。
 
@@ -63,13 +63,13 @@
 
 ```json
 {
-  "product": "papillon-butterfly",
+  "product": "papillon-wing",
   "version_code": 1234,          // 必须 == 固件内 version_code
   "version_name": "1.2.0",
   "build": 1234,
   "git_sha": "a1b2c3d4",
   "build_date": "2026-09-04T12:54:53Z",
-  "firmware_bin": "build_v6_0_2/papillon.bin",
+  "firmware_bin": "build_v6_0_2/papillon-wing.bin",
   "size_bytes": 1240880,
   "sha256": "<bin sha256>",
   "ota_url": ""                  // 来自 sdkconfig 的 PAPILLON_OTA_URL
@@ -103,7 +103,7 @@ else:
 2. （可选）`idf.py reconfigure` 使宏生效。
 3. `bash scripts/build_v6_0_2.sh` 出包。
 4. 检查并补充 `docs/FIRMWARE_RELEASES.md` 中自动生成记录的变更说明。
-5. 把 `papillon.bin` 上传到 `PAPILLON_OTA_URL` 指向的位置，并发布对应 `firmware_manifest.json`。
+5. 把 `papillon-wing.bin` 上传到 `PAPILLON_OTA_URL` 指向的位置，并发布对应 `firmware_manifest.json`。
 6. 小程序侧按第 5 节逻辑拉 manifest 判新。
 
 ## 7. 正式发布到微信云开发
@@ -113,7 +113,7 @@ else:
 构建成功后的最新固件位于：
 
 ```text
-build_v6_0_2/papillon.bin
+build_v6_0_2/papillon-wing.bin
 ```
 
 同一次构建生成的 `firmware_manifest.json` 必须与这个 bin 一起发布，不能使用旧
@@ -121,7 +121,7 @@ manifest。发布前检查：
 
 ```bash
 cat firmware_manifest.json
-shasum -a 256 build_v6_0_2/papillon.bin
+shasum -a 256 build_v6_0_2/papillon-wing.bin
 ```
 
 `manifest.sha256` 必须等于 bin 的 SHA-256，`manifest.size_bytes` 必须等于文件大小。
@@ -131,7 +131,7 @@ shasum -a 256 build_v6_0_2/papillon.bin
 项目提供 `scripts/upload_to_cloud.sh`，默认上传到以下固定路径：
 
 ```text
-ota-firmware/papillon.bin
+ota-firmware/papillon-wing.bin
 ota-firmware/manifest.json
 ```
 

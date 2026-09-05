@@ -1,4 +1,4 @@
-# Papillon ESP32-C3 Firmware
+# Papillon-Wing ESP32-C3 Firmware
 
 Minimal ESP-IDF firmware for the FPC butterfly lighting board, targeting ESP32-C3FH4X.
 

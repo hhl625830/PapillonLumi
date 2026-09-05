@@ -2,7 +2,7 @@
 
 > 2026-09-04 · nest 控制终端（ESP32-S3）↔ 电子蝴蝶（ESP32-C3）ESP-NOW
 > 设计文档：`docs/espnow_music_wave_design.md` · 实现状态：`docs/music_wave_phase2_status.md`
-> 验证固件：nest `papillon_nest.bin 0x32fd00`、蝴蝶 `papillon.bin 0x12ef30`
+> 验证固件：nest `papillon_nest.bin 0x32fd00`、蝴蝶 `papillon-wing.bin 0x12ef30`
 
 ---
 
@@ -13,7 +13,7 @@
 | 项 | 要求 |
 | --- | --- |
 | nest | 刷 `papillon_nest.bin`（3,341,568 B），TF 卡内有 MP3/WAV |
-| 蝴蝶 | 刷 `papillon.bin`（1,240,880 B，含能量帧跳过去重修复） |
+| 蝴蝶 | 刷 `papillon-wing.bin`（1,240,880 B，含能量帧跳过去重修复） |
 | 串口 | 两侧 monitor **同时**打开，分别记录 |
 
 ### 网络前提（最容易忽略的一条）

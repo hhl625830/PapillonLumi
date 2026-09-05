@@ -123,7 +123,7 @@ nest 用广播（全 `FF`），所有蝴蝶收到同一命令，**蝴蝶不知�
   `render_music_frame()` 能量→色相（0=红..280=紫）+ 亮度 floor 24，>300 ms 无新帧回落到
   floor；`render_wave_frame()` 用 `esp_read_mac(WIFI_STA)` 后两字节 hash 出 0..11 的稳定相位，
   亮头 + 3 段拖尾扫过翅膀。
-- 编译：nest `papillon_nest.bin 0x32fd00`、蝴蝶 `papillon.bin 0x12ef30`（含能量帧跳过 500 ms 去重
+- 编译：nest `papillon_nest.bin 0x32fd00`、蝴蝶 `papillon-wing.bin 0x12ef30`（含能量帧跳过 500 ms 去重
   的自审修复，见 3.2 / 6），两侧 0 error / 0 代码 warning。
 
 ## 6. 注意事项

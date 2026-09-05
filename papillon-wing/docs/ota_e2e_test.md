@@ -14,14 +14,14 @@ bash scripts/build_v6_0_2.sh
 最新固件取自：
 
 ```text
-build_v6_0_2/papillon.bin
+build_v6_0_2/papillon-wing.bin
 ```
 
 同一次构建生成的以下文件必须保持配套：
 
 ```text
 firmware_manifest.json
-build_v6_0_2/papillon.bin
+build_v6_0_2/papillon-wing.bin
 docs/FIRMWARE_RELEASES.md
 ```
 
@@ -29,7 +29,7 @@ docs/FIRMWARE_RELEASES.md
 
 ```bash
 cat firmware_manifest.json
-shasum -a 256 build_v6_0_2/papillon.bin
+shasum -a 256 build_v6_0_2/papillon-wing.bin
 ```
 
 确认 `version_code` 大于线上设备版本后，再上传发布。
@@ -48,7 +48,7 @@ bash scripts/upload_to_cloud.sh
 脚本默认把文件放到：
 
 ```text
-cloud://<TCB_ENV>/ota-firmware/papillon.bin
+cloud://<TCB_ENV>/ota-firmware/papillon-wing.bin
 cloud://<TCB_ENV>/ota-firmware/manifest.json
 ```
 
@@ -64,7 +64,7 @@ cloud://<TCB_ENV>/ota-firmware/manifest.json
 
 | 验证项 | 结果 |
 | --- | --- |
-| 固件编译进 OTA_URL | `strings papillon.bin` 含 `http://192.168.1.13:8070/papillon.bin` ✓ |
+| 固件编译进 OTA_URL | `strings papillon-wing.bin` 含 `http://192.168.1.13:8070/papillon-wing.bin` ✓ |
 | 本地 HTTP 服务器可达 | `curl` 返回 HTTP 200 / 1,241,024 B / octet-stream ✓ |
 | 下载完整性 | 服务器 bin 的 SHA-256 与 `firmware_manifest.json` 完全一致（`6d45f3e9…`）✓ |
 | 版本戳 | 固件 `version_code=2`（语义 `1.2.0`，build `2026-09-04T05:07:35Z`）✓ |
@@ -77,7 +77,7 @@ cloud://<TCB_ENV>/ota-firmware/manifest.json
 2. **小程序真机**，或电脑 BLE 工具（nRF Connect / 自写 bleak 脚本）模拟小程序写特征。
 3. 蝴蝶板与运行 OTA 服务器的 Mac **在同一 Wi-Fi 子网**。
 4. 固件中的 `CONFIG_PAPILLON_OTA_URL` 已指向 Mac 的局域网地址，例如：
-  `http://192.168.1.13:8070/papillon.bin`。
+  `http://192.168.1.13:8070/papillon-wing.bin`。
 5. OTA 服务器进程保持运行。
 
 ## 2. 触发流程（小程序 / BLE 等价）
@@ -101,7 +101,7 @@ cloud://<TCB_ENV>/ota-firmware/manifest.json
 ```
 I papillon: command START OTA
 I papillon_ota: OTA: using Wi-Fi "<ssid>"
-I papillon_ota: starting OTA download from http://192.168.1.13:8070/papillon.bin
+I papillon_ota: starting OTA download from http://192.168.1.13:8070/papillon-wing.bin
 I papillon_ota: OTA complete, restarting into new firmware
 ```
 重启后：
@@ -132,7 +132,7 @@ I (boot) FW version_code = 2   // 读 FW_VERSION 特征确认
 将最新构建物复制到服务器目录：
 
 ```bash
-cp build_v6_0_2/papillon.bin ota_server/papillon.bin
+cp build_v6_0_2/papillon-wing.bin ota_server/papillon-wing.bin
 cp firmware_manifest.json ota_server/firmware_manifest.json
 ```
 

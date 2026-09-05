@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/upload_to_cloud.sh
 #
-# 把 build_v6_0_2.sh 刚生成的 papillon.bin + firmware_manifest.json 上传到
+# 把 build_v6_0_2.sh 刚生成的 papillon-wing.bin + firmware_manifest.json 上传到
 # 微信云开发云存储的 ota-firmware/ 目录,并自动给 manifest 补 binFileID。
 #
 # 用法:
@@ -10,7 +10,7 @@
 #
 # 可选环境变量:
 #   TCB_PATH=ota-firmware/           # 云存储目录,默认 ota-firmware/
-#   BINARY_FILE=build_v6_0_2/papillon.bin   # bin 文件路径,默认 build_v6_0_2/papillon.bin
+#   BINARY_FILE=build_v6_0_2/papillon-wing.bin   # bin 文件路径,默认 build_v6_0_2/papillon-wing.bin
 #
 # 依赖:
 #   1. @cloudbase/cli (npm i -g @cloudbase/cli)
@@ -19,7 +19,7 @@
 # 行为:
 #   1. 读 firmware_manifest.json (build 脚本刚生成)
 #   2. 校验关键字段存在(version_code / version_name / size_bytes / sha256)
-#   3. 用 tcb storage upload 上传 bin 到 cloud://<env>/<TCB_PATH>/papillon.bin
+#   3. 用 tcb storage upload 上传 bin 到 cloud://<env>/<TCB_PATH>/papillon-wing.bin
 #   4. 拿回 fileID
 #   5. 给 manifest.json 补 binFileID + release_notes(若提供) + force_update 字段
 #   6. 用 tcb storage upload 上传 manifest.json 到 cloud://<env>/<TCB_PATH>/manifest.json
@@ -38,7 +38,7 @@ if [[ -z "${TCB_ENV:-}" ]]; then
 fi
 
 TCB_PATH="${TCB_PATH:-ota-firmware/}"
-BINARY_FILE="${BINARY_FILE:-build_v6_0_2/papillon.bin}"
+BINARY_FILE="${BINARY_FILE:-build_v6_0_2/papillon-wing.bin}"
 MANIFEST_FILE="${PROJECT_DIR}/firmware_manifest.json"
 
 if [[ ! -f "${PROJECT_DIR}/${BINARY_FILE}" ]]; then
@@ -82,8 +82,8 @@ echo "  sha256=${SH:0:16}..."
 
 # ---- 上传 bin 到云存储 ----
 echo ""
-echo "📦 上传 bin 到 cloud://${TCB_ENV}/${TCB_PATH}papillon.bin ..."
-BIN_REMOTE_PATH="${TCB_PATH}papillon.bin"
+echo "📦 上传 bin 到 cloud://${TCB_ENV}/${TCB_PATH}papillon-wing.bin ..."
+BIN_REMOTE_PATH="${TCB_PATH}papillon-wing.bin"
 BIN_LOCAL="${PROJECT_DIR}/${BINARY_FILE}"
 
 # tcb storage upload 输出含 fileID 的 JSON;用 jq 提取
@@ -137,7 +137,7 @@ echo "  ✅ fileID: ${MANIFEST_FILE_ID}"
 # ---- 同时把 manifest 拷到 ota_server/(本地 LAN 测试 fallback)----
 if [[ -d "${PROJECT_DIR}/ota_server" ]]; then
     cp "${MANIFEST_FILE}" "${PROJECT_DIR}/ota_server/firmware_manifest.json"
-    cp "${PROJECT_DIR}/${BINARY_FILE}" "${PROJECT_DIR}/ota_server/papillon.bin"
+    cp "${PROJECT_DIR}/${BINARY_FILE}" "${PROJECT_DIR}/ota_server/papillon-wing.bin"
     echo "  📋 也拷到 ota_server/ (本地 LAN 测试 fallback)"
 fi
 

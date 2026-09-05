@@ -39,7 +39,7 @@
 | 固件 | binary | 增量 | 结果 |
 | --- | --- | --- | --- |
 | nest `papillon_nest.bin` | `0x32fd00`（3,341,568 B） | +896 B | 0 error / 0 代码 warning |
-| 蝴蝶 `papillon.bin` | `0x12ef30`（1,240,880 B） | +944 B | 0 error / 0 代码 warning |
+| 蝴蝶 `papillon-wing.bin` | `0x12ef30`（1,240,880 B） | +944 B | 0 error / 0 代码 warning |
 
 ## 去重修复（自审发现）
 
