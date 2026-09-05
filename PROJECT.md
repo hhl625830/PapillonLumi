@@ -149,7 +149,7 @@ PapillonLumi/
 
 ### WS2812B-2020-V6
 
-来源：`Documents/Datasheet/C52917434_RGB+LED(内置IC)_WS2812B-2020-V6_规格书...PDF`。
+来源：`Hardware/Datasheet/WS2812B-2020-V6_datasheet_CN.PDF`。
 
 - 2020 封装，集成 RGB LED 和控制 IC。
 - 单线归零码通讯，典型数据速率 800 kbps。
