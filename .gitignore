@@ -10,12 +10,10 @@
 papillon-wing/build/
 papillon-wing/build_v6_0_2/
 papillon-wing/managed_components/
-papillon-wing/dependencies.lock
 papillon-wing/sdkconfig
 papillon-wing/sdkconfig.old
 papillon_nest/build/
 papillon_nest/managed_components/
-papillon_nest/dependencies.lock
 papillon_nest/sdkconfig
 papillon_nest/sdkconfig.old
 papillon_nest/.ccache/
