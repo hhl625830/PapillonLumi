@@ -25,7 +25,7 @@
    #define PAPILLON_FW_BUILD_STR    "1234"
    #define PAPILLON_FW_GIT_SHA      "a1b2c3d4"
    #define PAPILLON_FW_BUILD_DATE   "2026-09-04T12:54:53Z"
-   #define PAPILLON_FW_VERSION_NAME "1.2.0"
+   #define PAPILLON_FW_VERSION_NAME "1.2.1"
    ```
 3. 调用 `idf.py` 编译；`papillon_ble.c` 通过 `__has_include` 引入该头，把
    `PAPILLON_FW_BUILD` 编进 `FW_VERSION` 特征。
@@ -65,7 +65,7 @@
 {
   "product": "papillon-wing",
   "version_code": 1234,          // 必须 == 固件内 version_code
-  "version_name": "1.2.0",
+   "version_name": "1.2.1",
   "build": 1234,
   "git_sha": "a1b2c3d4",
   "build_date": "2026-09-04T12:54:53Z",

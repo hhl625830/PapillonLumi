@@ -14,7 +14,7 @@ const FW_VERSION_UUID = '9f7d0007-3d5a-4f6b-9f8d-8b6f3a2c0001'
 // 后台在写入 NVS/构建时注入，小程序侧仅负责触发 0x19。latestVersion 同样来自
 // 后台 manifest，这里给一个保底占位。
 const OTA_CMD = [0x19]
-const OTA_LATEST_VERSION = '1.2.0'
+const OTA_LATEST_VERSION = '1.2.1'
 // 单包内容字节数。默认 MTU 23 → ATT 负载 20 字节；首片额外多带 1 字节 total 头
 // （共 16 字节），留 4 字节裕度以兼容 MTU 较低的基础库
 const WIFI_CRED_CHUNK_PAYLOAD = 15
@@ -2466,6 +2466,10 @@ Page({
     this._pageVisible = false
     this.stopSimulationTimer()
     this.stopSunTickTimer()
+    if (this._statusPollTimer) {
+      clearInterval(this._statusPollTimer)
+      this._statusPollTimer = null
+    }
     if (this.lightSyncTimer) {
       clearTimeout(this.lightSyncTimer)
       this.lightSyncTimer = null
@@ -3007,6 +3011,10 @@ Page({
       characteristicId,
       state: true,
       success: () => {
+        // 部分 iOS 微信基础库在蓝牙适配器开启前注册全局回调后不会派发通知；
+        // 状态通道真正订阅成功后重新挂载，确保状态包能进入解析器。
+        wx.offBLECharacteristicValueChange()
+        wx.onBLECharacteristicValueChange(this.handleBleValueChange.bind(this))
         this.updateSession(deviceId, item => {
           item.ready = true
           item.connected = true
@@ -3018,6 +3026,42 @@ Page({
           })
         })
         this.addLog('状态通知已开启')
+        // iOS 微信 BLE 兼容：订阅后先 read 一次特征值，强制 CCCD 写入确认，
+        // 避免连续订阅时第一个 notify 通道静默失效（ACK 正常但 STATUS 收不到）。
+        // 同时直接检查 success 回调里的 res.value——部分微信版本在 success 里直接返回数据。
+        wx.readBLECharacteristicValue({
+          deviceId,
+          serviceId,
+          characteristicId,
+          success: (res) => {
+            this.addLog('已读取状态特征值（CCCD 确认）')
+            if (res && res.value && res.value.byteLength >= 10) {
+              this.addLog(`状态特征值 read 直接返回数据（len=${res.value.byteLength}）`)
+              this.parseStatus(res.value, deviceId)
+            }
+          },
+          fail: err => {
+            this.addLog(`读取状态特征值失败：${err.errMsg || err.errCode}`)
+          }
+        })
+        // 启动状态轮询：每 2 秒 read 一次 STATUS，作为 notify 的备份通道。
+        // 即使 notify 因微信 BLE 兼容问题不触发，轮询 read 也能保证温湿度更新。
+        this._statusPollTimer = setInterval(() => {
+          if (!this.data.connected || !this.data.ready) {
+            return
+          }
+          wx.readBLECharacteristicValue({
+            deviceId,
+            serviceId,
+            characteristicId,
+            success: (res) => {
+              if (res && res.value && res.value.byteLength >= 10) {
+                this.parseStatus(res.value, deviceId)
+              }
+            },
+            fail: () => {}
+          })
+        }, 2000)
         setTimeout(() => {
           this.writeCommandToDevice(deviceId, COMMANDS.requestStatus, '请求状态')
         }, 300)
@@ -3113,13 +3157,15 @@ Page({
       return
     }
     if (uuid !== STATUS_UUID) {
+      // 诊断：未知特征值的 notify/read 结果到达，记录 uuid 便于排查
+      this.addLog(`BLE 数据到达（未知特征 ${uuid}，len=${res.value ? res.value.byteLength : 0}）`)
       return
     }
     this.parseStatus(res.value, res.deviceId)
   },
 
-  /* 固件 ACK 包 4 字节：[cmd_id][ack_status][latency_ms u16 LE]。
-   * 订阅后命令执行结果从"等下一次状态周期"缩短到毫秒级反馈。 */
+  /* 固件 ACK 包前 4 字节：[cmd_id][ack_status][latency_ms u16 LE]；
+   * 新版 ACK 后附 10 字节状态前缀，作为 STATUS 通知的兼容兜底。 */
   parseAck(buffer, deviceId = this.data.activeDeviceId) {
     if (!buffer || buffer.byteLength < 4) {
       return
@@ -3131,7 +3177,36 @@ Page({
     const ok = ackStatus === 0x00
     const statusText = ACK_STATUS_TEXT[ackStatus] || `未知状态 ${ackStatus}`
     const cmdHex = `0x${commandId.toString(16).padStart(2, '0')}`
-    this.addLog(`ACK ${cmdHex} ${statusText}（${latency} ms）`)
+    this.addLog(`ACK ${cmdHex} ${statusText}（${latency} ms，len=${buffer.byteLength}）`)
+    if (commandId === COMMANDS.requestStatus[0] && buffer.byteLength >= 14) {
+      const statusBuffer = buffer instanceof ArrayBuffer
+        ? buffer.slice(4, 14)
+        : buffer.buffer.slice(buffer.byteOffset + 4, buffer.byteOffset + 14)
+      this.addLog(`ACK 附带状态：v${new DataView(statusBuffer).getUint8(0)}，开始解析`)
+      try {
+        this.parseStatus(statusBuffer, deviceId)
+        this.addLog('已从 ACK 状态回包更新温湿度')
+      } catch (err) {
+        const detail = err && (err.message || err.errMsg || String(err))
+        console.error('[PAPILLON] ACK status parse failed:', err)
+        this.addLog(`ACK 状态解析失败：${detail}`)
+        const fallbackView = new DataView(statusBuffer)
+        const fallbackTemperature = fallbackView.getInt16(5, true) / 100
+        const fallbackHumidity = fallbackView.getUint16(7, true) / 100
+        this.setData({
+          'status.temperature': fallbackTemperature,
+          'status.humidity': fallbackHumidity,
+          'status.temperatureText': `${fallbackTemperature.toFixed(1)}°C`,
+          'status.humidityText': `${Math.round(fallbackHumidity)}%`,
+          'status.filterReady': true,
+          'status.temperatureStateText': '已读取',
+          'status.humidityStateText': '已读取',
+          'temperature': fallbackTemperature,
+          'humidity': fallbackHumidity
+        })
+        this.addLog(`已用 ACK 原始数据显示：${fallbackTemperature.toFixed(1)}°C / ${Math.round(fallbackHumidity)}%`)
+      }
+    }
     if (!ok) {
       if (commandId === OTA_CMD[0]) {
         this.markOtaFailed(deviceId, `设备拒绝升级：${statusText}`)
@@ -3212,10 +3287,36 @@ Page({
       return
     }
 
-    const session = this.sessions[deviceId]
-    if (!session) {
-      return
+    const activeId = this.data.activeDeviceId || deviceId || ''
+    if (!this.sessions || typeof this.sessions !== 'object') {
+      this.sessions = {}
     }
+    if (activeId && this.sessions[activeId]) {
+      deviceId = activeId
+    }
+    let session = this.sessions[deviceId]
+    if (!session) {
+      // 诊断：deviceId 不匹配时记录，并回退到 activeDeviceId，不再静默丢弃
+      this.addLog(`状态包到达但 session 未找到（deviceId=${deviceId}，activeId=${activeId}，len=${buffer.byteLength}）`)
+      if (activeId && activeId !== deviceId) {
+        session = this.sessions[activeId]
+      }
+      if (!session) {
+        // 最后兜底：创建临时 session，确保数据能被解析和渲染
+        const sessions = { ...this.sessions }
+        session = createDeviceSession({ deviceId: deviceId || activeId, name: DEVICE_NAME })
+        sessions[session.deviceId] = session
+        this.sessions = sessions
+        deviceId = session.deviceId
+      } else {
+        deviceId = activeId
+      }
+    }
+
+    session.status = session.status || createDefaultStatus()
+    session.flags = session.flags || createDefaultFlags()
+    session.temperatureOffset = Number(session.temperatureOffset) || 0
+    session.humidityOffset = Number(session.humidityOffset) || 0
 
     const view = new DataView(buffer)
     const version = view.getUint8(0)
@@ -3273,10 +3374,12 @@ Page({
       wifiReady: wifiCredSaved && wifiConnected,
       wifiPending: wifiCredReceived && !wifiCredSaved && !wifiError
     }
-    const temperatureStatusText = temperatureStateText(temperature, parsedFlags.filterReady)
-    const humidityStatusText = humidityStateText(humidity, parsedFlags.filterReady)
-    const temperatureGauge = temperatureGaugePercent(temperature, parsedFlags.filterReady)
-    const humidityGauge = humidityGaugePercent(humidity, parsedFlags.filterReady)
+    const sensorDataReady = parsedFlags.filterReady ||
+      (parsedFlags.sensorAvailable && parsedFlags.sensorReadOk)
+    const temperatureStatusText = temperatureStateText(temperature, sensorDataReady)
+    const humidityStatusText = humidityStateText(humidity, sensorDataReady)
+    const temperatureGauge = temperatureGaugePercent(temperature, sensorDataReady)
+    const humidityGauge = humidityGaugePercent(humidity, sensorDataReady)
     const shouldResetEffectClock = session.status.mode !== mode || !session.effectStartedAt
     // 状态包第 0 字节是"状态协议版本"，不是固件版本。固件版本优先级：
     //   1) 状态包自带的 semver（第 16~18 字节，iOS/Android 都可靠送达）
@@ -3296,19 +3399,19 @@ Page({
       ledBText: formatLed(ledB),
       temperature,
       humidity,
-      temperatureText: parsedFlags.filterReady ? `${temperature.toFixed(1)}°C` : '--.-°C',
-      humidityText: parsedFlags.filterReady ? `${Math.round(humidity)}%` : '--%',
+      temperatureText: sensorDataReady ? `${temperature.toFixed(1)}°C` : '--.-°C',
+      humidityText: sensorDataReady ? `${Math.round(humidity)}%` : '--%',
       temperatureStateText: temperatureStatusText,
       humidityStateText: humidityStatusText,
-      temperatureStateTone: temperatureStateTone(temperature, parsedFlags.filterReady),
-      humidityStateTone: humidityStateTone(humidity, parsedFlags.filterReady),
-      humidityIconTier: humidityIconTier(humidity, parsedFlags.filterReady),
-      temperatureIconTier: temperatureIconTier(temperature, parsedFlags.filterReady),
+      temperatureStateTone: temperatureStateTone(temperature, sensorDataReady),
+      humidityStateTone: humidityStateTone(humidity, sensorDataReady),
+      humidityIconTier: humidityIconTier(humidity, sensorDataReady),
+      temperatureIconTier: temperatureIconTier(temperature, sensorDataReady),
       temperatureGaugeStyle: gaugeStyle(temperatureGauge),
       temperatureGaugeMarkerStyle: gaugeMarkerStyle(temperatureGauge),
       humidityGaugeStyle: gaugeStyle(humidityGauge),
       humidityGaugeMarkerStyle: gaugeMarkerStyle(humidityGauge),
-      environmentStateText: environmentStateText(temperatureStatusText, humidityStatusText, parsedFlags.filterReady),
+      environmentStateText: environmentStateText(temperatureStatusText, humidityStatusText, sensorDataReady),
       boardLightText: boardLightSummaryText(parsedFlags, version > 0),
       blueLed1Text: boardLightItemText(parsedFlags.temperatureAlertActive, version > 0, '粉红到红'),
       blueLed2Text: boardLightItemText(parsedFlags.humidityAlertActive, version > 0, '浅蓝到深蓝'),
@@ -3316,7 +3419,7 @@ Page({
       temperatureThresholdText: `>=${TEMPERATURE_WARNING_C}°C`,
       humidityThresholdText: `>=${HUMIDITY_WARNING_PERCENT}%`,
       flags,
-      filterReady: parsedFlags.filterReady,
+      filterReady: sensorDataReady,
       temperatureOffset,
       humidityOffset,
       deviceVersion,

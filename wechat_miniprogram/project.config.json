@@ -36,8 +36,8 @@
   "packOptions": {
     "ignore": [
       {
-        "type": "suffix",
-        "value": ".DS_Store"
+        "value": ".DS_Store",
+        "type": "suffix"
       }
     ],
     "include": []

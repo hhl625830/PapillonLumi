@@ -83,7 +83,7 @@ menu "Papillon Configuration"
 
     config PAPILLON_FIRMWARE_VERSION_PATCH
         int "Firmware patch version"
-        default 0
+        default 1
         range 0 255
 
     config PAPILLON_HARDWARE_MODEL

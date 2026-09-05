@@ -20,6 +20,7 @@
 #include "nvs_flash.h"
 #include "os/os_mbuf.h"
 #include "papillon_device_info.h"
+#include "papillon_state.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
@@ -137,16 +138,20 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
         .uuid = &s_service_uuid.u,
         .characteristics = (struct ble_gatt_chr_def[]) {
             {
-                .uuid = &s_status_uuid.u,
-                .access_cb = papillon_ble_access_cb,
-                .val_handle = &s_status_handle,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
-            },
-            {
+                /* COMMAND 放在第一位：规避微信小程序 BLE 兼容问题——
+                 * 服务里第一个支持 notify/read 的特征值，其数据可能无法被
+                 * onBLECharacteristicValueChange 回调接收。COMMAND 只写不读，
+                 * 不受此问题影响；STATUS（notify+read）移到第二位即可正常工作。 */
                 .uuid = &s_command_uuid.u,
                 .access_cb = papillon_ble_access_cb,
                 .val_handle = &s_command_handle,
                 .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+            },
+            {
+                .uuid = &s_status_uuid.u,
+                .access_cb = papillon_ble_access_cb,
+                .val_handle = &s_status_handle,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
             },
             {
                 /* ACK notify lets the host confirm a command was accepted
@@ -734,6 +739,21 @@ esp_err_t papillon_ble_notify_ack(uint8_t command_id, papillon_ble_ack_status_t 
     s_ack_packet[1] = (uint8_t)status;
     s_ack_packet[2] = (uint8_t)(latency_ms & 0xff);
     s_ack_packet[3] = (uint8_t)((latency_ms >> 8) & 0xff);
+
+    /* Keep the command ACK reliable as a status fallback. The first four
+     * bytes remain backward-compatible; newer clients parse the appended
+     * 10-byte v1 status prefix when STATUS notify is not delivered. */
+    papillon_ble_status_t snapshot = papillon_state_snapshot();
+    s_ack_packet[4] = PAPILLON_BLE_STATUS_VERSION;
+    s_ack_packet[5] = snapshot.mode;
+    s_ack_packet[6] = snapshot.brightness;
+    s_ack_packet[7] = snapshot.current_led_a;
+    s_ack_packet[8] = snapshot.current_led_b;
+    s_ack_packet[9] = (uint8_t)(snapshot.temperature_c_x100 & 0xff);
+    s_ack_packet[10] = (uint8_t)((uint16_t)snapshot.temperature_c_x100 >> 8);
+    s_ack_packet[11] = (uint8_t)(snapshot.humidity_percent_x100 & 0xff);
+    s_ack_packet[12] = (uint8_t)(snapshot.humidity_percent_x100 >> 8);
+    s_ack_packet[13] = snapshot.flags;
 
     struct os_mbuf *om = ble_hs_mbuf_from_flat(s_ack_packet, sizeof(s_ack_packet));
     if (!om) {

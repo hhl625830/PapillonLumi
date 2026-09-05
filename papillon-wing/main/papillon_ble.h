@@ -151,7 +151,10 @@ typedef enum {
     PAPILLON_BLE_ACK_NOT_READY = 0x05,
 } papillon_ble_ack_status_t;
 
-#define PAPILLON_BLE_ACK_PACKET_LEN 4
+/* ACK packet: [cmd_id][status][latency u16][optional status v1 prefix].
+ * The appended 10-byte status snapshot keeps request-status usable on phone
+ * stacks that subscribe successfully but do not dispatch STATUS notifications. */
+#define PAPILLON_BLE_ACK_PACKET_LEN 14
 
 esp_err_t papillon_ble_init(papillon_ble_command_cb_t command_cb, void *command_ctx);
 esp_err_t papillon_ble_notify_status(const papillon_ble_status_t *status);

@@ -19,7 +19,7 @@
 # 行为:
 #   1. 读 firmware_manifest.json (build 脚本刚生成)
 #   2. 校验关键字段存在(version_code / version_name / size_bytes / sha256)
-#   3. 用 tcb storage upload 上传 bin 到 cloud://<env>/<TCB_PATH>/papillon-wing.bin
+#   3. 用 tcb storage upload 上传 bin 到 <TCB_PATH>/papillon-wing.bin
 #   4. 拿回 fileID
 #   5. 给 manifest.json 补 binFileID + release_notes(若提供) + force_update 字段
 #   6. 用 tcb storage upload 上传 manifest.json 到 cloud://<env>/<TCB_PATH>/manifest.json
@@ -60,6 +60,10 @@ if ! command -v tcb >/dev/null 2>&1; then
     exit 1
 fi
 
+# CloudBase CLI 3.x uses the global default environment and positional cloud
+# paths; select the requested environment once so all subsequent commands use it.
+tcb env use "${TCB_ENV}" >/dev/null
+
 # ---- 校验 manifest 关键字段 ----
 echo "🔍 校验 firmware_manifest.json 字段..."
 MISSING=()
@@ -86,9 +90,10 @@ echo "📦 上传 bin 到 cloud://${TCB_ENV}/${TCB_PATH}papillon-wing.bin ..."
 BIN_REMOTE_PATH="${TCB_PATH}papillon-wing.bin"
 BIN_LOCAL="${PROJECT_DIR}/${BINARY_FILE}"
 
-# tcb storage upload 输出含 fileID 的 JSON;用 jq 提取
-UPLOAD_JSON=$(tcb storage upload "${BIN_LOCAL}" -e "${TCB_ENV}" -p "${BIN_REMOTE_PATH}" 2>&1)
-BIN_FILE_ID=$(echo "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // empty' 2>/dev/null || true)
+# CloudBase CLI 3.x returns the uploaded cloud path; older versions may return a
+# file ID. Both forms are accepted by the cloud function.
+UPLOAD_JSON=$(tcb storage upload "${BIN_LOCAL}" "${BIN_REMOTE_PATH}" --json 2>&1)
+BIN_FILE_ID=$(echo "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // .data.fileId // .data.cloudPath // empty' 2>/dev/null || true)
 
 if [[ -z "${BIN_FILE_ID}" ]]; then
     echo "❌ 上传失败,无法解析 fileID:" >&2
@@ -125,8 +130,8 @@ echo "📦 上传 manifest 到 cloud://${TCB_ENV}/${TCB_PATH}manifest.json ..."
 MANIFEST_REMOTE_PATH="${TCB_PATH}manifest.json"
 MANIFEST_LOCAL="${MANIFEST_FILE}"
 
-UPLOAD_JSON=$(tcb storage upload "${MANIFEST_LOCAL}" -e "${TCB_ENV}" -p "${MANIFEST_REMOTE_PATH}" 2>&1)
-MANIFEST_FILE_ID=$(echo "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // empty' 2>/dev/null || true)
+UPLOAD_JSON=$(tcb storage upload "${MANIFEST_LOCAL}" "${MANIFEST_REMOTE_PATH}" --json 2>&1)
+MANIFEST_FILE_ID=$(echo "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // .data.fileId // .data.cloudPath // empty' 2>/dev/null || true)
 if [[ -z "${MANIFEST_FILE_ID}" ]]; then
     echo "❌ 上传失败:" >&2
     echo "${UPLOAD_JSON}" >&2
