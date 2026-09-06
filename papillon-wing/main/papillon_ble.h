@@ -12,7 +12,7 @@ extern "C" {
 
 #define PAPILLON_BLE_DEVICE_NAME "PAPILLON"
 #define PAPILLON_BLE_STATUS_VERSION 3
-/* Status packet layout (19 bytes):
+/* Status packet layout (20 bytes):
  *   [0]     status protocol version
  *   [1]     mode
  *   [2]     brightness
@@ -28,9 +28,13 @@ extern "C" {
  *   [16]    fw_major     (firmware semver, for OTA display)          <-- added
  *   [17]    fw_minor
  *   [18]    fw_patch
+ *   [19]    battery_percent (0xFF = unknown / not measured)          <-- added
  * Older firmware that only sends 15 bytes is still parsed correctly — the
- * mini program gates the new fields on packet length. */
-#define PAPILLON_BLE_STATUS_PACKET_LEN 19
+ * mini program gates the new fields on packet length, so adding byte 19
+ * needs no change on the phone side. 20 bytes still fits the default
+ * 23-byte MTU (20-byte ATT payload). */
+#define PAPILLON_BLE_STATUS_PACKET_LEN 20
+#define PAPILLON_BLE_BATTERY_UNKNOWN 0xff
 
 /* Wi-Fi configuration feedback bits reported in status packet [15].
  * The mini program shows these so the user knows whether the butterfly's
@@ -134,9 +138,16 @@ typedef struct {
     uint8_t fw_major;        /* firmware semver, for OTA display */
     uint8_t fw_minor;
     uint8_t fw_patch;
+    uint8_t battery_percent; /* 0-100, or PAPILLON_BLE_BATTERY_UNKNOWN */
 } papillon_ble_status_t;
 
-typedef void (*papillon_ble_command_cb_t)(const papillon_ble_command_t *command, void *ctx);
+/* Returns true when the command was accepted (enqueued), false when it had to
+ * be dropped because the command queue is full. The BLE caller turns a false
+ * into an immediate ACK_REJECTED so the phone is not left waiting on a reply
+ * that would never arrive. ESP-NOW callers must ignore the result: group
+ * control frames did not originate from the phone, so they must never
+ * generate a BLE ACK. */
+typedef bool (*papillon_ble_command_cb_t)(const papillon_ble_command_t *command, void *ctx);
 
 /* Decode a raw command payload. Shared by the BLE write handler and the
  * ESP-NOW receiver so both transports accept the same bytes. */
@@ -149,6 +160,7 @@ typedef enum {
     PAPILLON_BLE_ACK_INVALID_CMD = 0x03,
     PAPILLON_BLE_ACK_REJECTED = 0x04,
     PAPILLON_BLE_ACK_NOT_READY = 0x05,
+    PAPILLON_BLE_ACK_LOW_BATTERY = 0x06, /* battery too low to start an OTA */
 } papillon_ble_ack_status_t;
 
 /* ACK packet: [cmd_id][status][latency u16][optional status v1 prefix].
@@ -161,6 +173,16 @@ esp_err_t papillon_ble_notify_status(const papillon_ble_status_t *status);
 esp_err_t papillon_ble_notify_ack(uint8_t command_id, papillon_ble_ack_status_t status, uint16_t latency_ms);
 bool papillon_ble_is_connected(void);
 bool papillon_ble_is_notify_enabled(void);
+
+/* Ask the phone for power friendly connection parameters. Called on connect:
+ * a 30-50 ms interval with slave latency 4 means the radio only has to wake
+ * every few hundred milliseconds while the device is idle, which is the
+ * second biggest current saving after dimming the LEDs. Use
+ * papillon_ble_request_fast_conn_params() for the short burst before an OTA,
+ * where throughput matters more than current. Returns ESP_OK when the request
+ * was handed to the controller; the phone may reject it, which is harmless. */
+esp_err_t papillon_ble_request_low_power_conn_params(void);
+esp_err_t papillon_ble_request_fast_conn_params(void);
 
 /* Consume the Wi-Fi credentials assembled from WIFI_CRED writes since the
  * last call. Returns false if no complete credential blob is pending. */

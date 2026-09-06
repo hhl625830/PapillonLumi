@@ -7,6 +7,7 @@
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
 #include "led_strip_encoder.h"
+#include "papillon_pm.h"
 
 static const char *TAG = "butterfly_leds";
 
@@ -109,6 +110,12 @@ esp_err_t butterfly_leds_show(const rgb_t group_a[BOARD_WS2812_LEDS_PER_GROUP],
     pack_pixels(s_group_a.pixels, group_a);
     pack_pixels(s_group_b.pixels, group_b);
 
+    /* Hold the PM lock across both transmits and the drain wait: the RMT
+     * clock is derived from APB, which dynamic frequency scaling changes
+     * underneath us, and sleeping mid-frame would stretch the WS2812 reset
+     * pulse into garbage. */
+    papillon_pm_rmt_acquire();
+
     esp_err_t ret = transmit_group(&s_group_a);
     if (ret == ESP_OK) {
         ret = transmit_group(&s_group_b);
@@ -123,6 +130,8 @@ esp_err_t butterfly_leds_show(const rgb_t group_a[BOARD_WS2812_LEDS_PER_GROUP],
     if (ret == ESP_OK) {
         ret = rmt_tx_wait_all_done(s_group_b.channel, pdMS_TO_TICKS(WS2812_TX_TIMEOUT_MS));
     }
+
+    papillon_pm_rmt_release();
 
     if (ret != ESP_OK) {
         ++s_fault_count;

@@ -122,4 +122,145 @@ menu "Papillon Configuration"
             Length of the SUNRISE (0x1b) and SUNSET (0x1c) butterfly day
             rhythm effect. Default is 45 minutes.
 
+    menu "Power management"
+
+        config PAPILLON_POWER_SAVE_ENABLE
+            bool "Enable power management (dynamic frequency scaling)"
+            default y
+            help
+                Calls esp_pm_configure() so the CPU drops to
+                PAPILLON_POWER_SAVE_MIN_FREQ_MHZ whenever no lock is held.
+                Requires CONFIG_PM_ENABLE. Peripheral transfers that depend on
+                the APB clock (RMT/WS2812, I2C) and every flash operation take
+                a PM lock for their duration, so enabling this is safe.
+
+        config PAPILLON_POWER_SAVE_LIGHT_SLEEP
+            bool "Allow automatic light sleep"
+            depends on PAPILLON_POWER_SAVE_ENABLE
+            default n
+            help
+                Additionally enter light sleep when idle. Keep this off while
+                PAPILLON_ESPNOW_ENABLE is set: the ESP-NOW receiver needs the
+                Wi-Fi modem awake (CONFIG_ESP_WIFI_PS_NONE), which itself holds
+                a no-light-sleep lock, so light sleep would never be entered
+                anyway. Turn it on for BLE-only battery builds.
+
+        config PAPILLON_POWER_SAVE_MIN_FREQ_MHZ
+            int "Minimum CPU frequency in MHz"
+            depends on PAPILLON_POWER_SAVE_ENABLE
+            default 40
+            range 10 160
+            help
+                Frequency used while no PM lock is held. 40 MHz is plenty for
+                the LED frame computation and BLE housekeeping.
+
+        config PAPILLON_LOW_POWER_FRAME_SCALE
+            int "LED frame interval scale in percent"
+            default 150
+            range 100 400
+            help
+                Stretches every LED animation frame interval by this factor.
+                100 keeps the designed cadence; 200 halves the refresh rate
+                (most effects look identical to the eye) and roughly halves
+                the LED-related current draw.
+
+        config PAPILLON_WS2812_MAX_BRIGHTNESS
+            int "WS2812 global brightness ceiling (0-255)"
+            default 48
+            range 1 255
+            help
+                Hard ceiling applied to every LED channel. 24 WS2812 LEDs at
+                full white draw ~480 mA, so the ceiling is the single biggest
+                power lever. 48 (~19%) is the USB/bench value; use 32 or lower
+                for battery powered builds.
+
+    endmenu
+
+    menu "Battery monitor"
+
+        config PAPILLON_BATTERY_ENABLE
+            bool "Enable battery voltage monitor"
+            default n
+            help
+                Samples a resistor-divided battery voltage with the ADC and
+                reports the state of charge in the BLE status packet. Requires
+                a divider wired to the ADC channel below; leave disabled when
+                the board is USB powered, in which case the status packet
+                reports 0xFF (unknown) and OTA never blocks on battery level.
+
+        config PAPILLON_BATTERY_ADC_CHANNEL
+            int "ADC1 channel used for battery sensing"
+            depends on PAPILLON_BATTERY_ENABLE
+            default 0
+            range 0 4
+            help
+                ADC1 channel number (0..4 maps to GPIO0..GPIO4 on ESP32-C3).
+                ADC2 is not usable here because Wi-Fi owns it.
+
+        config PAPILLON_BATTERY_DIVIDER_MILLI
+            int "Divider ratio in thousandths (Vbat/Vadc * 1000)"
+            depends on PAPILLON_BATTERY_ENABLE
+            default 2000
+            range 1000 10000
+            help
+                Multiply the measured ADC voltage by this value / 1000. A
+                1:1 divider (two equal resistors) gives 2000.
+
+        config PAPILLON_BATTERY_FULL_MV
+            int "Battery full-charge voltage in mV"
+            depends on PAPILLON_BATTERY_ENABLE
+            default 4200
+            range 3000 5000
+
+        config PAPILLON_BATTERY_EMPTY_MV
+            int "Battery empty voltage in mV"
+            depends on PAPILLON_BATTERY_ENABLE
+            default 3300
+            range 2500 4500
+
+        config PAPILLON_BATTERY_OTA_MIN_PERCENT
+            int "Minimum battery percent allowing an OTA update"
+            depends on PAPILLON_BATTERY_ENABLE
+            default 30
+            range 0 100
+            help
+                A power loss in the middle of an OTA write bricks the device
+                until it is reflashed over the serial port. Below this level
+                START_OTA is answered with ACK 0x06 (battery low) instead of
+                starting the download.
+
+    endmenu
+
+    menu "OTA transport security"
+
+        choice PAPILLON_OTA_TLS_MODE
+            prompt "OTA server certificate verification"
+            default PAPILLON_OTA_TLS_BUNDLE
+            help
+                How the HTTPS connection used to download firmware verifies
+                the server. Leaving this unchecked lets anyone on the network
+                serve a replacement image.
+
+            config PAPILLON_OTA_TLS_BUNDLE
+                bool "Verify against the ESP certificate bundle"
+                help
+                    Uses esp_crt_bundle_attach(), which ships the common
+                    public CA set. No per-project certificate file needed.
+
+            config PAPILLON_OTA_TLS_EMBEDDED_CA
+                bool "Verify against an embedded CA certificate"
+                help
+                    Uses main/certs/ca_cert.pem. Place your CA (or server)
+                    PEM there before enabling; the build embeds it into the
+                    binary as ca_cert_pem_start/ca_cert_pem_end.
+
+            config PAPILLON_OTA_TLS_INSECURE
+                bool "Do not verify (LAN development only)"
+                help
+                    Restores the old behaviour: TLS is still encrypted but the
+                    server identity is not checked. Never ship this.
+        endchoice
+
+    endmenu
+
 endmenu

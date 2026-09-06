@@ -173,16 +173,11 @@ server_version_code > device_version_code
 ### 7.4 当前云端链路限制
 
 当前固件中的 `esp_https_ota()` 会把 `CONFIG_PAPILLON_OTA_URL` 当作**直接返回
-bin 文件的 URL**，不会解析 JSON。当前 `wechat_miniprogram/cloudfunctions/
-getFirmwareUrl` 返回的是 JSON：其中 `url` 字段才是临时 bin 下载地址。
+bin 文件的 URL**，不会解析 JSON。云函数支持 `?download=1` 请求并返回 302，
+将设备重定向到云存储的临时 bin 下载地址；小程序默认调用仍返回 JSON。
 
-因此，当前状态下：
+正式云端 OTA 前，需要把下面的地址编译进固件，再烧录一版基础固件：
 
-- 局域网 HTTP OTA 流程可以直接使用。
-- 仅把 `CONFIG_PAPILLON_OTA_URL` 指向当前 `getFirmwareUrl` 云函数，不能直接完成 OTA，
-   因为设备收到的是 JSON 而不是固件镜像。
-- 正式云端 OTA 需要二选一：让云函数对设备请求返回二进制重定向，或修改固件先请求
-   云函数 JSON、取出 `url` 后再调用 OTA 下载。
-
-在上述云端链路修正前，生产设备应先通过串口烧录包含正确 OTA 地址的基础固件，
-再进行真机 OTA 验证。
+```text
+https://<env-id>.tcloudbaseapp.com/getFirmwareUrl?download=1
+```

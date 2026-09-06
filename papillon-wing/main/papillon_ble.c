@@ -104,6 +104,9 @@ static uint8_t s_status_packet[PAPILLON_BLE_STATUS_PACKET_LEN] = {
     255,
     0xff,
     0xff,
+    /* Remaining bytes stay zero. Byte 19 is pre-set to "battery unknown" so
+     * boards without a divider never report a bogus 0%. */
+    [19] = PAPILLON_BLE_BATTERY_UNKNOWN,
 };
 static uint8_t s_ack_packet[PAPILLON_BLE_ACK_PACKET_LEN];
 static uint8_t s_device_info_packet[PAPILLON_DEVICE_INFO_PACKET_LEN];
@@ -227,6 +230,7 @@ static void encode_status(const papillon_ble_status_t *status)
     s_status_packet[16] = status->fw_major;
     s_status_packet[17] = status->fw_minor;
     s_status_packet[18] = status->fw_patch;
+    s_status_packet[19] = status->battery_percent;
 }
 
 static int append_status_packet(struct os_mbuf *om)
@@ -493,7 +497,13 @@ static int papillon_ble_access_cb(uint16_t conn_handle, uint16_t attr_handle, st
 
         ESP_LOGI(TAG, "command received: 0x%02x", command.id);
         if (s_command_cb) {
-            s_command_cb(&command, s_command_ctx);
+            /* We are running on the NimBLE host task here, so it is safe to
+             * answer straight away with ble_gatts_notify_custom(). A full
+             * queue now yields an immediate ACK_REJECTED instead of dropping
+             * the command silently and leaving the phone to time out. */
+            if (!s_command_cb(&command, s_command_ctx)) {
+                papillon_ble_notify_ack(command.id, PAPILLON_BLE_ACK_REJECTED, 0);
+            }
         }
         return 0;
     }
@@ -545,6 +555,54 @@ static void papillon_ble_advertise(void)
     ESP_LOGI(TAG, "advertising as %s", s_device_name);
 }
 
+/* Connection parameters are a request from the peripheral; the phone decides.
+ * Idle: 30-50 ms interval with slave latency 4, so the radio only has to be
+ * awake for one connection event every ~250 ms. Fast: 7.5-15 ms with no
+ * latency, for the short burst where throughput matters (credential write and
+ * the moments before an OTA). Intervals are in 1.25 ms units, the supervision
+ * timeout in 10 ms units. */
+#define CONN_INTERVAL_7_5MS 6
+#define CONN_INTERVAL_15MS 12
+#define CONN_INTERVAL_30MS 24
+#define CONN_INTERVAL_50MS 40
+#define CONN_SUPERVISION_TIMEOUT_2S 200
+#define CONN_SLAVE_LATENCY_IDLE 4
+
+static esp_err_t papillon_ble_request_conn_params(uint16_t itvl_min, uint16_t itvl_max, uint16_t latency)
+{
+    if (!s_connected) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    struct ble_gap_upd_params params = {
+        .itvl_min = itvl_min,
+        .itvl_max = itvl_max,
+        .latency = latency,
+        .supervision_timeout = CONN_SUPERVISION_TIMEOUT_2S,
+        .min_ce_len = 0,
+        .max_ce_len = 0,
+    };
+
+    int rc = ble_gap_update_params(s_conn_handle, &params);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "connection parameter update rejected: rc=%d", rc);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t papillon_ble_request_low_power_conn_params(void)
+{
+    ESP_LOGD(TAG, "requesting low power connection parameters (30-50 ms, latency %d)", CONN_SLAVE_LATENCY_IDLE);
+    return papillon_ble_request_conn_params(CONN_INTERVAL_30MS, CONN_INTERVAL_50MS, CONN_SLAVE_LATENCY_IDLE);
+}
+
+esp_err_t papillon_ble_request_fast_conn_params(void)
+{
+    ESP_LOGD(TAG, "requesting fast connection parameters (7.5-15 ms, no latency)");
+    return papillon_ble_request_conn_params(CONN_INTERVAL_7_5MS, CONN_INTERVAL_15MS, 0);
+}
+
 static int papillon_ble_gap_event(struct ble_gap_event *event, void *arg)
 {
     (void)arg;
@@ -555,6 +613,10 @@ static int papillon_ble_gap_event(struct ble_gap_event *event, void *arg)
             s_connected = true;
             s_conn_handle = event->connect.conn_handle;
             ESP_LOGI(TAG, "phone connected, handle=%u", s_conn_handle);
+            /* Ask for a power friendly cadence right away. The phone applies
+             * it (or ignores it) a few connection events later; either way the
+             * device keeps working. */
+            papillon_ble_request_low_power_conn_params();
         } else {
             ESP_LOGW(TAG, "connection failed, status=%d", event->connect.status);
             papillon_ble_advertise();

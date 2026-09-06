@@ -12,6 +12,9 @@
 
 #include "papillon_state.h"
 
+#include <stdint.h>
+
+#include "papillon_battery.h"
 #include "papillon_ble.h"
 #include "sdkconfig.h"
 
@@ -30,6 +33,20 @@ extern uint16_t sample_humidity_x100(void);
 extern uint8_t status_flags(void);
 extern uint8_t env_alert_flags(void);
 
+/* -1 from the battery monitor (unknown) travels on the wire as 0xFF so a
+ * board without a divider can be told apart from an empty battery. */
+static uint8_t battery_percent_byte(void)
+{
+    int percent = papillon_battery_percent();
+    if (percent < 0) {
+        return PAPILLON_BLE_BATTERY_UNKNOWN;
+    }
+    if (percent > 100) {
+        return 100;
+    }
+    return (uint8_t)percent;
+}
+
 papillon_ble_status_t papillon_state_snapshot(void)
 {
     return (papillon_ble_status_t) {
@@ -47,5 +64,6 @@ papillon_ble_status_t papillon_state_snapshot(void)
         .fw_major = CONFIG_PAPILLON_FIRMWARE_VERSION_MAJOR,
         .fw_minor = CONFIG_PAPILLON_FIRMWARE_VERSION_MINOR,
         .fw_patch = CONFIG_PAPILLON_FIRMWARE_VERSION_PATCH,
+        .battery_percent = battery_percent_byte(),
     };
 }

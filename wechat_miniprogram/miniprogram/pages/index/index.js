@@ -11,18 +11,29 @@ const WIFI_CRED_UUID = '9f7d0006-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const FW_VERSION_UUID = '9f7d0007-3d5a-4f6b-9f8d-8b6f3a2c0001'
 
 // 设备按 phase3_3_ota.md 从 CONFIG_PAPILLON_OTA_URL 拉取固件；此处固件 URL 由
-// 后台在写入 NVS/构建时注入，小程序侧仅负责触发 0x19。latestVersion 同样来自
-// 后台 manifest，这里给一个保底占位。
+// 后台在写入 NVS/构建时注入，小程序侧仅负责触发 0x19。latestVersion 优先从
+// 云函数 getFirmwareUrl 的 manifestOnly:true 模式拉（version_code + version_name），
+// 仅在云端不可达且无缓存时才回退到下面的保底占位版本。
 const OTA_CMD = [0x19]
-const OTA_LATEST_VERSION = '1.2.1'
-// 单包内容字节数。默认 MTU 23 → ATT 负载 20 字节；首片额外多带 1 字节 total 头
-// （共 16 字节），留 4 字节裕度以兼容 MTU 较低的基础库
+// 保底值：仅在云函数不可用 + 缓存空时显示给用户，不参与判新。
+// 真正版本判新走云端 version_code（单调递增整数），避免 semver 字符串陷阱（1.2.10 < 1.2.9）。
+const OTA_FALLBACK_LATEST_VERSION = '1.2.1'
+// 云端最新版本信息 24h 缓存时长。重连 BLE 时若缓存未过期，不重复查云端。
+const LATEST_FIRMWARE_CACHE_MS = 24 * 3600 * 1000
+// 单包内容字节数。MTU 23（默认）→ ATT 负载 20 字节，首片额外多带 1 字节 total 头；
+// 协商 MTU 247 后 Wi-Fi 凭据可一次性塞进单包，省去 8 次分片与 8 次连接事件。
+// 协商逻辑在 connectDevice 成功回调里通过 wx.setBLEMTU 发起。
 const WIFI_CRED_CHUNK_PAYLOAD = 15
 const WIFI_CRED_MAX_LEN = 128
+// BLE MTU 协商目标：247 是 ATT 协议上限；固件端 NimBLE 已把 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU
+// 调到 247，协商成功时 Wi-Fi 凭据可 1 片下发，配网耗时从 ~1s 压到一次连接事件，
+// 射频开启时间显著缩短（同时降低 ESP32-C3 平均电流、减小与固件 OTA 期间的 RF 时分冲突）。
+const BLE_TARGET_MTU = 247
 // 触发 OTA 后等待设备断 BLE 去连 Wi-Fi 的时长
 const OTA_REBOOT_WAIT_MS = 4000
-// 整段升级流程的最长等待
-const OTA_TIMEOUT_MS = 90000
+// 整段升级流程的最长等待：真实 OTA 下载/刷写可能超过 90s，尤其在低网速或大固件时。
+// 设为 4 分钟，避免小程序在设备后台稳定下载时误判失败。
+const OTA_TIMEOUT_MS = 240000
 // 日出 / 日落
 const SUNRISE_CMD = [0x1b]
 const SUNSET_CMD = [0x1c]
@@ -103,13 +114,16 @@ const PARAM_COMMANDS = {
 }
 
 // 固件 papillon_ble_ack_status_t
+// 0x06 (电量不足) 在 v1.2.1 固件尚未启用,这里先占位,固件侧后续发码即生效
+// 之前 0x05 (设备未就绪) 被部分场景借用来表达"电量低",新码独立后用户文案更清晰
 const ACK_STATUS_TEXT = {
   0x00: '执行成功',
   0x01: '长度错误',
   0x02: '取值越界',
   0x03: '无效命令',
   0x04: '被拒绝',
-  0x05: '设备未就绪'
+  0x05: '设备未就绪',
+  0x06: '电量不足'
 }
 
 const MODE_TEXT = {
@@ -451,6 +465,19 @@ function humidityIconTier(value, ready) {
     return 'cool'
   }
   if (value >= 70) {
+    return 'warm'
+  }
+  return 'normal'
+}
+
+function temperatureIconTier(value, ready) {
+  if (!ready || !Number.isFinite(value)) {
+    return 'normal'
+  }
+  if (value < 18) {
+    return 'cold'
+  }
+  if (value > 26) {
     return 'warm'
   }
   return 'normal'
@@ -842,7 +869,13 @@ function createDefaultOtaState() {
     passwordVisible: false,
     firmwareUrl: '',
     firmwareUrlDisplay: '设备内置升级地址，无需填写',
-    latestVersion: OTA_LATEST_VERSION,
+    // latestVersion 显示用字符串：默认填 fallback，每次 buildOtaViewState 会按云端
+    // 缓存覆盖。云端不可达且缓存空时一直保持 fallback 不变。
+    latestVersion: OTA_FALLBACK_LATEST_VERSION,
+    // 强制升级提示：true 时即便 version_code 一致也视为 outdated
+    forceUpdate: false,
+    // 更新说明：云端 manifest.release_notes，UI 可选显示
+    releaseNotes: '',
     deviceVersion: '未知',
     outdated: false,
     progressPercent: 0,
@@ -1293,17 +1326,33 @@ function compareSemver(a, b) {
   return 0
 }
 
-function buildOtaBadge(capable, unsupported) {
-  if (capable) {
-    return '可升级'
-  }
+function buildOtaBadge(capable, unsupported, outdated, versionTag) {
   if (unsupported) {
     return '需升级固件'
   }
-  return '等待设备'
+  if (!capable || versionTag === '未知') {
+    return '等待版本'
+  }
+  if (outdated) {
+    return '可升级'
+  }
+  return '已是最新'
 }
 
-function buildOtaViewState(session, input, currentWifi) {
+function classifyFirmwareVersion(deviceCode, latestCode) {
+  if (!deviceCode || !latestCode) {
+    return '未知'
+  }
+  if (deviceCode < latestCode) {
+    return '旧版'
+  }
+  if (deviceCode > latestCode) {
+    return '新版'
+  }
+  return '同版'
+}
+
+function buildOtaViewState(session, input, currentWifi, latestFirmware) {
   const capable = !!(session && session.otaCapable)
   const unsupported = !!(session && session.otaUnsupported)
   const deviceVersion = session && session.status ? session.status.deviceVersion : '未知'
@@ -1314,6 +1363,33 @@ function buildOtaViewState(session, input, currentWifi) {
   const password = (input && input.password) || ''
   const state = (session && session.otaState) || 'idle'
   const canSubmit = capable && !!(session && session.otaBusy) === false && state !== 'success' && !!ssid && password.length >= 8
+
+  // 优先用云端 version_code 判新（单调整数），规避 semver 字符串陷阱。
+  // 只有在云端拿不到 code 且 fallback 还没读到设备 semver 时,才退回字符串比较。
+  const fwCode = (session && Number(session.fwVersionCode)) || 0
+  const latest = latestFirmware || {}
+  const latestCode = Number(latest.version_code) || 0
+  const latestVersionName = (typeof latest.version_name === 'string' && latest.version_name)
+    || OTA_FALLBACK_LATEST_VERSION
+  const forceUpdate = !!(latest && latest.force_update)
+  const deviceVersionTag = classifyFirmwareVersion(fwCode, latestCode)
+  const latestVersionDisplay = formatVersionDisplay(latestVersionName, latestCode)
+  const deviceVersionDisplay = fwCode > 0 && isValidSemver(deviceVersion)
+    ? formatVersionDisplay(deviceVersion, fwCode)
+    : (isValidSemver(deviceVersion) ? deviceVersion : '待读取')
+  let outdated = false
+  if (fwCode > 0 && latestCode > 0) {
+    // 有云端版本号:严格按整数比,force_update 时也视为可升级
+    outdated = fwCode < latestCode || forceUpdate
+  } else if (latestCode === 0 && isValidSemver(deviceVersion)) {
+    // 离线降级:云端没拉到,fallback 到本地 semver 字符串比对
+    outdated = compareSemver(deviceVersion, OTA_FALLBACK_LATEST_VERSION) < 0
+  }
+  // release_notes:有缓存就传,UI 决定要不要展示
+  const releaseNotes = typeof latest.release_notes === 'string' ? latest.release_notes : ''
+  const firmwareUrlDisplay = session && session.otaFirmwareUrl
+    ? `${latestVersionDisplay} · 已绑定升级通道`
+    : `${latestVersionDisplay} · 设备内置地址`
   return {
     capable,
     unsupported,
@@ -1323,12 +1399,15 @@ function buildOtaViewState(session, input, currentWifi) {
     password,
     passwordVisible: !!(input && input.passwordVisible),
     firmwareUrl: (session && session.otaFirmwareUrl) || '',
-    firmwareUrlDisplay: session && session.otaFirmwareUrl ? `v${OTA_LATEST_VERSION} · 已绑定升级通道` : `v${OTA_LATEST_VERSION} · 设备内置地址`,
-    latestVersion: OTA_LATEST_VERSION,
+    firmwareUrlDisplay,
+    latestVersion: latestVersionDisplay,
+    forceUpdate,
+    releaseNotes,
     deviceVersion,
-    deviceVersionText: isValidSemver(deviceVersion) ? `v${deviceVersion}` : '待读取',
+    deviceVersionTag,
+    deviceVersionText: deviceVersionDisplay,
     // 版本未知（未读到 FW_VERSION 特征）时不能判定为"可升级"，避免误导
-    outdated: isValidSemver(deviceVersion) && compareSemver(deviceVersion, OTA_LATEST_VERSION) < 0,
+    outdated,
     wifiStatusText,
     wifiStatusTone,
     wifiSteps: buildWifiSteps(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError),
@@ -1467,6 +1546,15 @@ function createDefaultStatus() {
 
 function isValidSemver(text) {
   return /^\d+(\.\d+){1,2}$/.test(String(text || '').trim())
+}
+
+function formatVersionDisplay(versionName, versionCode) {
+  const text = String(versionName || '').trim()
+  const code = Number(versionCode)
+  if (text && Number.isFinite(code) && code > 0) {
+    return `${text}.${code}`
+  }
+  return text || '未知'
 }
 
 function formatDeviceVersion(version) {
@@ -1716,10 +1804,17 @@ Page({
     // 会话数据仅逻辑层使用，不放入 data，避免每次 setData 向视图层传输大对象
     this.sessions = {}
     this._otaInput = { ssid: '', password: '' }
+    // 云端最新固件缓存：每 24h 拉一次 manifest,优先按 version_code 判新
+    this._latestFirmwareInfo = null
+    this._latestFirmwareQueriedAt = 0
+    this._latestFirmwareInflight = false
     this._sunState = createDefaultSunState()
     this._sunTickTimer = null
     this._pageVisible = true
     this._pageVisibleSince = Date.now()
+    // 日出日落视图记忆化缓存：稳态下 buildViewState 不重算/重发 sun
+    this._sunView = null
+    this._sunViewCanControl = null
 
     // 防御性 try/catch：任何一个 throw 不会击穿 onLoad，且能精确定位到出错的调用
     this._safeRun('register BLE listeners', () => {
@@ -1731,7 +1826,7 @@ Page({
     this._safeRun('initial setData', () => {
       this.setData({
         effectStartedAt: Date.now(),
-        sun: buildSunViewState(this._sunState, new Date(), this.data.canControl)
+        sun: this.recomputeSunView(this.data.canControl)
       }, () => {
         this._safeRun('refreshSimulation', () => this.refreshSimulation())
       })
@@ -1739,6 +1834,17 @@ Page({
     this._safeRun('startSimulationTimer', () => this.startSimulationTimer())
     this._safeRun('startSunTickTimer', () => this.startSunTickTimer())
     this._safeRun('pickSunLocation', () => this.pickSunLocation({ silent: true }))
+  },
+
+  // 日出日落视图记忆化：buildSunViewState 含日期运算，稳态（canControl 未变）下不重算，
+  // 仅在设备连接/断开导致 canControl 变化时由 buildViewState 重算一次。
+  recomputeSunView(canControl, overrideState) {
+    const cc = (typeof canControl === 'boolean') ? canControl : this.data.canControl
+    const state = overrideState || this._sunState || createDefaultSunState()
+    const next = buildSunViewState(state, new Date(), cc)
+    this._sunView = next
+    this._sunViewCanControl = cc
+    return next
   },
 
   // 调试辅助：把异常打 addLog（会出现在开发者工具 Console + 真机 vConsole）
@@ -1795,7 +1901,7 @@ Page({
       return
     }
     const now = new Date()
-    const next = buildSunViewState(this._sunState, now, this.data.canControl)
+    const next = this.recomputeSunView(this.data.canControl)
     this.setData({ sun: next })
     this.maybeAutoTriggerSunEffect(next, now)
   },
@@ -1970,14 +2076,14 @@ Page({
       this.fetchSunTimesNow()
       return
     }
-    const current = buildSunViewState(this._sunState, new Date(), this.data.canControl)
+    const current = this.recomputeSunView(this.data.canControl)
     if (current.dayEnded) {
       this.fetchSunTimesNow()
       return
     }
     this._sunState.guardEnabled = !this._sunState.guardEnabled
     this._sunState.guardArmedAt = this._sunState.guardEnabled ? Date.now() : 0
-    const next = buildSunViewState(this._sunState, new Date(), this.data.canControl)
+    const next = this.recomputeSunView(this.data.canControl)
     this.setData({ sun: next })
     this.addLog(this._sunState.guardEnabled
       ? '已开启小程序日出/日落守候：前台保持连接，到点自动下发'
@@ -2039,7 +2145,7 @@ Page({
         this._sunState.lastFetchedAt = Date.now()
         this._sunState.errorText = ''
         this.addLog(`日出 ${this._sunState.sunriseIso} · 日落 ${this._sunState.sunsetIso}${dateKey ? ` · ${dateKey}` : ''}`)
-        const next = buildSunViewState(this._sunState, now, this.data.canControl)
+        const next = this.recomputeSunView(this.data.canControl)
         this.setData({ sun: { ...next, fetching: false, fetched: true, errorText: '' } })
         this.maybeAutoTriggerSunEffect(next, now)
       })
@@ -2049,7 +2155,7 @@ Page({
         this._sunState.settingsOpen = true
         this.addLog(`获取日出日落失败：${(err && err.errMsg) || this._sunState.errorText}`)
         this.setData({
-          sun: buildSunViewState({ ...this._sunState, fetching: false }, new Date(), this.data.canControl)
+          sun: this.recomputeSunView(this.data.canControl, { ...this._sunState, fetching: false })
         })
         wx.showModal({
           title: this._sunState.errorText,
@@ -2082,7 +2188,7 @@ Page({
     this._sunState.dayLengthText = formatDayLength(this._sunState.dayLengthSeconds)
     this._sunState.lastFetchedAt = Date.now()
     this._sunState.errorText = '已使用占位值（06:00 / 18:30），请尽快部署云函数'
-    const next = buildSunViewState(this._sunState, now, this.data.canControl)
+    const next = this.recomputeSunView(this.data.canControl)
     this.setData({ sun: next })
     this.addLog('使用占位日出日落 (06:00 / 18:30)，请尽快部署 getSunTimes 云函数')
     this.maybeAutoTriggerSunEffect(next, now)
@@ -2090,7 +2196,7 @@ Page({
 
   triggerSunriseEffect() {
     const now = new Date()
-    const sun = buildSunViewState(this._sunState || createDefaultSunState(), now, this.data.canControl)
+    const sun = this.recomputeSunView(this.data.canControl, this._sunState || createDefaultSunState())
     let triggerKey = ''
     if (sun.inSunriseWindow) {
       triggerKey = this.sunEffectTriggerKey('sunrise', now)
@@ -2103,7 +2209,7 @@ Page({
 
   triggerSunsetEffect() {
     const now = new Date()
-    const sun = buildSunViewState(this._sunState || createDefaultSunState(), now, this.data.canControl)
+    const sun = this.recomputeSunView(this.data.canControl, this._sunState || createDefaultSunState())
     let triggerKey = ''
     if (sun.inSunsetWindow) {
       triggerKey = this.sunEffectTriggerKey('sunset', now)
@@ -2230,32 +2336,42 @@ Page({
       fallback()
       return
     }
-    wx.getConnectedWifi({
-      success: res => {
-        const ssid = (res && res.wifi && res.wifi.SSID) || (res && res.SSID) || ''
-        if (!ssid) {
-          fallback()
-          return
-        }
-        this._currentWifi = ssid
-        if (!this._otaInput) {
-          this._otaInput = { ssid: '', password: '' }
-        }
-        this._otaInput.ssid = ssid
-        this.setData({
-          ota: {
-            ...this.data.ota,
-            ssid,
-            detail: `已自动填入 ${ssid}，请补全密码`
+    // 运行时必须先初始化 Wi-Fi 模块，否则 getConnectedWifi 报 12000 not init。
+    // getConnectedWifi 不在 requiredPrivateInfos 中声明（该字段仅接受 8 个定位接口），
+    // 它依赖 scope.userLocation 授权（app.json 已声明 permission.scope.userLocation）。
+    const fetchWifi = () => {
+      wx.getConnectedWifi({
+        success: res => {
+          const ssid = (res && res.wifi && res.wifi.SSID) || (res && res.SSID) || ''
+          if (!ssid) {
+            fallback()
+            return
           }
-        })
-        this.addLog(`自动填入手机当前 Wi-Fi：${ssid}`)
-      },
-      fail: err => {
-        this.addLog(`获取当前 Wi-Fi 失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
-        fallback()
-      }
-    })
+          this._currentWifi = ssid
+          if (!this._otaInput) {
+            this._otaInput = { ssid: '', password: '' }
+          }
+          this._otaInput.ssid = ssid
+          this.setData({
+            ota: {
+              ...this.data.ota,
+              ssid,
+              detail: `已自动填入 ${ssid}，请补全密码`
+            }
+          })
+          this.addLog(`自动填入手机当前 Wi-Fi：${ssid}`)
+        },
+        fail: err => {
+          this.addLog(`获取当前 Wi-Fi 失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
+          fallback()
+        }
+      })
+    }
+    if (wx.startWifi) {
+      wx.startWifi({ success: fetchWifi, fail: fetchWifi })
+    } else {
+      fetchWifi()
+    }
   },
 
   startOta() {
@@ -2396,7 +2512,20 @@ Page({
       if (!target || !target.otaBusy) {
         return
       }
-      this.markOtaFailed(deviceId, '未收到升级完成信号，请检查升级日志或重试')
+      if (target.fwVersionCode && target.fwVersionCode !== target.otaBaselineFwCode) {
+        this.markOtaSuccess(deviceId)
+        return
+      }
+      if (target.flags && target.flags.wifiError) {
+        this.markOtaFailed(deviceId, 'Wi‑Fi 连接失败：请检查 SSID / 密码或信号强度后重试')
+        return
+      }
+      this.markOtaProgress(
+        deviceId,
+        90,
+        'OTA 超时待确认',
+        `设备仍未上报新版本，已等待 ${Math.floor(OTA_TIMEOUT_MS / 1000)} 秒；请等待再次重连后确认版本是否已切换`
+      )
     }, OTA_TIMEOUT_MS)
   },
 
@@ -2446,6 +2575,7 @@ Page({
     target.otaBusy = false
     target.otaState = 'failed'
     target.otaProgress = target.otaProgress || 30
+    target.otaProgressTitle = 'OTA 失败'
     target.otaProgressFillClass = 'ota-progress-bar-fill-fail'
     target.otaProgressDetail = message
     this._otaWaitTimer && clearTimeout(this._otaWaitTimer)
@@ -2509,10 +2639,17 @@ Page({
       ? `${activeName} · ${sessionStateText(activeSession)}`
       : (this.data.scanning ? '正在寻找 PAPILLON' : '')
 
-    const ota = buildOtaViewState(activeSession, this._otaInput, this._currentWifi)
-    const sun = buildSunViewState(this._sunState || createDefaultSunState(), new Date(), canControl)
+    const ota = buildOtaViewState(activeSession, this._otaInput, this._currentWifi, this._latestFirmwareInfo)
+    // 日出日落视图记忆化：稳态（canControl 未变化）下跳过 buildSunViewState 日期运算与 sun 重发，
+    // 只在设备连接/断开导致 canControl 变化时重算一次。sun 的子字段仍由各 sun.* setData 直接更新。
+    const sunDirty = !this._sunView || this._sunViewCanControl !== canControl
+    const sun = sunDirty ? this.recomputeSunView(canControl) : this._sunView
+    const sunBadgeText = sun.windowKey === 'sunrise' ? '日出窗口'
+      : sun.windowKey === 'sunset' ? '日落窗口'
+      : sun.windowKey === 'both' ? '日出+日落'
+      : (sun.fetched ? '今日已知' : '等待获取')
 
-    return {
+    const viewState = {
       devices: sessionList.map(item => deviceRowFromSession(item, nextActiveDeviceId)),
       activeDeviceId: nextActiveDeviceId,
       activeDeviceName: activeName,
@@ -2546,13 +2683,16 @@ Page({
       offsetSyncText: activeSession ? activeSession.offsetSyncText : '等待设备状态',
       currentPlanetColor: computeCurrentPlanetColor(status && status.mode),
       ota,
-      otaBadgeText: buildOtaBadge(ota.capable, ota.unsupported),
-      sun,
+      otaBadgeText: buildOtaBadge(ota.capable, ota.unsupported, ota.outdated, ota.deviceVersionTag),
       sunWindowMinutes: SUN_WINDOW_MINUTES,
-      sunBadgeText: sun.windowKey === 'sunrise' ? '日出窗口' : sun.windowKey === 'sunset' ? '日落窗口' : sun.windowKey === 'both' ? '日出+日落' : (sun.fetched ? '今日已知' : '等待获取'),
+      sunBadgeText,
       ...brightnessControlState(brightness),
       ...colorControlState(color)
     }
+    if (sunDirty) {
+      viewState.sun = sun
+    }
+    return viewState
   },
 
   syncSessionsToView(sessions, activeDeviceId = this.data.activeDeviceId, extra = {}, callback) {
@@ -2854,6 +2994,22 @@ Page({
         })
         this.addLog(`${session.name} 已连接`)
         this.track('device_connect', { deviceId })
+        // MTU 协商：固件侧 NimBLE 的 PREFERRED_MTU 已配 247，协商成功时 Wi-Fi 凭据可 1 片下发。
+        // 必须在订阅 notify 之前发起，协商失败时安静回退到默认 23，不影响后续流程。
+        // 部分 iOS 微信版本不支持 setBLEMTU，需 fail 兜底。
+        if (typeof wx.setBLEMTU === 'function') {
+          wx.setBLEMTU({
+            deviceId,
+            mtu: BLE_TARGET_MTU,
+            success: res => {
+              const finalMtu = (res && res.mtu) || BLE_TARGET_MTU
+              this.addLog(`MTU 已协商到 ${finalMtu}`)
+            },
+            fail: err => {
+              this.addLog(`MTU 协商失败，沿用默认 23：${(err && err.errMsg) || (err && err.errCode) || '未知'}`)
+            }
+          })
+        }
         setTimeout(() => {
           this.discoverServices(deviceId)
         }, 500)
@@ -2963,7 +3119,7 @@ Page({
           item.fwVersionCharacteristicId = fwVersionChar ? fwVersionChar.uuid : ''
         }, () => {
           if (!otaCapable) {
-            this.addLog(`当前固件未提供 OTA 通道，需升级到 v${OTA_LATEST_VERSION} 才能远程升级`)
+            this.addLog(`当前固件未提供 OTA 通道，需升级到 v${OTA_FALLBACK_LATEST_VERSION} 才能远程升级`)
           } else {
             this.addLog('已识别 Wi-Fi 凭据通道，可发起空中升级')
           }
@@ -3252,10 +3408,89 @@ Page({
       }
     }, () => {
       // syncSessionsToView 已按 session.status.deviceVersion 重建 ota 视图
-      const outdated = compareSemver(versionText, OTA_LATEST_VERSION) < 0
-      this.addLog(`设备固件 v${versionText}（build ${build}，code ${versionCode}）${outdated ? `，可升级到 v${OTA_LATEST_VERSION}` : '，已是最新'}`)
+      // 这里仅记一次"读到版本"日志；outdated/outdated=可见性 走 buildOtaViewState 用 version_code 判定
+      const cachedLatest = this._latestFirmwareInfo || {}
+      const latestCode = Number(cachedLatest.version_code) || 0
+      let logSuffix = ''
+      let versionTag = '未知'
+      if (latestCode > 0) {
+        if (versionCode < latestCode) {
+          logSuffix = `，云端最新 v${cachedLatest.version_name}（code ${latestCode}），可升级`
+          versionTag = '旧版'
+        } else if (cachedLatest.force_update) {
+          logSuffix = '，云端标记为强制升级'
+          versionTag = versionCode > latestCode ? '新版' : '同版'
+        } else {
+          logSuffix = '，已是最新'
+          versionTag = versionCode >= latestCode ? '新版' : '旧版'
+        }
+      } else {
+        logSuffix = `（云端未拉到，使用 fallback v${OTA_FALLBACK_LATEST_VERSION}）`
+        versionTag = '未比对云端'
+      }
+      this.addLog(`设备固件 ${versionTag} · v${versionText}（build ${build}，code ${versionCode}）${logSuffix}`)
       if (otaCompleted) {
         this.markOtaSuccess(deviceId)
+      }
+      // 触发云端最新版本拉取（缓存未过期则直接复用）
+      this.refreshLatestFromCloud(versionCode)
+    })
+  },
+
+  // 查询云端最新固件清单：manifestOnly:true 模式只读 manifest,省去 getTempFileURL 配额
+  // 缓存策略：24h 内命中缓存;升级完成后重连会再触发一次(可能云端又发新版)
+  // 降级策略：云函数失败/不可用 → 缓存空 + fallback 版本,不打扰用户
+  refreshLatestFromCloud(currentVersionCode) {
+    if (this._unloaded) {
+      return
+    }
+    const now = Date.now()
+    if (this._latestFirmwareInfo
+      && (now - this._latestFirmwareQueriedAt) < LATEST_FIRMWARE_CACHE_MS) {
+      return
+    }
+    if (this._latestFirmwareInflight) {
+      return
+    }
+    if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.callFunction !== 'function') {
+      this.addLog('当前基础库不支持 wx.cloud，沿用本地 fallback 版本号')
+      return
+    }
+    this._latestFirmwareInflight = true
+    wx.cloud.callFunction({
+      name: 'getFirmwareUrl',
+      data: {
+        currentVersionCode: Number(currentVersionCode) || 0,
+        manifestOnly: true
+      },
+      success: res => {
+        this._latestFirmwareInflight = false
+        const payload = res && res.result
+        if (!payload || payload.code !== 0 || !payload.version_code) {
+          this.addLog(`云端版本拉取失败：${(payload && payload.errMsg) || '返回异常'}`)
+          return
+        }
+        // 缓存并标记查询时间
+        this._latestFirmwareInfo = {
+          version_code: Number(payload.version_code) || 0,
+          version_name: typeof payload.version_name === 'string' ? payload.version_name : '',
+          release_notes: typeof payload.release_notes === 'string' ? payload.release_notes : '',
+          force_update: !!payload.force_update,
+          build_date: typeof payload.build_date === 'string' ? payload.build_date : '',
+          git_sha: typeof payload.git_sha === 'string' ? payload.git_sha : '',
+          size_bytes: Number(payload.size_bytes) || 0
+        }
+        this._latestFirmwareQueriedAt = now
+        this.addLog(`云端最新 v${this._latestFirmwareInfo.version_name}（code ${this._latestFirmwareInfo.version_code}${this._latestFirmwareInfo.force_update ? '，强制升级' : ''}）`)
+        // 触发一次视图刷新,让 OTA 区的最新版本号与"可升级"红字按新数据回算
+        if (this.sessions) {
+          this.syncSessionsToView(this.sessions, this.data.activeDeviceId)
+        }
+      },
+      fail: err => {
+        this._latestFirmwareInflight = false
+        const detail = (err && err.errMsg) || (err && err.errCode) || '未知错误'
+        this.addLog(`云端版本查询失败：${detail}，沿用 fallback v${OTA_FALLBACK_LATEST_VERSION}`)
       }
     })
   },
@@ -3438,9 +3673,15 @@ Page({
     nextSession.offsetSyncText = hasOffsets ? '已从设备同步' : '固件未上报偏移'
     nextSession.effectStartedAt = shouldResetEffectClock ? Date.now() : nextSession.effectStartedAt
     if (nextSession.otaBusy && nextSession.otaState !== 'success') {
-      nextSession.otaProgress = Math.max(nextSession.otaProgress || 0, 92)
-      nextSession.otaProgressTitle = '设备已恢复 BLE'
-      nextSession.otaProgressDetail = '正在读取新固件版本'
+      if (parsedFlags.wifiError) {
+        this.markOtaFailed(deviceId, 'Wi‑Fi 连接失败：请检查 SSID / 密码或信号强度后重试')
+        return
+      }
+      if (parsedFlags.wifiConnected) {
+        nextSession.otaProgress = Math.max(nextSession.otaProgress || 0, 92)
+        nextSession.otaProgressTitle = '设备已恢复 BLE'
+        nextSession.otaProgressDetail = '正在读取新固件版本'
+      }
     }
     sessions[deviceId] = nextSession
 

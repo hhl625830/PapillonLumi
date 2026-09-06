@@ -8,6 +8,7 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+CONFIG_PAPILLON_OTA_URL="https://cloud1-d1g96ux6d1f8ebd63-1481101232.ap-shanghai.app.tcloudbase.com/getFirmwareUrl?download=1"
 
 # OTA: single ota_0 slot + rollback safety net. After a successful OTA boot
 # the app calls esp_ota_mark_app_valid_cancel_rollback(); if the new image
@@ -25,3 +26,22 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 CONFIG_ESP_WIFI_NVS_ENABLED=y
 # Modem sleep would drop ESPNOW frames; stay awake.
 CONFIG_ESP_WIFI_PS_NONE=y
+
+# Power management: dynamic frequency scaling (see menuconfig ->
+# Papillon Configuration -> Power management). Peripheral transfers that
+# depend on the APB clock and every flash write take a PM lock, see
+# components/main/papillon_pm.c. Light sleep stays off by default because the
+# ESP-NOW receiver keeps the Wi-Fi modem awake with CONFIG_ESP_WIFI_PS_NONE.
+CONFIG_PM_ENABLE=y
+CONFIG_PM_DFS_INIT_AUTO=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+
+# OTA server identity is verified against the bundled public CA set.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_DEFAULT_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_MAX_CERTS=200
+
+# uxTaskGetSystemState() powers the periodic stack/heap report.
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y

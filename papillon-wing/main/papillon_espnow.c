@@ -137,7 +137,9 @@ static void espnow_recv_cb(const esp_now_recv_info_t *esp_now_info, const uint8_
     if (command.id == PAPILLON_BLE_CMD_MUSIC_ENERGY) {
         ESP_LOGD(TAG, "music energy %u ch=%u", (unsigned)command.energy, (unsigned)rx_channel);
         if (s_command_cb) {
-            s_command_cb(&command, s_command_ctx);
+            /* Result ignored on purpose: group control frames are not phone
+             * commands, so they must never produce a BLE ACK. */
+            (void)s_command_cb(&command, s_command_ctx);
         }
         return;
     }
@@ -150,7 +152,9 @@ static void espnow_recv_cb(const esp_now_recv_info_t *esp_now_info, const uint8_
              esp_now_info->rx_ctrl ? esp_now_info->rx_ctrl->rssi : 0);
 
     if (s_command_cb) {
-        s_command_cb(&command, s_command_ctx);
+        /* Result ignored on purpose: group control frames are not phone
+         * commands, so they must never produce a BLE ACK. */
+        (void)s_command_cb(&command, s_command_ctx);
     }
 }
 
@@ -169,6 +173,14 @@ esp_err_t papillon_espnow_init(papillon_ble_command_cb_t command_cb, void *comma
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "event loop failed: %s", esp_err_to_name(ret));
         return ret;
+    }
+
+    /* Create the STA netif before starting the shared Wi-Fi driver. OTA later
+     * reuses this handle; creating it after ESP-NOW has started the driver can
+     * leave lwIP's wlan input callback unset during DHCP startup. */
+    if (!esp_netif_create_default_wifi_sta()) {
+        ESP_LOGE(TAG, "create STA netif failed");
+        return ESP_FAIL;
     }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();

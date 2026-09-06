@@ -55,10 +55,9 @@ cloud://<TCB_ENV>/ota-firmware/manifest.json
 上传脚本会把 bin 的 `binFileID` 写进 manifest，并再次上传 manifest。小程序云函数
 从 `ota-firmware/manifest.json` 读取最新版本，再为 `binFileID` 生成临时下载地址。
 
-**当前限制：**现有固件直接下载 `CONFIG_PAPILLON_OTA_URL` 返回的内容，而
-`getFirmwareUrl` 当前返回 JSON（包含 `url`），不是直接返回 bin。因此云函数地址目前
-不能直接作为固件下载地址使用；正式云端 OTA 需要先实现云函数重定向，或修改固件解析
-云函数 JSON 后再下载 `url`。在此修正完成前，请使用下面的局域网流程验证 OTA。
+设备请求 `getFirmwareUrl?download=1` 时，云函数返回 302，重定向到云存储的临时
+固件地址；默认调用仍返回 JSON，供小程序读取版本和校验信息。正式云端 OTA 需要先
+把这个带 `?download=1` 的地址编译进固件，再进行真机验证。
 
 ## 0. 本机已验证的部分（无需硬件）
 
@@ -151,3 +150,45 @@ python3 -m http.server 8070 --bind 0.0.0.0 --directory ota_server
   `firmware_manifest.json` 并自动更新 `docs/FIRMWARE_RELEASES.md`；失败构建不会提交
   新版本号。
 - 局域网服务器只提供 bin 下载，版本判新仍由小程序读取 manifest 后完成。
+现在已经进入脚本的上传解析阶段，云端实际上传成功了；失败点是 CLI 在 JSON 前后混入了 `Preparing upload` 和成功提示，导致脚本把整段人类日志交给 `jq`，所以解析不到 `fileID`。我会把解析改成只读取 CLI 输出里的 JSON 对象，并先做一次最小验证。
+
+Generating patch (35 lines) in
+
+
+```
+
+```
+补丁已落在两个上传步骤，失败时仍会保留完整 CLI 输出便于诊断。接下来先做脚本语法检查，并用你这次的 CLI 输出形状验证提取逻辑，不会再次上传固件。
+
+Ran terminal command:  bash -n scripts/upload_to_cloud.sh && printf '%s\n' '- Preparing upload...' '{' '  "data": {' '    "cloudPath": "ota-firmware/papillon-wing.bin"' '  }' '}' '✔ File upload successful!' | awk '/^[[:space:]]*\{/ { capturing=1 } capturing { print } capturing && /^[[:space:]]*\}[[:space:]]*$/ { closing_braces++ } capturing && closing_braces == 2 { exit }' | jq -r '.data.cloudPath'
+
+语法检查和样例解析都通过，已正确提取出 `ota-firmware/papillon-wing.bin`。现在重新执行完整脚本，让它完成 manifest 写回和第二次上传；这会覆盖同名云存储文件，正是发布流程预期的行为。
+
+Ran terminal command:  scripts/upload_to_cloud.sh
+
+当前 VS Code 终端会话没有继承你刚才交互式 shell 里的 `TCB_ENV`，所以脚本又在参数校验处停止了，代码修复尚未被实际上传流程验证。下一次命令会显式带上该环境变量。
+
+Ran terminal command:  export TCB_ENV=cloud1-d1g96ux6d1f8ebd63 && scripts/upload_to_cloud.sh
+
+完整发布已成功：bin 和 manifest 都上传完成，manifest 也已写入 `binFileID`，本地 `ota_server` fallback 同步完成。最后我检查改动是否只有预期内容，确认没有空白或脚本格式问题。
+
+Ran terminal command:  git diff --check
+
+Ran terminal command:  git status --short
+
+已修复 `upload_to_cloud.sh`：兼容 CloudBase CLI 在 JSON 前后输出进度日志的情况。
+
+验证结果：
+
+- bin 上传成功：`ota-firmware/papillon-wing.bin`
+- manifest 上传成功：`ota-firmware/manifest.json`
+- `binFileID` 已写入 manifest
+- `ota_server` fallback 已同步
+- `bash -n` 与 `git diff --check` 均通过
+
+注意：不同终端不会共享 `TCB_ENV`，可使用：
+
+```bash
+export TCB_ENV=cloud1-d1g96ux6d1f8ebd63
+scripts/upload_to_cloud.sh
+```

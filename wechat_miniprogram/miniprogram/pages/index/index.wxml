@@ -75,7 +75,7 @@
     <view class="metrics-console">
       <view class="env-card env-card-temp {{flags.temperatureAlertActive ? 'env-card-alert' : ''}}">
         <view class="env-card-label">
-          <image class="env-card-icon env-card-icon-temp" src="/assets/icons/temperature.svg" mode="aspectFit"/>
+          <image class="env-card-icon env-card-icon-temp" src="/assets/icons/temperature-{{status.temperatureIconTier}}.svg" mode="aspectFit"/>
           <text>温度</text>
         </view>
         <view class="env-card-value">{{status.temperatureText}}</view>
@@ -230,7 +230,7 @@
         </view>
         <view class="ota-version-cell">
           <view class="ota-version-label">最新发布版本</view>
-          <view class="ota-version-value {{ota.outdated ? 'ota-version-value-outdated' : ''}}">v{{ota.latestVersion}}</view>
+          <view class="ota-version-value {{ota.outdated ? 'ota-version-value-outdated' : ''}}">{{ota.latestVersion}}</view>
         </view>
       </view>
 
@@ -268,7 +268,7 @@
 
       <view class="ota-input-row">
         <text class="ota-input-label">固件地址（设备内置，无需填写）</text>
-        <input class="ota-input" placeholder="v{{ota.latestVersion}} 固件，升级时自动使用" value="{{ota.firmwareUrlDisplay}}" disabled="true" />
+        <input class="ota-input" placeholder="{{ota.latestVersion}} 固件，升级时自动使用" value="{{ota.firmwareUrlDisplay}}" disabled="true" />
       </view>
 
       <view class="ota-actions">

@@ -9,16 +9,21 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "hdc1080.h"
 #include "nvs.h"
+#include "papillon_battery.h"
 #include "papillon_ble.h"
 #include "papillon_espnow.h"
 #include "papillon_events.h"
 #include "papillon_ota.h"
+#include "papillon_pm.h"
 #include "papillon_state.h"
 #include "papillon_wifi.h"
 #include "sdkconfig.h"
@@ -61,6 +66,24 @@
 #define ENV_ALERT_FLAG_TEMPERATURE_ACTIVE BIT0
 #define ENV_ALERT_FLAG_HUMIDITY_ACTIVE BIT1
 #define ENV_ALERT_FLAG_FAST_FLASH BIT2
+/* Reported when the HDC1080 has failed past its retry + bus-rebuild budget,
+ * so the phone can show "sensor fault" instead of a frozen last reading.
+ * Newer bits are ignored by clients that do not know them. */
+#define ENV_ALERT_FLAG_SENSOR_FAULT BIT3
+
+/* How long a command may wait for a slot in the command queue before it is
+ * refused. Long enough to ride out a burst of ESP-NOW group frames, short
+ * enough to stay inside one BLE connection event so the NimBLE host task is
+ * never blocked for long. */
+#define COMMAND_QUEUE_SEND_TIMEOUT_MS 20
+#define COMMAND_QUEUE_RECV_TIMEOUT_MS 1000
+
+/* The battery Kconfig options are hidden behind PAPILLON_BATTERY_ENABLE, so no
+ * macro exists on boards without a divider. Fall back to a floor that can
+ * never block an update. */
+#ifndef CONFIG_PAPILLON_BATTERY_OTA_MIN_PERCENT
+#define CONFIG_PAPILLON_BATTERY_OTA_MIN_PERCENT 0
+#endif
 
 #define SENSOR_RAW_READ_COUNT 3
 #define SENSOR_TEMPERATURE_MAX_STEP_C 0.80f
@@ -113,6 +136,26 @@ static void notify_task(void *arg);
 static void idle_task(void *arg);
 static void ota_task(void *arg);
 
+/* Task handles are kept for two reasons: the watchdog watches the periodic
+ * tasks, and the idle task reports stack headroom so the estimated stack
+ * sizes can be verified against a soak run instead of trusted blindly. */
+static TaskHandle_t s_cmd_task_handle;
+static TaskHandle_t s_render_task_handle;
+static TaskHandle_t s_sensor_task_handle;
+static TaskHandle_t s_notify_task_handle;
+static TaskHandle_t s_persist_task_handle;
+static TaskHandle_t s_idle_task_handle;
+
+/* How often the idle task dumps stack/heap headroom. Long enough to keep the
+ * log readable, short enough to surface a slow leak inside one test run. */
+#define STACK_REPORT_INTERVAL_MS (60u * 1000u)
+
+/* System-wide event group. OTA raises SYS_EVT_OTA_BUSY for the entire upgrade
+ * so that tasks touching the SPI flash can stay out of its way. */
+#define SYS_EVT_OTA_BUSY BIT0
+
+static EventGroupHandle_t s_sys_events;
+
 static void render_current_mode(void);
 static uint8_t triangle_wave_u8(uint32_t frame, uint32_t frames);
 static bool set_env_color_stop(env_color_stop_t stops[ENV_COLOR_STOP_COUNT], uint8_t index, int16_t upper_bound_x100,
@@ -152,6 +195,10 @@ static QueueHandle_t s_command_queue;
  * protocol/domain boundary. Every external consumer must go through
  * papillon_state_snapshot() — do not access these from new code. */
 papillon_ble_mode_t s_mode = PAPILLON_BLE_MODE_DEFAULT;
+/* Tracks whether the strips are already latched to all-black. WS2812 stores
+ * its last frame, so in OFF mode we only need to push the black frame once;
+ * re-rendering it every tick just keeps the RMT bus busy for nothing. */
+static bool s_leds_dark = false;
 static rgb_t s_color = { .r = 255, .g = 255, .b = 255 };
 uint8_t s_brightness = 255;
 uint8_t s_current_led_a = INVALID_LED_INDEX;
@@ -310,14 +357,32 @@ static void persistence_task(void *arg)
 {
     (void)arg;
     while (true) {
+        esp_task_wdt_reset();
+
+        /* An OTA in progress owns the SPI flash while it streams the image into
+         * the app slot. Committing NVS underneath it would contend for the same
+         * bus — and an NVS commit disables the cache and non-IRAM interrupts
+         * for the duration of the write. Hold the dirty flag and retry once the
+         * upgrade is finished; nothing is lost because the flag stays set. */
+        if (s_sys_events != NULL && (xEventGroupGetBits(s_sys_events) & SYS_EVT_OTA_BUSY) != 0) {
+            vTaskDelay(pdMS_TO_TICKS(PERSISTENCE_POLL_MS));
+            continue;
+        }
+
         if (s_persistence_dirty) {
             int64_t now_us = esp_timer_get_time();
             if (s_persistence_dirty_since_us == 0) {
                 s_persistence_dirty_since_us = now_us;
             } else if ((now_us - s_persistence_dirty_since_us) >= PERSISTENCE_DEBOUNCE_US) {
                 /* Single commit covers all 4 keys: temp/hum offsets +
-                 * temp/hum warn thresholds. */
-                if (save_calibration_offsets() == ESP_OK) {
+                 * temp/hum warn thresholds. Hold the flash lock across the
+                 * write: an NVS commit disables the cache, and it must not
+                 * happen while the chip is asleep or mid frequency change. */
+                papillon_pm_flash_acquire();
+                esp_err_t save_ret = save_calibration_offsets();
+                papillon_pm_flash_release();
+
+                if (save_ret == ESP_OK) {
                     s_persistence_dirty = false;
                     s_persistence_dirty_since_us = 0;
                 } else {
@@ -739,7 +804,7 @@ static void wifi_cred_received_cb(bool received_ok, void *ctx)
 static void print_status(void)
 {
     if (s_sensor_filter_ready) {
-        ESP_LOGI(TAG,
+        ESP_LOGD(TAG,
                  "status raw=%.2f C %.2f %%RH filtered=%.2f C %.2f %%RH calibrated=%.2f C %.2f %%RH offsets=%+.2f C %+.2f %%RH last_read=%s mode=%u brightness=%u ledA=%u ledB=%u env_warn=temp:%s hum:%s alert=temp:%s hum:%s fast:%s flags=0x%02x",
                  s_sensor_raw_sample.temperature_c, s_sensor_raw_sample.humidity_percent, s_sensor_sample.temperature_c,
                  s_sensor_sample.humidity_percent, s_sensor_calibrated_sample.temperature_c,
@@ -751,7 +816,7 @@ static void print_status(void)
                  alert_output_active(&s_humidity_alert) ? "yes" : "no", env_alert_fast_flash_active() ? "yes" : "no",
                  (unsigned)status_flags());
     } else {
-        ESP_LOGI(TAG,
+        ESP_LOGD(TAG,
                  "status sensor=unavailable mode=%u brightness=%u ledA=%u ledB=%u env_warn=temp:%s hum:%s alert=temp:%s hum:%s fast:%s flags=0x%02x",
                  (unsigned)s_mode, (unsigned)s_brightness, (unsigned)s_current_led_a, (unsigned)s_current_led_b,
                  temperature_warning_active() ? "yes" : "no", humidity_warning_active() ? "yes" : "no",
@@ -780,7 +845,7 @@ static void read_sensor(void)
             .filter_ready = s_sensor_filter_ready,
         };
         esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_SENSOR_READY, &evt, sizeof(evt), 0);
-        ESP_LOGI(TAG,
+        ESP_LOGD(TAG,
                  "HDC1080 raw=%.2f C %.2f %%RH, filtered=%.2f C %.2f %%RH, calibrated=%.2f C %.2f %%RH, delta=%.2f C %.2f %%RH",
                  s_sensor_raw_sample.temperature_c, s_sensor_raw_sample.humidity_percent, s_sensor_sample.temperature_c,
                  s_sensor_sample.humidity_percent, s_sensor_calibrated_sample.temperature_c,
@@ -1057,6 +1122,14 @@ static void handle_command(const papillon_ble_command_t *command)
         } else if (!papillon_ota_configured()) {
             ack_status = PAPILLON_BLE_ACK_NOT_READY;
             ESP_LOGW(TAG, "OTA rejected: PAPILLON_OTA_URL is not configured");
+        } else if (!papillon_battery_allows_ota()) {
+            /* Power loss while the image is being written bricks the device
+             * until it is reflashed over serial, so refuse while the battery
+             * is low instead of starting a download we may not finish. An
+             * unknown battery (no divider fitted) never blocks an update. */
+            ack_status = PAPILLON_BLE_ACK_LOW_BATTERY;
+            ESP_LOGW(TAG, "OTA rejected: battery %d%% is below the %d%% floor", papillon_battery_percent(),
+                     CONFIG_PAPILLON_BATTERY_OTA_MIN_PERCENT);
         } else {
             s_ota_in_progress = true;
             /* OTA runs on its own large-stack task so the blocking download
@@ -1088,18 +1161,25 @@ static void handle_command(const papillon_ble_command_t *command)
     papillon_ble_notify_ack(command->id, ack_status, latency_ms);
 }
 
-static void command_cb(const papillon_ble_command_t *command, void *ctx)
+static bool command_cb(const papillon_ble_command_t *command, void *ctx)
 {
     (void)ctx;
 
     if (!s_command_queue) {
-        return;
+        return false;
     }
 
     s_last_command_received_us = esp_timer_get_time();
-    if (xQueueSend(s_command_queue, command, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "command queue full, drop command 0x%02x", command->id);
+    /* Short bounded wait instead of a blocking send: a burst of ESP-NOW group
+     * frames can fill the queue momentarily, and waiting one tick or two lets
+     * those commands through instead of refusing them. If it is still full we
+     * return false and the BLE layer immediately answers ACK_REJECTED, so the
+     * phone is never left waiting for a reply that would never come. */
+    if (xQueueSend(s_command_queue, command, pdMS_TO_TICKS(COMMAND_QUEUE_SEND_TIMEOUT_MS)) != pdTRUE) {
+        ESP_LOGW(TAG, "command queue full, reject command 0x%02x", command->id);
+        return false;
     }
+    return true;
 }
 
 static void update_idle_mode(void)
@@ -1533,7 +1613,7 @@ static void render_env_alert_frame(void)
     ++s_env_alert_frame;
 }
 
-static uint32_t frame_interval_ms(void)
+static uint32_t base_frame_interval_ms(void)
 {
     if (env_alert_output_active()) {
         return ENV_ALERT_FRAME_MS;
@@ -1567,6 +1647,14 @@ static uint32_t frame_interval_ms(void)
     }
 }
 
+/* Stretch every animation cadence by the configured factor. Refresh rate is
+ * the easiest current saving to buy: the LED strips are by far the largest
+ * load on the board, and most effects are indistinguishable at half rate. */
+static uint32_t frame_interval_ms(void)
+{
+    return (uint32_t)((uint64_t)base_frame_interval_ms() * CONFIG_PAPILLON_LOW_POWER_FRAME_SCALE / 100);
+}
+
 /* Push the current frame to the WS2812 strips, self-healing on RMT faults.
  * A stuck RMT peripheral is released and re-initialized once per frame at
  * most, so a hardware glitch never aborts the firmware (the old code used
@@ -1585,13 +1673,20 @@ static void render_current_mode(void)
     if (env_alert_output_active()) {
         render_env_alert_frame();
         render_show();
+        s_leds_dark = false;
         return;
     }
 
     switch (s_mode) {
     case PAPILLON_BLE_MODE_OFF:
-        clear_groups();
-        break;
+        /* Strips latch the last frame, so a single black push is enough to
+         * keep them dark. Skip the RMT transfer on every subsequent tick. */
+        if (!s_leds_dark) {
+            clear_groups();
+            render_show();
+            s_leds_dark = true;
+        }
+        return;
 
     case PAPILLON_BLE_MODE_FULL:
         fill_groups(s_color);
@@ -1651,6 +1746,7 @@ static void render_current_mode(void)
     }
 
     render_show();
+    s_leds_dark = false;
 }
 
 /* Phase 2.4 task layout.
@@ -1675,12 +1771,18 @@ static void cmd_task(void *arg)
     papillon_ble_command_t command = { 0 };
 
     while (true) {
-        if (xQueueReceive(s_command_queue, &command, portMAX_DELAY) == pdTRUE) {
+        if (xQueueReceive(s_command_queue, &command, pdMS_TO_TICKS(COMMAND_QUEUE_RECV_TIMEOUT_MS)) == pdTRUE) {
+            esp_task_wdt_reset();
             /* Any incoming command from BLE/ESP-NOW resets the idle timer
              * so the device stays on the user-selected mode while in use. */
             s_idle_elapsed_ms = 0;
             handle_command(&command);
         }
+        /* Feed the watchdog while idle in the queue so a peer that stops
+         * talking does not trip the 5 s TWDT (and the periodic reset keeps
+         * "task not found" out of the log if a stray reset fires here from
+         * a hooked callback). */
+        esp_task_wdt_reset();
     }
 }
 
@@ -1690,6 +1792,7 @@ static void render_task(void *arg)
     uint32_t elapsed_ms = 0;
 
     while (true) {
+        esp_task_wdt_reset();
         check_sun_effect_timeout();
         if (elapsed_ms >= frame_interval_ms()) {
             elapsed_ms = 0;
@@ -1705,8 +1808,12 @@ static void sensor_task(void *arg)
     (void)arg;
 
     while (true) {
+        esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(SENSOR_INTERVAL_MS));
         read_sensor();
+        /* Battery sampling is throttled inside the module; this only gives it
+         * a cheap place to run on a task that already wakes periodically. */
+        papillon_battery_tick();
     }
 }
 
@@ -1716,6 +1823,7 @@ static void notify_task(void *arg)
     uint32_t elapsed_ms = 0;
 
     while (true) {
+        esp_task_wdt_reset();
         if (elapsed_ms >= STATUS_INTERVAL_MS) {
             elapsed_ms = 0;
             print_status();
@@ -1726,14 +1834,62 @@ static void notify_task(void *arg)
     }
 }
 
+/* Dump stack headroom for every task we own plus the all-time minimum free
+ * heap. Stack sizes in this file were sized by estimate; this turns them into
+ * measured numbers during a soak run. */
+/* Statically allocated: this runs periodically from the idle task, and a
+ * failed malloc here would be worse than no report at all. 16 slots cover
+ * every task the firmware and the IDF create on this target. */
+#define TASK_HEALTH_MAX_TASKS 16
+static TaskStatus_t s_task_status[TASK_HEALTH_MAX_TASKS];
+
+static void report_task_health(void)
+{
+    UBaseType_t task_count = uxTaskGetSystemState(s_task_status, TASK_HEALTH_MAX_TASKS, NULL);
+
+    for (UBaseType_t i = 0; i < task_count; i++) {
+        const TaskStatus_t *task = &s_task_status[i];
+        /* Watermark is in bytes on IDF v5+; report it as a percentage of the
+         * stack that was handed to the task so a reader can compare tasks of
+         * different sizes at a glance. */
+        uint32_t stack_bytes = (uint32_t)task->usStackHighWaterMark;
+        ESP_LOGI(TAG, "stack %-12s prio=%2lu left=%5lu B", task->pcTaskName, (unsigned long)task->uxCurrentPriority,
+                 (unsigned long)stack_bytes);
+    }
+
+    ESP_LOGI(TAG, "heap min free=%lu B, now free=%lu B", (unsigned long)esp_get_minimum_free_heap_size(),
+             (unsigned long)esp_get_free_heap_size());
+
+    int battery_percent = papillon_battery_percent();
+    int battery_mv = papillon_battery_voltage_mv();
+    if (battery_percent >= 0) {
+        ESP_LOGI(TAG, "battery=%d%% (%d mV)", battery_percent, battery_mv);
+    } else {
+        ESP_LOGI(TAG, "battery=unknown (monitor disabled or not wired)");
+    }
+
+    if (s_sensor_available) {
+        ESP_LOGI(TAG, "sensor healthy=%s failures=%lu", hdc1080_is_healthy() ? "yes" : "no",
+                 (unsigned long)hdc1080_failure_count());
+    }
+}
+
 static void idle_task(void *arg)
 {
     (void)arg;
+    uint32_t elapsed_ms = 0;
 
     while (true) {
+        esp_task_wdt_reset();
         update_env_alert_state();
         blue_leds_tick(false, NULL);
         update_idle_mode();
+
+        if (elapsed_ms >= STACK_REPORT_INTERVAL_MS) {
+            elapsed_ms = 0;
+            report_task_health();
+        }
+        elapsed_ms += LOOP_TICK_MS;
         vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
     }
 }
@@ -1747,6 +1903,21 @@ static void ota_task(void *arg)
 
     char ssid[33] = { 0 };
     char password[65] = { 0 };
+
+    /* Claim the SPI flash for the whole upgrade so persistence_task holds its
+     * NVS commits. Cleared on every exit path in the done: block below. */
+    if (s_sys_events != NULL) {
+        xEventGroupSetBits(s_sys_events, SYS_EVT_OTA_BUSY);
+    }
+
+    /* The download runs for minutes and writes the app partition in 4 KB
+     * chunks; sleeping or changing the flash clock mid-write corrupts the
+     * image. Hold the chip awake for the entire sequence. */
+    papillon_pm_ota_acquire();
+
+    /* Throughput matters more than current for the next few seconds: get the
+     * credential-dependent part of the flow over with quickly. */
+    papillon_ble_request_fast_conn_params();
 
     if (!papillon_ble_take_wifi_credentials(ssid, sizeof(ssid), password, sizeof(password)) &&
         !papillon_wifi_load_credentials(ssid, sizeof(ssid), password, sizeof(password))) {
@@ -1784,8 +1955,40 @@ static void ota_task(void *arg)
 #endif
 
 done:
+    /* Restore the power friendly cadence before releasing the locks, whether
+     * the upgrade succeeded, failed, or never got credentials. */
+    papillon_ble_request_low_power_conn_params();
+    papillon_pm_ota_release();
+
+    if (s_sys_events != NULL) {
+        xEventGroupClearBits(s_sys_events, SYS_EVT_OTA_BUSY);
+    }
     s_ota_in_progress = false;
     vTaskDelete(NULL);
+}
+
+/* The two-slot partition table has no factory image, so a board flashed over
+ * serial runs from ota_0 while otadata may still name another slot (or
+ * nothing at all). Make the running image the boot image so the bootloader,
+ * esp_ota_get_next_update_partition() and the rollback logic all agree with
+ * what is actually executing. */
+static void ensure_boot_partition_selected(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *boot = esp_ota_get_boot_partition();
+
+    if (!running) {
+        return;
+    }
+
+    if (boot != running) {
+        ESP_LOGW(TAG, "otadata names %s but this image runs from %s — correcting boot partition",
+                 boot ? boot->label : "(none)", running->label);
+        esp_err_t ret = esp_ota_set_boot_partition(running);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(ret));
+        }
+    }
 }
 
 void app_main(void)
@@ -1797,6 +2000,23 @@ void app_main(void)
     s_command_queue = xQueueCreate(8, sizeof(papillon_ble_command_t));
     ESP_ERROR_CHECK(s_command_queue ? ESP_OK : ESP_ERR_NO_MEM);
 
+    s_sys_events = xEventGroupCreate();
+    ESP_ERROR_CHECK(s_sys_events ? ESP_OK : ESP_ERR_NO_MEM);
+
+    /* Enable dynamic frequency scaling before any peripheral is touched, so
+     * every RMT / I2C / flash transfer from here on runs under its PM lock. */
+    ESP_ERROR_CHECK_WITHOUT_ABORT(papillon_pm_init());
+
+    /* Optional: no-op when PAPILLON_BATTERY_ENABLE is not set. */
+    ESP_ERROR_CHECK_WITHOUT_ABORT(papillon_battery_init());
+
+    const esp_partition_t *running_partition = esp_ota_get_running_partition();
+    if (running_partition) {
+        ESP_LOGI(TAG, "running from partition %s (0x%lx, %lu B)", running_partition->label,
+                 (unsigned long)running_partition->address, (unsigned long)running_partition->size);
+    }
+    ensure_boot_partition_selected();
+
     ESP_ERROR_CHECK(blue_leds_init());
     ESP_ERROR_CHECK(butterfly_leds_init());
     ESP_ERROR_CHECK(papillon_ble_init(command_cb, NULL));
@@ -1805,7 +2025,7 @@ void app_main(void)
 
     /* Persistence task: async NVS writes behind a dirty flag so BLE
      * commands and status notifies never wait for flash commits. */
-    BaseType_t persistence_rc = xTaskCreate(persistence_task, "persist", 2048, NULL, 2, NULL);
+    BaseType_t persistence_rc = xTaskCreate(persistence_task, "persist", 2048, NULL, 2, &s_persist_task_handle);
     ESP_ERROR_CHECK(persistence_rc == pdTRUE ? ESP_OK : ESP_FAIL);
 
 #if CONFIG_PAPILLON_ESPNOW_ENABLE
@@ -1848,16 +2068,29 @@ void app_main(void)
     /* Spawn the runtime tasks. Each runs in its own priority band so a
      * long sensor read or BLE notify cannot stall the LED loop, and the
      * LED loop cannot starve command dispatch. */
-    BaseType_t cmd_rc = xTaskCreate(cmd_task, "cmd", 4096, NULL, 5, NULL);
+    BaseType_t cmd_rc = xTaskCreate(cmd_task, "cmd", 4096, NULL, 5, &s_cmd_task_handle);
     ESP_ERROR_CHECK(cmd_rc == pdTRUE ? ESP_OK : ESP_FAIL);
-    BaseType_t render_rc = xTaskCreate(render_task, "render", 4096, NULL, 4, NULL);
+    BaseType_t render_rc = xTaskCreate(render_task, "render", 4096, NULL, 4, &s_render_task_handle);
     ESP_ERROR_CHECK(render_rc == pdTRUE ? ESP_OK : ESP_FAIL);
-    BaseType_t sensor_rc = xTaskCreate(sensor_task, "sensor", 2048, NULL, 2, NULL);
+    BaseType_t sensor_rc = xTaskCreate(sensor_task, "sensor", 2048, NULL, 2, &s_sensor_task_handle);
     ESP_ERROR_CHECK(sensor_rc == pdTRUE ? ESP_OK : ESP_FAIL);
-    BaseType_t notify_rc = xTaskCreate(notify_task, "notify", 2048, NULL, 2, NULL);
+    BaseType_t notify_rc = xTaskCreate(notify_task, "notify", 2048, NULL, 2, &s_notify_task_handle);
     ESP_ERROR_CHECK(notify_rc == pdTRUE ? ESP_OK : ESP_FAIL);
-    BaseType_t idle_rc = xTaskCreate(idle_task, "idle", 1024, NULL, 1, NULL);
+    BaseType_t idle_rc = xTaskCreate(idle_task, "idle", 1024, NULL, 1, &s_idle_task_handle);
     ESP_ERROR_CHECK(idle_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+
+    /* Watch every periodic task we own. cmd_task used to block on its queue
+     * with portMAX_DELAY but its recv now uses a 1 s timeout so it can also
+     * keep the WDT fed. ota_task is deliberately excluded: it blocks on a
+     * HTTPS download for minutes, which would be a false-positive TWDT trip. */
+    esp_task_wdt_add(s_render_task_handle);
+    esp_task_wdt_add(s_sensor_task_handle);
+    esp_task_wdt_add(s_notify_task_handle);
+    esp_task_wdt_add(s_cmd_task_handle);
+    esp_task_wdt_add(s_idle_task_handle);
+    if (s_persist_task_handle != NULL) {
+        esp_task_wdt_add(s_persist_task_handle);
+    }
 
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
     /* This image booted far enough to initialise everything — mark it valid so

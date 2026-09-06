@@ -65,8 +65,12 @@ esp_err_t papillon_wifi_init(void)
         return ret;
     }
 
-    /* Idempotent: returns the existing STA netif if already created. */
-    s_sta_netif = esp_netif_create_default_wifi_sta();
+    /* ESP-NOW creates the shared STA netif before starting Wi-Fi. Reuse it so
+     * DHCP and the lwIP receive callback stay attached to one netif. */
+    s_sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (!s_sta_netif) {
+        s_sta_netif = esp_netif_create_default_wifi_sta();
+    }
     if (!s_sta_netif) {
         ESP_LOGE(TAG, "create STA netif failed");
         return ESP_FAIL;

@@ -9,9 +9,9 @@
 
 ```
 设备连上 Wi-Fi 后 (OTA 流程触发)
-  → HTTPS GET https://<env>.tcloudbaseapp.com/getFirmwareUrl
-  → 本云函数返回 JSON: { needUpdate, url, sha256, size, version, ... }
-  → 设备用 url 下载固件 + 用 sha256 校验
+  → HTTPS GET https://<env>.tcloudbaseapp.com/getFirmwareUrl?download=1
+  → 本云函数返回 302,重定向到固件临时 HTTPS URL
+  → 设备跟随重定向下载固件
   → 写到 ota_1 分区 → set_boot_partition → 重启
 ```
 
@@ -138,7 +138,12 @@ EOF
 
 ## 5. 云函数返回格式
 
-### 5.1 不需要升级
+### 5.1 设备下载模式
+
+设备请求 `GET /getFirmwareUrl?download=1` 时，云函数返回 `302`，并通过
+`Location` 指向云存储固件的临时 HTTPS 地址。临时地址有效期为 2 小时，设备应立即开始下载。
+
+### 5.2 不需要升级
 
 ```json
 {
@@ -149,7 +154,7 @@ EOF
 }
 ```
 
-### 5.2 需要升级
+### 5.3 需要升级
 
 ```json
 {
@@ -168,7 +173,7 @@ EOF
 > ⚠️ `url` 是**临时链接,2 小时过期**。设备端在拿到 URL 后必须立刻开始下载,不要缓存。
 > 一次 OTA 流程（Wi-Fi 连上 → 拉固件 → 写分区 → 重启）通常 1-2 分钟内完成,2h 足够。
 
-### 5.3 manifestOnly 模式（小程序侧查版本用）
+### 5.4 manifestOnly 模式（小程序侧查版本用）
 
 请求：`{ currentVersionCode: 100, manifestOnly: true }`
 
@@ -188,7 +193,7 @@ EOF
 
 > 注意：`manifestOnly` 模式下**不返回 `url`**（省一次 getTempFileURL 调用，避免每次打开小程序都生成临时链接）。
 
-### 5.4 错误响应
+### 5.5 错误响应
 
 ```json
 { "errMsg": "manifest.json 不存在或为空,请先在云存储 ota-firmware/ 目录下上传" }

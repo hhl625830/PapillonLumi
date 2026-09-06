@@ -92,12 +92,19 @@ BIN_LOCAL="${PROJECT_DIR}/${BINARY_FILE}"
 
 # CloudBase CLI 3.x returns the uploaded cloud path; older versions may return a
 # file ID. Both forms are accepted by the cloud function.
-UPLOAD_JSON=$(tcb storage upload "${BIN_LOCAL}" "${BIN_REMOTE_PATH}" --json 2>&1)
-BIN_FILE_ID=$(echo "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // .data.fileId // .data.cloudPath // empty' 2>/dev/null || true)
+UPLOAD_OUTPUT=$(tcb storage upload "${BIN_LOCAL}" "${BIN_REMOTE_PATH}" --json 2>&1)
+# CloudBase CLI may mix progress messages with its JSON response even with --json.
+UPLOAD_JSON=$(printf '%s\n' "${UPLOAD_OUTPUT}" | awk '
+    /^[[:space:]]*\{/ { capturing=1 }
+    capturing { print }
+    capturing && /^[[:space:]]*\}[[:space:]]*$/ { closing_braces++ }
+    capturing && closing_braces == 2 { exit }
+')
+BIN_FILE_ID=$(printf '%s\n' "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // .data.fileId // .data.cloudPath // empty' 2>/dev/null || true)
 
 if [[ -z "${BIN_FILE_ID}" ]]; then
     echo "❌ 上传失败,无法解析 fileID:" >&2
-    echo "${UPLOAD_JSON}" >&2
+    echo "${UPLOAD_OUTPUT}" >&2
     exit 1
 fi
 echo "  ✅ fileID: ${BIN_FILE_ID}"
@@ -130,11 +137,17 @@ echo "📦 上传 manifest 到 cloud://${TCB_ENV}/${TCB_PATH}manifest.json ..."
 MANIFEST_REMOTE_PATH="${TCB_PATH}manifest.json"
 MANIFEST_LOCAL="${MANIFEST_FILE}"
 
-UPLOAD_JSON=$(tcb storage upload "${MANIFEST_LOCAL}" "${MANIFEST_REMOTE_PATH}" --json 2>&1)
-MANIFEST_FILE_ID=$(echo "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // .data.fileId // .data.cloudPath // empty' 2>/dev/null || true)
+UPLOAD_OUTPUT=$(tcb storage upload "${MANIFEST_LOCAL}" "${MANIFEST_REMOTE_PATH}" --json 2>&1)
+UPLOAD_JSON=$(printf '%s\n' "${UPLOAD_OUTPUT}" | awk '
+    /^[[:space:]]*\{/ { capturing=1 }
+    capturing { print }
+    capturing && /^[[:space:]]*\}[[:space:]]*$/ { closing_braces++ }
+    capturing && closing_braces == 2 { exit }
+')
+MANIFEST_FILE_ID=$(printf '%s\n' "${UPLOAD_JSON}" | jq -r '.FileId // .fileId // .data.fileId // .data.cloudPath // empty' 2>/dev/null || true)
 if [[ -z "${MANIFEST_FILE_ID}" ]]; then
     echo "❌ 上传失败:" >&2
-    echo "${UPLOAD_JSON}" >&2
+    echo "${UPLOAD_OUTPUT}" >&2
     exit 1
 fi
 echo "  ✅ fileID: ${MANIFEST_FILE_ID}"
@@ -162,6 +175,6 @@ echo ""
 echo "  2) 在 docs/FIRMWARE_RELEASES.md 登记这次发版"
 echo ""
 echo "  3) 设备的 sdkconfig 改:"
-echo "     CONFIG_PAPILLON_OTA_URL=\"https://${TCB_ENV}.tcloudbaseapp.com/getFirmwareUrl\""
+echo "     CONFIG_PAPILLON_OTA_URL=\"https://${TCB_ENV}.tcloudbaseapp.com/getFirmwareUrl?download=1\""
 echo "     然后重新跑 build_v6_0_2.sh 把这个 URL 烧进固件"
 echo "     (或保留 v1 的 LAN URL,本地测试用)"

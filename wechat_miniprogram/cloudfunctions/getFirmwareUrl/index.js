@@ -11,8 +11,8 @@
 //   binFileID / release_notes / force_update
 //
 // 设备 OTA 流程:
-//   1) GET 云函数 → 拿 JSON { need_update, url, sha256, size_bytes }
-//   2) need_update=true → esp_https_ota 下载 url + 校验 sha256
+//   1) GET 云函数?download=1 → 302 到固件临时 HTTPS URL
+//   2) esp_https_ota 跟随重定向下载固件
 //   3) 写到 ota_0 分区 + factory 回滚保护(见 docs/phase3_3_ota.md §3)
 //
 // 小程序侧也可以独立调用(manifestOnly:true)只查版本号:
@@ -26,6 +26,8 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 //   cloud://<env>/ota-firmware/papillon.bin      固件,发版时同名覆盖
 //   cloud://<env>/ota-firmware/manifest.json     版本元数据,发版时同名覆盖
 const MANIFEST_PATH = 'ota-firmware/manifest.json'
+const DEFAULT_ENV_ID = 'cloud1-d1g96ux6d1f8ebd63'
+const DEFAULT_STORAGE_TENANT_ID = '636c-cloud1-d1g96ux6d1f8ebd63-1481101232'
 
 // 必备字段(对齐固件 manifest + 云端特有)
 const REQUIRED_FIELDS = [
@@ -38,10 +40,27 @@ const REQUIRED_FIELDS = [
   'git_sha'             // string, 8 chars
 ]
 
+function resolveStorageFileID(fileID, storageNamespace) {
+  const value = String(fileID || '').trim()
+  if (value.indexOf('cloud://') === 0) {
+    return value
+  }
+  return `cloud://${storageNamespace}/${value.replace(/^\/+/, '')}`
+}
+
 async function readManifest() {
-  const res = await cloud.downloadFile({ fileID: MANIFEST_PATH })
+  const context = cloud.getWXContext()
+  const environmentId = context && context.ENV
+  const resolvedEnvironmentId = environmentId && environmentId !== 'release'
+    ? environmentId
+    : DEFAULT_ENV_ID
+  const storageNamespace = resolvedEnvironmentId === DEFAULT_ENV_ID
+    ? `${resolvedEnvironmentId}.${DEFAULT_STORAGE_TENANT_ID}`
+    : resolvedEnvironmentId
+  const manifestFileID = `cloud://${storageNamespace}/${MANIFEST_PATH}`
+  const res = await cloud.downloadFile({ fileID: manifestFileID })
   if (!res || !res.fileContent) {
-    throw new Error('manifest.json 不存在或为空,请先在云存储 ota-firmware/ 目录下上传(papillon/scripts/upload_to_cloud.sh)')
+    throw new Error(`manifest.json 不存在或为空: ${manifestFileID}，请先在云存储 ota-firmware/ 目录下上传(papillon/scripts/upload_to_cloud.sh)`)
   }
   const text = res.fileContent.toString('utf-8')
   let parsed
@@ -64,6 +83,11 @@ function validateManifest(m) {
     }
   }
   return missing
+}
+
+function isBinaryDownloadRequest(event) {
+  const query = (event && (event.queryStringParameters || event.queryString)) || {}
+  return String(query.download || '') === '1'
 }
 
 exports.main = async (event) => {
@@ -115,9 +139,18 @@ exports.main = async (event) => {
 
   // 取固件临时 HTTPS URL (2 小时有效,足够一次完整 OTA 流程)
   let tempRes
+  const context = cloud.getWXContext()
+  const environmentId = context && context.ENV
+  const resolvedEnvironmentId = environmentId && environmentId !== 'release'
+    ? environmentId
+    : DEFAULT_ENV_ID
+  const storageNamespace = resolvedEnvironmentId === DEFAULT_ENV_ID
+    ? `${resolvedEnvironmentId}.${DEFAULT_STORAGE_TENANT_ID}`
+    : resolvedEnvironmentId
+  const firmwareFileID = resolveStorageFileID(manifest.binFileID, storageNamespace)
   try {
     tempRes = await cloud.getTempFileURL({
-      fileList: [{ fileID: manifest.binFileID, maxAge: 7200 }]
+      fileList: [{ fileID: firmwareFileID, maxAge: 7200 }]
     })
   } catch (err) {
     return { errMsg: 'getTempFileURL 失败: ' + (err && err.message) }
@@ -125,7 +158,18 @@ exports.main = async (event) => {
 
   const fileInfo = tempRes && tempRes.fileList && tempRes.fileList[0]
   if (!fileInfo || !fileInfo.tempFileURL) {
-    return { errMsg: '固件 fileID 无效或文件已删除: ' + manifest.binFileID }
+    return { errMsg: '固件 fileID 无效或文件已删除: ' + firmwareFileID }
+  }
+
+  if (isBinaryDownloadRequest(event)) {
+    return {
+      statusCode: 302,
+      headers: {
+        Location: fileInfo.tempFileURL,
+        'Cache-Control': 'no-store'
+      },
+      body: ''
+    }
   }
 
   return {

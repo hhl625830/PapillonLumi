@@ -1,8 +1,28 @@
-# Name,   Type, SubType, Offset,  Size, Flags
-# nvs shrunk 24K -> 16K to make room for the otadata partition required by
-# the OTA flow. factory stays 2M; ota_0 fills the remaining space up to 4MB.
-nvs,      data, nvs,     0x9000,  16K,
-otadata,  data, ota,     0xd000,  8K,
-phy_init, data, phy,     0xf000,  4K,
-factory,  app,  factory, 0x10000, 2M,
-ota_0,    app,  ota_0,   0x210000, 1984K,
+# Name,   Type, SubType, Offset,   Size,   Flags
+# ESP32-C3 4 MB flash.
+#
+# Two OTA slots (1984 KB each) and NO factory partition:
+#   - OTA alternates ota_0 <-> ota_1, so an update always finds a free slot
+#     and the previous working image stays intact for rollback.
+#   - With a single ota slot (the old layout) the second OTA had nowhere to
+#     write, and CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE could only fall back to
+#     the factory image, never to the previous version.
+#   - Keeping factory as a third slot would leave 1344 KB per slot; the app is
+#     already 1.24 MB, which is too tight for future iterations.
+#
+# Address arithmetic (app partitions must be 64 KB aligned):
+#   0x10000  + 0x1F0000 = 0x200000  (ota_1 start)
+#   0x200000 + 0x1F0000 = 0x3F0000  (storage start)
+#   0x3F0000 + 0x10000  = 0x400000  (end of 4 MB flash)
+#
+# Production note: with no factory partition idf.py writes the app to the
+# first app partition (ota_0). The app then calls esp_ota_set_boot_partition()
+# on first boot so otadata always names the image that is actually running.
+# Migrating an already shipped device requires a full reflash (partition table
+# changes cannot be delivered by OTA).
+nvs,      data, nvs,     0x9000,   16K,
+otadata,  data, ota,     0xd000,   8K,
+phy_init, data, phy,     0xf000,   4K,
+ota_0,    app,  ota_0,   0x10000,  1984K,
+ota_1,    app,  ota_1,   0x200000, 1984K,
+storage,  data, nvs,     0x3F0000, 64K,
