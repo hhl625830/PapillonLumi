@@ -325,6 +325,9 @@ bool papillon_ble_parse_command(const uint8_t *data, size_t data_len, papillon_b
     case PAPILLON_BLE_CMD_SUNSET:
     case PAPILLON_BLE_CMD_MUSIC_MODE:
     case PAPILLON_BLE_CMD_WAVE:
+    case PAPILLON_BLE_CMD_JELLYFISH:
+    case PAPILLON_BLE_CMD_AURORA:
+    case PAPILLON_BLE_CMD_METEOR:
         return data_len == 1;
 
     case PAPILLON_BLE_CMD_SET_COLOR:

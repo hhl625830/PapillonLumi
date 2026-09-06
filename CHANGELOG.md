@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 新增三种 BLE 灯效：海洋水母（深海青紫轻呼吸）、极光漫游（绿青流光）和流星回响（双翼相向彗尾），同步接入 papillon-wing 固件与微信小程序预览，命令为 `0x20`、`0x21`、`0x22`。
 - 项目根目录 `papillon_project/` 更名为 `PapillonLumi/`（本地路径，与 GitHub 仓库名一致）。
 - 项目总名称统一为 **PapillonLumi**（README / PROJECT 文档同步更新）。
 - 电子蝴蝶固件目录 `papillon/` 更名为 `papillon-wing/`，工程名 `project(papillon-wing)`，OTA 构建产物更名为 `papillon-wing.bin`，manifest 产品代号为 `papillon-wing`；脚本、文档和 .gitignore 同步更新。

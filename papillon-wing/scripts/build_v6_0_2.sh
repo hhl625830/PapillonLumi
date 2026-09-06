@@ -96,6 +96,19 @@ EOF
     if [[ -f "${RELEASE_LOG}" ]] && grep -q '^## 发版历史$' "${RELEASE_LOG}"; then
         RELEASE_ENTRY="${RELEASE_LOG}.entry.tmp"
         RELEASE_UPDATED="${RELEASE_LOG}.updated.tmp"
+        PREVIOUS_RELEASE_SHA=$(sed -n '/^## 发版历史$/,$p' "${RELEASE_LOG}" \
+            | grep -m1 -oE '[0-9a-f]{8,40}' || true)
+
+        CHANGE_LINES=""
+        if [[ -n "${PREVIOUS_RELEASE_SHA}" ]] && git -C "${PROJECT_DIR}" cat-file -e "${PREVIOUS_RELEASE_SHA}^{commit}" 2>/dev/null; then
+            CHANGE_LINES=$(git -C "${PROJECT_DIR}" log --format='- %s (%h)' "${PREVIOUS_RELEASE_SHA}..HEAD" \
+                | sed 's/`/\\`/g' \
+                | head -20)
+        fi
+        if [[ -z "${CHANGE_LINES}" ]]; then
+            CHANGE_LINES="- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。"
+        fi
+
         cat > "${RELEASE_ENTRY}" <<EOF
 ### v${MAJOR}.${MINOR}.${PATCH}  (version_code = ${BUILD_NUM})  ·  ${BUILD_DATE%%T*}
 
@@ -106,7 +119,7 @@ EOF
 
 **变更**
 
-- 自动生成的固件构建记录，详细变更请结合 git 提交查看。
+${CHANGE_LINES}
 
 ---
 

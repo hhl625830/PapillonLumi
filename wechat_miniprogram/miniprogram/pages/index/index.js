@@ -96,7 +96,10 @@ const COMMANDS = {
   sunset: [0x1c],
   complementary: [0x1a],
   music: [0x1d],
-  wave: [0x1f]
+  wave: [0x1f],
+  jellyfish: [0x20],
+  aurora: [0x21],
+  meteor: [0x22]
 }
 
 /* 需要携带参数的命令（固件 papillon_ble_parse_command 对长度有严格校验）。
@@ -146,7 +149,10 @@ const MODE_TEXT = {
   16: '日出',
   17: '日落',
   18: '音乐',
-  19: '波浪'
+  19: '波浪',
+  20: '海洋水母',
+  21: '极光漫游',
+  22: '流星回响'
 }
 
 const PLANET_GLOW_SEQUENCE = [
@@ -175,7 +181,10 @@ const BASIC_EFFECT_OPTIONS = [
   { command: 'rainbow', mode: 3, name: '流彩', desc: '彩虹流动', dots: [sceneDot('红', '#ff3b4f'), sceneDot('橙', '#ffbe3d'), sceneDot('绿', '#38d66b'), sceneDot('青', '#34d9ef'), sceneDot('蓝', '#426dff'), sceneDot('紫', '#a64cff')] },
   { command: 'demo', mode: 4, name: '飞舞', desc: '演示灯效', dots: [sceneDot('左翼', '#ff6b7a'), sceneDot('右翼', '#2dcdb5'), sceneDot('星光', '#a878ff')] },
   { command: 'scan', mode: 2, name: '巡游', desc: '逐颗编号', dots: [sceneDot('暮蓝', '#172033'), sceneDot('雾灰', '#7b8493'), sceneDot('珊瑚', '#ff6b7a')] },
-  { command: 'default', mode: 5, name: '星栖', desc: '九星轻呼吸', dots: PLANET_GLOW_SEQUENCE.map(item => sceneDot(item.name, item.css)) }
+  { command: 'default', mode: 5, name: '星栖', desc: '九星轻呼吸', dots: PLANET_GLOW_SEQUENCE.map(item => sceneDot(item.name, item.css)) },
+  { command: 'jellyfish', mode: 20, name: '海洋水母', desc: '深海轻呼吸', dots: [sceneDot('水母青', '#55e7e0'), sceneDot('深海蓝', '#3154c8'), sceneDot('触须紫', '#a775ff')] },
+  { command: 'aurora', mode: 21, name: '极光漫游', desc: '绿青流光', dots: [sceneDot('极光绿', '#66edb0'), sceneDot('冰青', '#58dce8'), sceneDot('玫紫', '#d889ff')] },
+  { command: 'meteor', mode: 22, name: '流星回响', desc: '双翼彗尾', dots: [sceneDot('暖彗', '#ff9a4d'), sceneDot('夜空', '#304caa'), sceneDot('冷彗', '#72dcff')] }
 ]
 
 const PLANET_EFFECT_OPTIONS = [
@@ -221,6 +230,9 @@ const MODE_BY_COMMAND = {
   scan: 2,
   rainbow: 3,
   demo: 4,
+  jellyfish: 20,
+  aurora: 21,
+  meteor: 22,
   planetMercury: 6,
   planetVenus: 7,
   planetEarth: 8,
@@ -236,6 +248,9 @@ const RAINBOW_FRAME_MS = 60
 const DEMO_FRAME_MS = 120
 const PLANET_FRAME_MS = 90
 const DEFAULT_FRAME_MS = 80
+const JELLYFISH_FRAME_MS = 90
+const AURORA_FRAME_MS = 100
+const METEOR_FRAME_MS = 70
 const DEFAULT_BREATH_FRAMES = 96
 const DEFAULT_BREATH_HALF_FRAMES = DEFAULT_BREATH_FRAMES / 2
 const DEFAULT_BREATH_MIN_VALUE = 10
@@ -730,6 +745,45 @@ function planetLedState(mode, side, index, frame, brightness) {
   }
 
   return { color: scaleRgb(color, brightness), active: true }
+}
+
+function jellyfishLedState(side, index, frame, brightness) {
+  const breath = triangleWave(frame, 96)
+  const tentacle = (index + Math.floor(frame / 8)) % 4 === 0
+  const ripple = triangleWave(frame * 2 + index * 11, 64)
+  const value = tentacle
+    ? 10 + breath * 19 / 255 + ripple * 13 / 255
+    : 2 + breath * 3 / 255
+  const violet = index % 4 >= 2
+  const hue = violet ? (side === 'A' ? 272 : 292) : (side === 'A' ? 184 : 202)
+  const color = hsvToRgb(hue, 100, value)
+  return { color: scaleRgb(color, brightness), active: true }
+}
+
+function auroraLedState(side, index, frame, brightness) {
+  const sideIndex = side === 'A' ? index : LED_COUNT_PER_WING - index
+  const wave = triangleWave(frame + sideIndex * 13, 72)
+  const breath = triangleWave(frame, 128)
+  const value = 3 + breath * 6 / 255 + wave * 19 / 255
+  const hue = side === 'A'
+    ? 142 + ((Math.floor(frame / 4) + index * 10) % 92)
+    : 158 + ((Math.floor(frame / 5) + sideIndex * 10) % 82)
+  return { color: scaleRgb(hsvToRgb(hue, 100, value), brightness), active: true }
+}
+
+function meteorLedState(side, index, frame, brightness) {
+  const head = side === 'A'
+    ? frame % LED_COUNT_PER_WING
+    : (LED_COUNT_PER_WING - 1) - (frame % LED_COUNT_PER_WING)
+  const distance = side === 'A'
+    ? (head + LED_COUNT_PER_WING - index) % LED_COUNT_PER_WING
+    : (index + LED_COUNT_PER_WING - head) % LED_COUNT_PER_WING
+  if (distance <= 4) {
+    const value = 100 - distance * 34
+    const color = side === 'A' ? { r: 255, g: 154, b: 76 } : { r: 100, g: 210, b: 255 }
+    return { color: scaleRgbValue(color, value * brightness / 255), active: true }
+  }
+  return { color: scaleRgb({ r: 18, g: 30, b: 76 }, brightness * 90 / 255), active: true }
 }
 
 function ledPackageStyle(position) {
@@ -4011,6 +4065,15 @@ Page({
     if (mode === 5) {
       return frameFromElapsed(this.data.effectStartedAt, DEFAULT_FRAME_MS)
     }
+    if (mode === 20) {
+      return frameFromElapsed(this.data.effectStartedAt, JELLYFISH_FRAME_MS)
+    }
+    if (mode === 21) {
+      return frameFromElapsed(this.data.effectStartedAt, AURORA_FRAME_MS)
+    }
+    if (mode === 22) {
+      return frameFromElapsed(this.data.effectStartedAt, METEOR_FRAME_MS)
+    }
     if (planetIndexFromMode(mode) >= 0) {
       return frameFromElapsed(this.data.effectStartedAt, PLANET_FRAME_MS)
     }
@@ -4066,6 +4129,18 @@ Page({
       const active = (index + frame) % 3 === 0
       const sideShift = side === 'A' ? 0 : 180
       return { color: scaleRgb(active ? hsvToRgb((frame * 6 + index * 12 + sideShift) % 360, 100, 100) : offColor, active ? brightness : 70), active }
+    }
+
+    if (mode === 20) {
+      return jellyfishLedState(side, index, frame, brightness)
+    }
+
+    if (mode === 21) {
+      return auroraLedState(side, index, frame, brightness)
+    }
+
+    if (mode === 22) {
+      return meteorLedState(side, index, frame, brightness)
     }
 
     if (planetIndexFromMode(mode) >= 0) {
@@ -4505,6 +4580,9 @@ const MODE_TEXT_BY_COMMAND = {
   complementary: '互补色',
   music: '音乐律动',
   wave: '波浪',
+  jellyfish: '海洋水母',
+  aurora: '极光漫游',
+  meteor: '流星回响',
   sunrise: '日出',
   sunset: '日落'
 }

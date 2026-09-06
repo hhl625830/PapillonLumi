@@ -40,8 +40,8 @@
 #define SUN_DURATION_MS CONFIG_PAPILLON_SUN_DURATION_MS
 #define DEFAULT_BREATH_FRAMES 96
 #define DEFAULT_BREATH_HALF_FRAMES (DEFAULT_BREATH_FRAMES / 2)
-#define DEFAULT_BREATH_MIN_VALUE 10
-#define DEFAULT_BREATH_MAX_VALUE 96
+#define DEFAULT_BREATH_MIN_VALUE 32
+#define DEFAULT_BREATH_MAX_VALUE 255
 #define INVALID_LED_INDEX 0xff
 
 /* Music 律动 (nest -> butterfly over ESP-NOW). */
@@ -49,6 +49,9 @@
 #define MUSIC_ENERGY_STALE_US (300 * 1000)
 #define MUSIC_ENERGY_FLOOR 24
 #define MUSIC_ENERGY_HUE_MAX 280
+#define JELLYFISH_FRAME_MS 90
+#define AURORA_FRAME_MS 100
+#define METEOR_FRAME_MS 70
 
 /* Wave 联动 (MAC-hash phase, design doc scheme A). */
 #define WAVE_FRAME_MS 90
@@ -222,6 +225,9 @@ static int64_t s_sun_transition_start_us;
 static uint8_t s_music_energy;
 static int64_t s_music_energy_rx_us;
 static uint32_t s_wave_frame;
+static uint32_t s_jellyfish_frame;
+static uint32_t s_aurora_frame;
+static uint32_t s_meteor_frame;
 static uint8_t s_wave_phase;
 static env_alert_state_t s_temperature_alert = {
     .active_start_ms = -1,
@@ -866,6 +872,9 @@ static void reset_effect_phase(void)
     s_planet_frame = 0;
     s_default_frame = 0;
     s_wave_frame = 0;
+    s_jellyfish_frame = 0;
+    s_aurora_frame = 0;
+    s_meteor_frame = 0;
     /* (Re)start any sunrise/sunset ramp from "now". Only read while in
      * SUNRISE/SUNSET mode, so resetting it on every mode switch is harmless. */
     s_sun_transition_start_us = esp_timer_get_time();
@@ -1015,6 +1024,21 @@ static void handle_command(const papillon_ble_command_t *command)
     case PAPILLON_BLE_CMD_WAVE:
         set_mode(PAPILLON_BLE_MODE_WAVE);
         ESP_LOGI(TAG, "command WAVE (phase %u)", (unsigned)s_wave_phase);
+        break;
+
+    case PAPILLON_BLE_CMD_JELLYFISH:
+        set_mode(PAPILLON_BLE_MODE_JELLYFISH);
+        ESP_LOGI(TAG, "command JELLYFISH");
+        break;
+
+    case PAPILLON_BLE_CMD_AURORA:
+        set_mode(PAPILLON_BLE_MODE_AURORA);
+        ESP_LOGI(TAG, "command AURORA");
+        break;
+
+    case PAPILLON_BLE_CMD_METEOR:
+        set_mode(PAPILLON_BLE_MODE_METEOR);
+        ESP_LOGI(TAG, "command METEOR");
         break;
 
     case PAPILLON_BLE_CMD_SET_TEMPERATURE_OFFSET:
@@ -1426,6 +1450,79 @@ static void render_wave_frame(void)
     ++s_wave_frame;
 }
 
+/* Jellyfish: a dim deep-sea floor with four separated cyan/violet tentacles.
+ * Keeping the floor dark makes the slow tentacle pulse visible on camera. */
+static void render_jellyfish_frame(void)
+{
+    uint8_t breath = triangle_wave_u8(s_jellyfish_frame, 96);
+
+    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        uint8_t tentacle_phase = (uint8_t)((i + s_jellyfish_frame / 8) % 4);
+        bool tentacle = tentacle_phase == 0;
+        uint8_t ripple = triangle_wave_u8(s_jellyfish_frame * 2 + i * 11, 64);
+        uint8_t value = tentacle
+                            ? (uint8_t)(24 + (uint16_t)breath * 48 / 255 + (uint16_t)ripple * 34 / 255)
+                            : (uint8_t)(5 + (uint16_t)breath * 7 / 255);
+        bool violet = (i % 4) >= 2;
+        uint16_t hue_a = violet ? 272 : 184;
+        uint16_t hue_b = violet ? 292 : 202;
+        s_group_a[i] = apply_app_brightness(butterfly_leds_hsv(hue_a, 255, value));
+        s_group_b[i] = apply_app_brightness(butterfly_leds_hsv(hue_b, 255, value));
+    }
+
+    s_current_led_a = INVALID_LED_INDEX;
+    s_current_led_b = INVALID_LED_INDEX;
+    ++s_jellyfish_frame;
+}
+
+/* Aurora: a broad green/blue curtain that drifts in opposite directions on
+ * the two wings, with occasional rose-violet edges. */
+static void render_aurora_frame(void)
+{
+    uint8_t breath = triangle_wave_u8(s_aurora_frame, 128);
+
+    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        uint8_t wave_a = triangle_wave_u8(s_aurora_frame + i * 13, 72);
+        uint8_t wave_b = triangle_wave_u8(s_aurora_frame + (BOARD_WS2812_LEDS_PER_GROUP - i) * 13, 72);
+        uint8_t value_a = 8 + (uint16_t)breath * 14 / 255 + (uint16_t)wave_a * 48 / 255;
+        uint8_t value_b = 8 + (uint16_t)breath * 14 / 255 + (uint16_t)wave_b * 48 / 255;
+        uint16_t hue_a = (uint16_t)(142 + (s_aurora_frame / 4 + i * 7) % 70);
+        uint16_t hue_b = (uint16_t)(158 + (s_aurora_frame / 5 + (BOARD_WS2812_LEDS_PER_GROUP - i) * 7) % 62);
+        s_group_a[i] = apply_app_brightness(butterfly_leds_hsv(hue_a, 255, value_a));
+        s_group_b[i] = apply_app_brightness(butterfly_leds_hsv(hue_b, 255, value_b));
+    }
+
+    s_current_led_a = INVALID_LED_INDEX;
+    s_current_led_b = INVALID_LED_INDEX;
+    ++s_aurora_frame;
+}
+
+/* Meteor: two comet heads cross the wings in opposite directions, leaving a
+ * short warm/cool tail against a low blue night-sky floor. */
+static void render_meteor_frame(void)
+{
+    rgb_t sky = apply_app_brightness(scale_rgb_value((rgb_t) { 18, 30, 76 }, 90));
+    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        s_group_a[i] = sky;
+        s_group_b[i] = sky;
+    }
+
+    uint8_t head_a = (uint8_t)(s_meteor_frame % BOARD_WS2812_LEDS_PER_GROUP);
+    uint8_t head_b = (uint8_t)((BOARD_WS2812_LEDS_PER_GROUP - 1) -
+                               (s_meteor_frame % BOARD_WS2812_LEDS_PER_GROUP));
+    for (uint8_t i = 0; i <= 4; ++i) {
+        uint8_t value = 255 - (uint16_t)i * 170 / 5;
+        rgb_t warm = apply_app_brightness(scale_rgb_value((rgb_t) { 255, 154, 76 }, value));
+        rgb_t cool = apply_app_brightness(scale_rgb_value((rgb_t) { 100, 210, 255 }, value));
+        s_group_a[(head_a + BOARD_WS2812_LEDS_PER_GROUP - i) % BOARD_WS2812_LEDS_PER_GROUP] = warm;
+        s_group_b[(head_b + i) % BOARD_WS2812_LEDS_PER_GROUP] = cool;
+    }
+
+    s_current_led_a = head_a;
+    s_current_led_b = head_b;
+    ++s_meteor_frame;
+}
+
 static void render_demo_frame(void)
 {
     clear_groups();
@@ -1642,6 +1739,12 @@ static uint32_t base_frame_interval_ms(void)
         return MUSIC_FRAME_MS;
     case PAPILLON_BLE_MODE_WAVE:
         return WAVE_FRAME_MS;
+    case PAPILLON_BLE_MODE_JELLYFISH:
+        return JELLYFISH_FRAME_MS;
+    case PAPILLON_BLE_MODE_AURORA:
+        return AURORA_FRAME_MS;
+    case PAPILLON_BLE_MODE_METEOR:
+        return METEOR_FRAME_MS;
     default:
         return LOOP_TICK_MS;
     }
@@ -1726,6 +1829,18 @@ static void render_current_mode(void)
 
     case PAPILLON_BLE_MODE_WAVE:
         render_wave_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_JELLYFISH:
+        render_jellyfish_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_AURORA:
+        render_aurora_frame();
+        break;
+
+    case PAPILLON_BLE_MODE_METEOR:
+        render_meteor_frame();
         break;
 
     case PAPILLON_BLE_MODE_PLANET_MERCURY:

@@ -75,6 +75,9 @@ typedef enum {
     PAPILLON_BLE_MODE_SUNSET = 17,
     PAPILLON_BLE_MODE_MUSIC = 18,
     PAPILLON_BLE_MODE_WAVE = 19,
+    PAPILLON_BLE_MODE_JELLYFISH = 20,
+    PAPILLON_BLE_MODE_AURORA = 21,
+    PAPILLON_BLE_MODE_METEOR = 22,
 } papillon_ble_mode_t;
 
 typedef enum {
@@ -109,6 +112,9 @@ typedef enum {
     PAPILLON_BLE_CMD_MUSIC_MODE = 0x1d,
     PAPILLON_BLE_CMD_MUSIC_ENERGY = 0x1e,
     PAPILLON_BLE_CMD_WAVE = 0x1f,
+    PAPILLON_BLE_CMD_JELLYFISH = 0x20,
+    PAPILLON_BLE_CMD_AURORA = 0x21,
+    PAPILLON_BLE_CMD_METEOR = 0x22,
 } papillon_ble_command_id_t;
 
 typedef struct {
