@@ -6,6 +6,20 @@
 ---
 
 ## 发版历史
+### v1.2.1  (version_code = 43)  ·  2026-09-08
+
+- **git:**    `fd9f720d`
+- **SHA256:** `5cd4cb2bad638492c1dfd775d85767e13c0cd0732b174b12ba1c6067d014dd66`
+- **size:**   1363488 bytes
+- **build:**  `2026-09-08T06:29:24Z` (UTC)
+
+**变更**
+
+- feat: update wing firmware v43.1 (fd9f720)
+- feat: update wing firmware and project docs (f48f085)
+
+---
+
 ### v1.2.1  (version_code = 42)  ·  2026-09-08
 
 - **git:**    `b0e0deb3`

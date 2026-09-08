@@ -1,5 +1,7 @@
 #include "papillon_persistence.h"
 
+#include <stdbool.h>
+
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_task_wdt.h"
@@ -21,7 +23,7 @@
 static const char *TAG = "papillon_persist";
 static bool s_dirty;
 static int64_t s_dirty_since_us;
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_mux;
 
 static void persistence_task(void *arg);
 
@@ -54,6 +56,7 @@ static esp_err_t save_calibration(void)
 
 esp_err_t papillon_persistence_init(void)
 {
+    portMUX_INITIALIZE(&s_mux);
     return ESP_OK;
 }
 

@@ -20,6 +20,7 @@
 #include "papillon_ble.h"
 #include "papillon_effects.h"
 #include "papillon_events.h"
+#include "papillon_flash_guard.h"
 #include "papillon_persistence.h"
 #include "papillon_sensor.h"
 #include "papillon_ota.h"
@@ -105,11 +106,6 @@ static bool s_ota_in_progress;
  * Non-static so papillon_state_snapshot() can read it. Tells the user whether the
  * butterfly's network was configured successfully without reading the serial log. */
 uint8_t s_wifi_status = 0;
-static float abs_float(float value)
-{
-    return value < 0.0f ? -value : value;
-}
-
 uint8_t status_flags(void)
 {
     papillon_sensor_snapshot_t sensor = {0};
@@ -385,6 +381,7 @@ static void handle_command(const papillon_ble_command_t *command)
         break;
 
     case PAPILLON_BLE_CMD_SET_TEMP_WARN_C:
+    {
         if (command->brightness > 100) {
             ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
             ESP_LOGW(TAG, "reject temp warn C=%u (> 100)", (unsigned)command->brightness);
@@ -406,8 +403,10 @@ static void handle_command(const papillon_ble_command_t *command)
         esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
         ESP_LOGI(TAG, "command SET TEMP WARN %u C", (unsigned)command->brightness);
         break;
+    }
 
     case PAPILLON_BLE_CMD_SET_HUM_WARN_PERCENT:
+    {
         if (command->brightness > 100) {
             ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
             ESP_LOGW(TAG, "reject hum warn %u %%RH (> 100)", (unsigned)command->brightness);
@@ -429,6 +428,7 @@ static void handle_command(const papillon_ble_command_t *command)
         esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
         ESP_LOGI(TAG, "command SET HUM WARN %u %%RH", (unsigned)command->brightness);
         break;
+    }
 
     case PAPILLON_BLE_CMD_START_OTA:
         ESP_LOGI(TAG, "command START OTA");

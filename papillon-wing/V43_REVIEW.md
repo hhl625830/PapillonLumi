@@ -32,3 +32,23 @@ idf.py build
 ```
 
 For an OTA test, verify: normal boot -> 20 s validation -> `OTA image self-test passed; image marked valid`.
+V43 已处理
+1. OTA 延迟确认机制
+删除 app_main() 末尾立即 esp_ota_mark_app_valid_cancel_rollback() 的做法。
+新增 boot_validate 任务。
+OTA 新固件启动后先等待 20 秒。
+检查：
+核心 Queue/EventGroup 是否正常
+cmd/render/sensor/notify/idle/persistence 任务是否创建成功
+Free Heap 是否 ≥ 20 KB
+HDC1080 如果存在则记录健康状态，但不会因为传感器异常阻止启动
+自检通过 → mark_app_valid
+自检失败 → 主动 esp_restart()，让 Bootloader 有机会回滚到上一版固件。
+这比 V42.1 的“启动到 app_main 末尾就立即确认”安全得多，尤其适合 OTA 远程升级。
+2. OTA 文档同步
+Kconfig 中 OTA 明确改为 HTTPS。
+保持 V42.1 已完成的：
+HTTP OTA 禁止
+TLS CA Bundle
+Flash Guard
+PM OTA Lock

@@ -4,6 +4,7 @@
 #pragma once
 #include <stdint.h>
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #ifdef __cplusplus

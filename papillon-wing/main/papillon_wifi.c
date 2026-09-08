@@ -71,10 +71,10 @@ esp_err_t papillon_wifi_init(void)
     }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ret = esp_wifi_init(&cfg);
+    esp_err_t ret = esp_wifi_init(&cfg);
     if (ret == ESP_ERR_INVALID_STATE) {
-        /* papillon_espnow_init() already brought the driver up; reuse it. */
-        ESP_LOGI(TAG, "Wi-Fi driver already initialised (ESP-NOW), reusing");
+        /* Driver already initialised (e.g. ESP-NOW path); reuse it. */
+        ESP_LOGI(TAG, "Wi-Fi driver already initialised, reusing");
     } else if (ret != ESP_OK) {
         ESP_LOGE(TAG, "wifi init failed: %s", esp_err_to_name(ret));
         return ret;

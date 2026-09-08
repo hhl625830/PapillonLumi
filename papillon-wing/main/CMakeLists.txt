@@ -3,10 +3,12 @@ idf_component_register(
         "app_main.c"
         "blue_leds.c"
         "butterfly_leds.c"
+        "hdc1080.c"
 
         "led_strip_encoder.c"
         "papillon_battery.c"
         "papillon_ble.c"
+        "papillon_device_info.c"
 
         "papillon_effects.c"
         "papillon_flash_guard.c"
