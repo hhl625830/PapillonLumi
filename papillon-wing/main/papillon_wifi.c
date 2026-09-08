@@ -1,5 +1,7 @@
 #include "papillon_wifi.h"
 
+#include "papillon_flash_guard.h"
+
 #include <string.h>
 
 #include "esp_check.h"
@@ -57,16 +59,8 @@ esp_err_t papillon_wifi_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init failed");
-
-    esp_err_t ret = esp_event_loop_create_default();
-    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "event loop failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    /* ESP-NOW creates the shared STA netif before starting Wi-Fi. Reuse it so
-     * DHCP and the lwIP receive callback stay attached to one netif. */
+    /* The application initializes esp_netif and the default event loop once
+     * in app_main. Reuse the shared default STA netif here. */
     s_sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     if (!s_sta_netif) {
         s_sta_netif = esp_netif_create_default_wifi_sta();
@@ -180,8 +174,18 @@ esp_err_t papillon_wifi_save_credentials(const char *ssid, const char *password)
         return ESP_ERR_INVALID_ARG;
     }
 
+    esp_err_t guard_ret = papillon_flash_guard_acquire(portMAX_DELAY);
+    if (guard_ret != ESP_OK) {
+        return guard_ret;
+    }
+
     nvs_handle_t handle;
-    ESP_RETURN_ON_ERROR(nvs_open(WIFI_NVS_NAMESPACE, NVS_READWRITE, &handle), TAG, "open NVS failed");
+    esp_err_t open_ret = nvs_open(WIFI_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (open_ret != ESP_OK) {
+        papillon_flash_guard_release();
+        ESP_LOGE(TAG, "open NVS failed: %s", esp_err_to_name(open_ret));
+        return open_ret;
+    }
 
     esp_err_t ret = nvs_set_str(handle, WIFI_NVS_SSID_KEY, ssid);
     if (ret == ESP_OK) {
@@ -191,6 +195,7 @@ esp_err_t papillon_wifi_save_credentials(const char *ssid, const char *password)
         ret = nvs_commit(handle);
     }
     nvs_close(handle);
+    papillon_flash_guard_release();
 
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "Wi-Fi credentials saved for SSID \"%s\"", ssid);

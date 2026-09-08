@@ -6,6 +6,7 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "papillon_pm.h"
+#include "papillon_flash_guard.h"
 #include "sdkconfig.h"
 
 #if CONFIG_PAPILLON_OTA_TLS_BUNDLE
@@ -112,6 +113,12 @@ esp_err_t papillon_ota_start(const char *url)
      * the OTA partition being written. */
     papillon_pm_ota_acquire();
 
+    esp_err_t flash_guard_ret = papillon_flash_guard_acquire(portMAX_DELAY);
+    if (flash_guard_ret != ESP_OK) {
+        papillon_pm_ota_release();
+        return flash_guard_ret;
+    }
+
     esp_http_client_config_t http_config = {
         .url = url,
         .timeout_ms = CONFIG_PAPILLON_OTA_HTTP_TIMEOUT_MS,
@@ -134,6 +141,7 @@ esp_err_t papillon_ota_start(const char *url)
 
     esp_err_t ret = esp_https_ota(&ota_config);
     if (ret == ESP_OK) {
+        papillon_flash_guard_release();
         ESP_LOGI(TAG, "OTA complete (%lu B free heap low-water mark), restarting into new firmware",
                  (unsigned long)esp_get_minimum_free_heap_size());
         esp_restart();
@@ -147,6 +155,7 @@ esp_err_t papillon_ota_start(const char *url)
         ESP_LOGE(TAG, "OTA failed: %s (0x%x)", esp_err_to_name(ret), ret);
     }
 
+    papillon_flash_guard_release();
     papillon_pm_ota_release();
     return ret;
 }

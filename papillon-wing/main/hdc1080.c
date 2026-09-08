@@ -64,11 +64,13 @@ esp_err_t hdc1080_init(void)
     };
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus, &dev_config, &s_dev), TAG, "add HDC1080 failed");
 
+    papillon_pm_i2c_acquire();
     vTaskDelay(pdMS_TO_TICKS(HDC1080_POWER_UP_MS));
 
     // MODE=1 triggers temperature followed by humidity for each measurement.
-    ESP_RETURN_ON_ERROR(write_register16(HDC1080_REG_CONFIGURATION, HDC1080_CONFIG_MODE_BOTH), TAG,
-                        "configure HDC1080 failed");
+    esp_err_t config_ret = write_register16(HDC1080_REG_CONFIGURATION, HDC1080_CONFIG_MODE_BOTH);
+    papillon_pm_i2c_release();
+    ESP_RETURN_ON_ERROR(config_ret, TAG, "configure HDC1080 failed");
 
     s_ready = true;
     return ESP_OK;

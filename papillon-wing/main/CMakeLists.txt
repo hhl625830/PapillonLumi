@@ -3,12 +3,13 @@ idf_component_register(
         "app_main.c"
         "blue_leds.c"
         "butterfly_leds.c"
-        "hdc1080.c"
-        "led_strip_encoder.c"
+
+
         "papillon_battery.c"
         "papillon_ble.c"
         "papillon_device_info.c"
-        "papillon_espnow.c"
+        "papillon_effects.c"
+        "papillon_flash_guard.c"
         "papillon_events.c"
         "papillon_ota.c"
         "papillon_pm.c"
@@ -39,3 +40,5 @@ idf_component_register(
 if(CONFIG_PAPILLON_OTA_TLS_EMBEDDED_CA)
     target_add_binary_data(${COMPONENT_TARGET} "certs/ca_cert.pem" TEXT)
 endif()
+
+)

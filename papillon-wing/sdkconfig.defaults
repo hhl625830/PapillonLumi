@@ -15,16 +15,21 @@ CONFIG_PAPILLON_OTA_URL="https://cloud1-d1g96ux6d1f8ebd63-1481101232.ap-shanghai
 # fails to boot it falls back to factory.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # Allow plain http:// OTA URLs for LAN testing; production uses https.
-CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n
 
 # Sunrise/sunset colour-temperature ramp duration (default 5 minutes).
 CONFIG_PAPILLON_SUN_DURATION_MS=2700000
 
-# ESP-NOW group control needs Wi-Fi + BLE to coexist on the same C3 radio.
+# ESP-NOW group control is disabled for now; it will be re-enabled together
+# with the papillon_nest control terminal. Wi-Fi stays enabled because OTA
+# downloads the firmware image over it.
+CONFIG_PAPILLON_ESPNOW_ENABLE=n
+
+# Wi-Fi + BLE coexist on the same C3 radio (needed for OTA).
 CONFIG_ESP_WIFI_ENABLED=y
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 CONFIG_ESP_WIFI_NVS_ENABLED=y
-# Modem sleep would drop ESPNOW frames; stay awake.
+# Modem sleep would drop ESPNOW frames; stay awake (harmless for OTA-only).
 CONFIG_ESP_WIFI_PS_NONE=y
 
 # Power management: dynamic frequency scaling (see menuconfig ->

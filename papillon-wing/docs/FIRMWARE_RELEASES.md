@@ -6,6 +6,84 @@
 ---
 
 ## 发版历史
+### v1.2.1  (version_code = 42)  ·  2026-09-08
+
+- **git:**    `b0e0deb3`
+- **SHA256:** `d450824c48a70f485db3b59224215d966a9b61dcdc3fb1f34e0ffa5bb3221717`
+- **size:**   1362064 bytes
+- **build:**  `2026-09-08T00:15:44Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.2.1  (version_code = 41)  ·  2026-09-08
+
+- **git:**    `b0e0deb3`
+- **SHA256:** `d94048cda42a9c6c9f4b98a42673c38fc7b6efba3e39da3dc895153d52e13f88`
+- **size:**   1361808 bytes
+- **build:**  `2026-09-08T00:14:15Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.2.1  (version_code = 40)  ·  2026-09-08
+
+- **git:**    `b0e0deb3`
+- **SHA256:** `82b079888c5d24d46aad1b5cb80b6f4eb80bd7d1905d123b02b214598324fda2`
+- **size:**   1368384 bytes
+- **build:**  `2026-09-08T00:07:59Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.2.1  (version_code = 39)  ·  2026-09-08
+
+- **git:**    `b0e0deb3`
+- **SHA256:** `21bd7124af95d3d3306cddc09700e5620242af4f5f4c710c5dfe6f8976f75ae0`
+- **size:**   1368176 bytes
+- **build:**  `2026-09-08T00:05:52Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.2.1  (version_code = 38)  ·  2026-09-07
+
+- **git:**    `b0e0deb3`
+- **SHA256:** `4c1e0deab0badc953a30dde41a36620d528d0cc1428c7bce330bfb4db2d806d2`
+- **size:**   1368176 bytes
+- **build:**  `2026-09-07T23:54:01Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.2.1  (version_code = 37)  ·  2026-09-06
+
+- **git:**    `b0e0deb3`
+- **SHA256:** `ead86a235e30906342b8a42a82492c189b57afc2df803a8359e192dce4e36383`
+- **size:**   1368240 bytes
+- **build:**  `2026-09-06T12:39:48Z` (UTC)
+
+**变更**
+
+- feat: add visual effects and release change logs (b0e0deb)
+
+---
+
 ### v1.2.1  (version_code = 36)  ·  2026-09-06
 
 - **git:**    `3aa57c25`

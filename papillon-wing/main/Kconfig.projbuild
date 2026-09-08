@@ -99,8 +99,9 @@ menu "Papillon Configuration"
         string "OTA firmware URL"
         default ""
         help
-            HTTPS (or, in development, HTTP) URL the device downloads the
-            firmware image from. Leave empty to disable OTA. The mini program
+            HTTPS URL the device downloads the firmware image from. Plain HTTP
+            OTA is disabled by the production security configuration. Leave
+            empty to disable OTA. The mini program
             triggers an update by writing Wi-Fi credentials over the WIFI_CRED
             characteristic and then sending START_OTA (0x19).
 

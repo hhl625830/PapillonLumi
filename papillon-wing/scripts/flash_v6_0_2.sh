@@ -16,11 +16,8 @@ if [[ ! -e "${PORT}" ]]; then
     exit 2
 fi
 
-echo "开始构建固件..."
 cd "${PROJECT_DIR}"
-bash scripts/build_v6_0_2.sh
-
 echo "开始烧录并打开串口监视器..."
 unset IDF_PYTHON_ENV_PATH
 source ~/.espressif/v6.0.2/esp-idf/export.sh
-idf.py -B build_v6_0_2 -p "${PORT}" flash monitor
+idf.py -B build_v6_0_2 -p "${PORT}" flash

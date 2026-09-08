@@ -3,6 +3,7 @@
 # Local editor and tool state.
 .vscode/
 .idea/
+.clangd
 *.swp
 *.tmp
 
@@ -22,6 +23,18 @@ papillon_nest/.vscode/
 
 # WeChat developer local preferences.
 wechat_miniprogram/project.private.config.json
+wechat_miniprogram/.env.local
+wechat_miniprogram/.agents/
+wechat_miniprogram/.codebuddy/
+wechat_miniprogram/.lingma/
+wechat_miniprogram/.mcp.json
+wechat_miniprogram/.roo/
+wechat_miniprogram/.rules/
+wechat_miniprogram/rules/
+wechat_miniprogram/codebuddy-plugin/
+
+# Local release archive.
+papillon-wing.zip
 
 # AI tool runtime data and asset backups.
 .workbuddy/
