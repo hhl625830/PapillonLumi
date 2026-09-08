@@ -15,21 +15,18 @@
 #include <stdint.h>
 
 #include "papillon_battery.h"
+#include "papillon_sensor.h"
 #include "papillon_ble.h"
 #include "sdkconfig.h"
 
-/* Externs: app_main.c owns these. Defined in app_main.c without `static`
- * so the linker can resolve them here. */
+/* Runtime state remains owned by app_main.c; sensor state is accessed only
+ * through the sensor module API. */
 extern papillon_ble_mode_t s_mode;
 extern uint8_t s_brightness;
 extern uint8_t s_current_led_a;
 extern uint8_t s_current_led_b;
-extern int16_t s_temperature_offset_x100;
-extern int16_t s_humidity_offset_x100;
 extern uint8_t s_wifi_status;     /* PAPILLON_BLE_WIFI_STATUS_* bitfield */
 
-extern int16_t sample_temperature_x100(void);
-extern uint16_t sample_humidity_x100(void);
 extern uint8_t status_flags(void);
 extern uint8_t env_alert_flags(void);
 
@@ -49,16 +46,19 @@ static uint8_t battery_percent_byte(void)
 
 papillon_ble_status_t papillon_state_snapshot(void)
 {
+    papillon_sensor_calibration_t calibration;
+    papillon_sensor_get_calibration(&calibration);
+
     return (papillon_ble_status_t) {
         .mode = s_mode,
         .brightness = s_brightness,
         .current_led_a = s_current_led_a,
         .current_led_b = s_current_led_b,
-        .temperature_c_x100 = sample_temperature_x100(),
-        .humidity_percent_x100 = sample_humidity_x100(),
+        .temperature_c_x100 = papillon_sensor_temperature_x100(),
+        .humidity_percent_x100 = papillon_sensor_humidity_x100(),
         .flags = status_flags(),
-        .temperature_offset_x100 = s_temperature_offset_x100,
-        .humidity_offset_x100 = s_humidity_offset_x100,
+        .temperature_offset_x100 = calibration.temperature_offset_x100,
+        .humidity_offset_x100 = calibration.humidity_offset_x100,
         .env_alert_flags = env_alert_flags(),
         .wifi_status = s_wifi_status,
         .fw_major = CONFIG_PAPILLON_FIRMWARE_VERSION_MAJOR,

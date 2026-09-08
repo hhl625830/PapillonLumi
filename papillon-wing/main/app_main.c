@@ -16,13 +16,12 @@
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "hdc1080.h"
-#include "nvs.h"
 #include "papillon_battery.h"
 #include "papillon_ble.h"
 #include "papillon_effects.h"
-#include "papillon_flash_guard.h"
 #include "papillon_events.h"
+#include "papillon_persistence.h"
+#include "papillon_sensor.h"
 #include "papillon_ota.h"
 #include "papillon_pm.h"
 #include "papillon_state.h"
@@ -30,7 +29,6 @@
 #include "sdkconfig.h"
 
 #define LOOP_TICK_MS 50
-#define SENSOR_INTERVAL_MS 2000
 #define STATUS_INTERVAL_MS 2000
 #define IDLE_DEFAULT_TIMEOUT_MS (5u * 60u * 1000u)
 
@@ -56,37 +54,12 @@
 #define CONFIG_PAPILLON_BATTERY_OTA_MIN_PERCENT 0
 #endif
 
-#define SENSOR_RAW_READ_COUNT 3
-#define SENSOR_TEMPERATURE_MAX_STEP_C 0.80f
-#define SENSOR_HUMIDITY_MAX_STEP_PERCENT 3.00f
-#define SENSOR_MIN_TEMPERATURE_C -40.0f
-#define SENSOR_MAX_TEMPERATURE_C 125.0f
-#define SENSOR_MIN_HUMIDITY_PERCENT 0.0f
-#define SENSOR_MAX_HUMIDITY_PERCENT 100.0f
-#define SENSOR_TEMPERATURE_KALMAN_Q 0.02f
-#define SENSOR_TEMPERATURE_KALMAN_R 0.64f
-#define SENSOR_HUMIDITY_KALMAN_Q 0.20f
-#define SENSOR_HUMIDITY_KALMAN_R 16.0f
 
-#define CALIBRATION_NVS_NAMESPACE "papillon"
-#define CALIBRATION_NVS_TEMP_KEY "temp_off"
-#define CALIBRATION_NVS_HUM_KEY "hum_off"
-#define CALIBRATION_NVS_TEMP_WARN_KEY "temp_warn_c"
-#define CALIBRATION_NVS_HUM_WARN_KEY "hum_warn_pct"
-
-typedef struct {
-    bool initialized;
-    float estimate;
-    float covariance;
-    float process_noise;
-    float measurement_noise;
-} kalman_filter_t;
 
 static const char *TAG = "papillon_app";
 
 static void cmd_task(void *arg);
 static void render_task(void *arg);
-static void sensor_task(void *arg);
 static void notify_task(void *arg);
 static void idle_task(void *arg);
 static void ota_task(void *arg);
@@ -127,458 +100,28 @@ rgb_t s_color = { .r = 255, .g = 255, .b = 255 };
 uint8_t s_brightness = 255;
 static uint32_t s_idle_elapsed_ms;
 static int64_t s_last_command_received_us;
-/* Persistence dirty flag: written by cmd_task (calibration changes), read +
- * cleared by persistence_task. Protected by a spinlock so a save that succeeds
- * cannot clobber a dirty mark raised by the command task *during* the save —
- * without the lock, the clear-after-save would silently lose that update. */
-static bool s_persistence_dirty;
-static int64_t s_persistence_dirty_since_us;
-static portMUX_TYPE s_persistence_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_ota_in_progress;
 /* Bitfield reported to the phone via the status packet (PAPILLON_BLE_WIFI_STATUS_*).
  * Non-static so papillon_state_snapshot() can read it. Tells the user whether the
  * butterfly's network was configured successfully without reading the serial log. */
 uint8_t s_wifi_status = 0;
-static bool s_sensor_available;
-static bool s_sensor_read_ok;
-static bool s_sensor_filter_ready;
-static hdc1080_sample_t s_sensor_raw_sample;
-static hdc1080_sample_t s_sensor_sample;
-static hdc1080_sample_t s_sensor_calibrated_sample;
-int16_t s_temperature_offset_x100;
-int16_t s_humidity_offset_x100;
-static uint8_t s_temperature_warn_c = CONFIG_PAPILLON_TEMPERATURE_WARN_C;
-static uint8_t s_humidity_warn_pct = CONFIG_PAPILLON_HUMIDITY_WARN_PERCENT;
-static kalman_filter_t s_temperature_filter = {
-    .process_noise = SENSOR_TEMPERATURE_KALMAN_Q,
-    .measurement_noise = SENSOR_TEMPERATURE_KALMAN_R,
-};
-static kalman_filter_t s_humidity_filter = {
-    .process_noise = SENSOR_HUMIDITY_KALMAN_Q,
-    .measurement_noise = SENSOR_HUMIDITY_KALMAN_R,
-};
-
-static esp_err_t load_calibration_offsets(void)
-{
-    esp_err_t guard_ret = papillon_flash_guard_acquire(portMAX_DELAY);
-    if (guard_ret != ESP_OK) {
-        ESP_LOGE(TAG, "acquire flash guard failed: %s", esp_err_to_name(guard_ret));
-        return guard_ret;
-    }
-
-    nvs_handle_t handle;
-    esp_err_t ret = nvs_open(CALIBRATION_NVS_NAMESPACE, NVS_READONLY, &handle);
-    if (ret == ESP_ERR_NVS_NOT_FOUND) {
-        papillon_flash_guard_release();
-        ESP_LOGI(TAG, "no saved calibration offsets, use defaults");
-        return ESP_OK;
-    }
-    if (ret != ESP_OK) {
-        papillon_flash_guard_release();
-        ESP_LOGE(TAG, "open calibration NVS failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    int16_t temperature_offset = 0;
-    int16_t humidity_offset = 0;
-
-    ret = nvs_get_i16(handle, CALIBRATION_NVS_TEMP_KEY, &temperature_offset);
-    if (ret == ESP_OK) {
-        s_temperature_offset_x100 = temperature_offset;
-    } else if (ret != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "read temperature offset failed: %s", esp_err_to_name(ret));
-    }
-
-    ret = nvs_get_i16(handle, CALIBRATION_NVS_HUM_KEY, &humidity_offset);
-    if (ret == ESP_OK) {
-        s_humidity_offset_x100 = humidity_offset;
-    } else if (ret != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "read humidity offset failed: %s", esp_err_to_name(ret));
-    }
-
-    uint8_t temperature_warn = 0;
-    ret = nvs_get_u8(handle, CALIBRATION_NVS_TEMP_WARN_KEY, &temperature_warn);
-    if (ret == ESP_OK && temperature_warn <= 100) {
-        s_temperature_warn_c = temperature_warn;
-    } else if (ret != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "read temperature warn failed: %s", esp_err_to_name(ret));
-    }
-
-    uint8_t humidity_warn = 0;
-    ret = nvs_get_u8(handle, CALIBRATION_NVS_HUM_WARN_KEY, &humidity_warn);
-    if (ret == ESP_OK && humidity_warn <= 100) {
-        s_humidity_warn_pct = humidity_warn;
-    } else if (ret != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "read humidity warn failed: %s", esp_err_to_name(ret));
-    }
-
-    nvs_close(handle);
-    papillon_flash_guard_release();
-
-    ESP_LOGI(TAG,
-             "calibration loaded: temperature_offset=%+.2f C humidity_offset=%+.2f %%RH temp_warn=%u C hum_warn=%u %%RH",
-             (float)s_temperature_offset_x100 / 100.0f, (float)s_humidity_offset_x100 / 100.0f,
-             (unsigned)s_temperature_warn_c, (unsigned)s_humidity_warn_pct);
-    return ESP_OK;
-}
-
-/* save_calibration_offsets writes all 4 keys (temp/hum offsets and warn
- * thresholds) in one commit, so it is reused for both calibration and
- * threshold paths from the persistence task. */
-
-static esp_err_t save_calibration_offsets(void)
-{
-    nvs_handle_t handle;
-    ESP_RETURN_ON_ERROR(nvs_open(CALIBRATION_NVS_NAMESPACE, NVS_READWRITE, &handle), TAG,
-                        "open calibration NVS failed");
-
-    esp_err_t ret = nvs_set_i16(handle, CALIBRATION_NVS_TEMP_KEY, s_temperature_offset_x100);
-    if (ret == ESP_OK) {
-        ret = nvs_set_i16(handle, CALIBRATION_NVS_HUM_KEY, s_humidity_offset_x100);
-    }
-    if (ret == ESP_OK) {
-        ret = nvs_set_u8(handle, CALIBRATION_NVS_TEMP_WARN_KEY, s_temperature_warn_c);
-    }
-    if (ret == ESP_OK) {
-        ret = nvs_set_u8(handle, CALIBRATION_NVS_HUM_WARN_KEY, s_humidity_warn_pct);
-    }
-    if (ret == ESP_OK) {
-        ret = nvs_commit(handle);
-    }
-
-    nvs_close(handle);
-
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG,
-                 "calibration saved: temperature_offset=%+.2f C humidity_offset=%+.2f %%RH temp_warn=%u C hum_warn=%u %%RH",
-                 (float)s_temperature_offset_x100 / 100.0f, (float)s_humidity_offset_x100 / 100.0f,
-                 (unsigned)s_temperature_warn_c, (unsigned)s_humidity_warn_pct);
-    } else {
-        ESP_LOGE(TAG, "save calibration failed: %s", esp_err_to_name(ret));
-    }
-
-    return ret;
-}
-
-/* Persistence task: coalesces NVS writes through a dirty flag + debounce.
- * Runs at low priority so it never stalls BLE or LED paths. */
-#define PERSISTENCE_DEBOUNCE_US (2LL * 1000LL * 1000LL)
-#define PERSISTENCE_POLL_MS 500
-
-/* Mark calibration state as changed so the persistence task will flush it to
- * NVS after the debounce window. Called from the command task; the spinlock
- * makes the mark visible to the persistence task atomically. */
-static void mark_persistence_dirty(void)
-{
-    taskENTER_CRITICAL(&s_persistence_mux);
-    s_persistence_dirty = true;
-    s_persistence_dirty_since_us = esp_timer_get_time();
-    taskEXIT_CRITICAL(&s_persistence_mux);
-}
-
-static void persistence_task(void *arg)
-{
-    (void)arg;
-    while (true) {
-        esp_task_wdt_reset();
-
-        /* An OTA in progress owns the SPI flash while it streams the image into
-         * the app slot. Committing NVS underneath it would contend for the same
-         * bus — and an NVS commit disables the cache and non-IRAM interrupts
-         * for the duration of the write. Hold the dirty flag and retry once the
-         * upgrade is finished; nothing is lost because the flag stays set. */
-        if (s_sys_events != NULL && (xEventGroupGetBits(s_sys_events) & SYS_EVT_OTA_BUSY) != 0) {
-            vTaskDelay(pdMS_TO_TICKS(PERSISTENCE_POLL_MS));
-            continue;
-        }
-
-        /* Snapshot the dirty state under the lock so a save that succeeds
-         * cannot clobber a mark raised by the command task during the save. */
-        taskENTER_CRITICAL(&s_persistence_mux);
-        bool dirty = s_persistence_dirty;
-        int64_t dirty_since = s_persistence_dirty_since_us;
-        taskEXIT_CRITICAL(&s_persistence_mux);
-
-        if (dirty) {
-            int64_t now_us = esp_timer_get_time();
-            if (dirty_since == 0) {
-                taskENTER_CRITICAL(&s_persistence_mux);
-                if (s_persistence_dirty) {
-                    s_persistence_dirty_since_us = now_us;
-                }
-                taskEXIT_CRITICAL(&s_persistence_mux);
-            } else if ((now_us - dirty_since) >= PERSISTENCE_DEBOUNCE_US) {
-                /* Single commit covers all 4 keys: temp/hum offsets +
-                 * temp/hum warn thresholds. Hold the flash lock across the
-                 * write: an NVS commit disables the cache, and it must not
-                 * happen while the chip is asleep or mid frequency change. */
-                esp_err_t guard_ret = papillon_flash_guard_acquire(pdMS_TO_TICKS(1000));
-                esp_err_t save_ret = guard_ret;
-                if (guard_ret == ESP_OK) {
-                    papillon_pm_flash_acquire();
-                    save_ret = save_calibration_offsets();
-                    papillon_pm_flash_release();
-                    papillon_flash_guard_release();
-                }
-
-                taskENTER_CRITICAL(&s_persistence_mux);
-                if (save_ret == ESP_OK) {
-                    /* Only clear if no new mark landed during the save
-                     * (dirty_since unchanged). A new mark means the command
-                     * task wrote calibration while we were flushing — keep
-                     * dirty so the next cycle picks it up. */
-                    if (s_persistence_dirty_since_us == dirty_since) {
-                        s_persistence_dirty = false;
-                        s_persistence_dirty_since_us = 0;
-                    }
-                } else {
-                    /* Failure: keep dirty, retry next cycle. */
-                    s_persistence_dirty_since_us = now_us;
-                }
-                taskEXIT_CRITICAL(&s_persistence_mux);
-            }
-        } else {
-            taskENTER_CRITICAL(&s_persistence_mux);
-            s_persistence_dirty_since_us = 0;
-            taskEXIT_CRITICAL(&s_persistence_mux);
-        }
-        vTaskDelay(pdMS_TO_TICKS(PERSISTENCE_POLL_MS));
-    }
-}
-
 static float abs_float(float value)
 {
     return value < 0.0f ? -value : value;
 }
 
-static float clamp_float(float value, float min_value, float max_value)
-{
-    if (value < min_value) {
-        return min_value;
-    }
-    if (value > max_value) {
-        return max_value;
-    }
-    return value;
-}
-
-static float limit_step(float previous, float next, float max_step)
-{
-    float delta = next - previous;
-
-    if (delta > max_step) {
-        return previous + max_step;
-    }
-    if (delta < -max_step) {
-        return previous - max_step;
-    }
-    return next;
-}
-
-static float median3(float a, float b, float c)
-{
-    float tmp;
-
-    if (a > b) {
-        tmp = a;
-        a = b;
-        b = tmp;
-    }
-    if (b > c) {
-        tmp = b;
-        b = c;
-        c = tmp;
-    }
-    if (a > b) {
-        tmp = a;
-        a = b;
-        b = tmp;
-    }
-
-    return b;
-}
-
-static bool sensor_sample_in_range(const hdc1080_sample_t *sample)
-{
-    return sample->temperature_c >= SENSOR_MIN_TEMPERATURE_C &&
-           sample->temperature_c <= SENSOR_MAX_TEMPERATURE_C &&
-           sample->humidity_percent >= SENSOR_MIN_HUMIDITY_PERCENT &&
-           sample->humidity_percent <= SENSOR_MAX_HUMIDITY_PERCENT;
-}
-
-static float kalman_filter_update(kalman_filter_t *filter, float measurement)
-{
-    if (!filter->initialized) {
-        filter->estimate = measurement;
-        filter->covariance = 1.0f;
-        filter->initialized = true;
-        return filter->estimate;
-    }
-
-    filter->covariance += filter->process_noise;
-    float gain = filter->covariance / (filter->covariance + filter->measurement_noise);
-    filter->estimate += gain * (measurement - filter->estimate);
-    filter->covariance = (1.0f - gain) * filter->covariance;
-
-    return filter->estimate;
-}
-
-static esp_err_t read_sensor_raw_sample(hdc1080_sample_t *raw_sample)
-{
-    hdc1080_sample_t samples[SENSOR_RAW_READ_COUNT] = { 0 };
-    size_t sample_count = 0;
-    esp_err_t last_error = ESP_FAIL;
-
-    for (size_t i = 0; i < SENSOR_RAW_READ_COUNT; ++i) {
-        hdc1080_sample_t sample = { 0 };
-        esp_err_t ret = hdc1080_read(&sample);
-        if (ret != ESP_OK) {
-            last_error = ret;
-            continue;
-        }
-
-        if (!sensor_sample_in_range(&sample)) {
-            ESP_LOGW(TAG, "ignore out-of-range HDC1080 sample: temperature=%.2f C humidity=%.2f %%RH",
-                     sample.temperature_c, sample.humidity_percent);
-            last_error = ESP_ERR_INVALID_RESPONSE;
-            continue;
-        }
-
-        samples[sample_count++] = sample;
-    }
-
-    if (sample_count == 0) {
-        return last_error;
-    }
-
-    if (sample_count == 1) {
-        *raw_sample = samples[0];
-        return ESP_OK;
-    }
-
-    if (sample_count == 2) {
-        raw_sample->temperature_c = (samples[0].temperature_c + samples[1].temperature_c) / 2.0f;
-        raw_sample->humidity_percent = (samples[0].humidity_percent + samples[1].humidity_percent) / 2.0f;
-        return ESP_OK;
-    }
-
-    raw_sample->temperature_c = median3(samples[0].temperature_c, samples[1].temperature_c, samples[2].temperature_c);
-    raw_sample->humidity_percent =
-        median3(samples[0].humidity_percent, samples[1].humidity_percent, samples[2].humidity_percent);
-    return ESP_OK;
-}
-
-static void update_sensor_filter(const hdc1080_sample_t *raw_sample)
-{
-    s_sensor_raw_sample = *raw_sample;
-
-    if (!s_sensor_filter_ready) {
-        s_sensor_sample.temperature_c = kalman_filter_update(&s_temperature_filter, raw_sample->temperature_c);
-        s_sensor_sample.humidity_percent = kalman_filter_update(&s_humidity_filter, raw_sample->humidity_percent);
-        s_sensor_filter_ready = true;
-        return;
-    }
-
-    float filtered_temperature = kalman_filter_update(&s_temperature_filter, raw_sample->temperature_c);
-    float filtered_humidity = kalman_filter_update(&s_humidity_filter, raw_sample->humidity_percent);
-
-    s_sensor_sample.temperature_c =
-        limit_step(s_sensor_sample.temperature_c, filtered_temperature, SENSOR_TEMPERATURE_MAX_STEP_C);
-    s_sensor_sample.humidity_percent =
-        limit_step(s_sensor_sample.humidity_percent, filtered_humidity, SENSOR_HUMIDITY_MAX_STEP_PERCENT);
-
-    s_sensor_sample.temperature_c =
-        clamp_float(s_sensor_sample.temperature_c, SENSOR_MIN_TEMPERATURE_C, SENSOR_MAX_TEMPERATURE_C);
-    s_sensor_sample.humidity_percent =
-        clamp_float(s_sensor_sample.humidity_percent, SENSOR_MIN_HUMIDITY_PERCENT, SENSOR_MAX_HUMIDITY_PERCENT);
-}
-
-static void update_sensor_calibrated_sample(void)
-{
-    if (!s_sensor_filter_ready) {
-        return;
-    }
-
-    s_sensor_calibrated_sample.temperature_c =
-        s_sensor_sample.temperature_c + (float)s_temperature_offset_x100 / 100.0f;
-    s_sensor_calibrated_sample.humidity_percent =
-        s_sensor_sample.humidity_percent + (float)s_humidity_offset_x100 / 100.0f;
-
-    s_sensor_calibrated_sample.temperature_c =
-        clamp_float(s_sensor_calibrated_sample.temperature_c, SENSOR_MIN_TEMPERATURE_C, SENSOR_MAX_TEMPERATURE_C);
-    s_sensor_calibrated_sample.humidity_percent =
-        clamp_float(s_sensor_calibrated_sample.humidity_percent, SENSOR_MIN_HUMIDITY_PERCENT, SENSOR_MAX_HUMIDITY_PERCENT);
-}
-
-int16_t sample_temperature_x100(void)
-{
-    if (!s_sensor_filter_ready) {
-        return 0;
-    }
-
-    float value = s_sensor_calibrated_sample.temperature_c * 100.0f;
-    if (value >= 0.0f) {
-        value += 0.5f;
-    } else {
-        value -= 0.5f;
-    }
-    return (int16_t)value;
-}
-
-uint16_t sample_humidity_x100(void)
-{
-    if (!s_sensor_filter_ready) {
-        return 0;
-    }
-
-    float value = s_sensor_calibrated_sample.humidity_percent * 100.0f + 0.5f;
-    if (value < 0.0f) {
-        value = 0.0f;
-    }
-    if (value > 10000.0f) {
-        value = 10000.0f;
-    }
-    return (uint16_t)value;
-}
-
-bool temperature_warning_active(void)
-{
-    return s_sensor_filter_ready &&
-           s_sensor_calibrated_sample.temperature_c >= (float)s_temperature_warn_c;
-}
-
-bool humidity_warning_active(void)
-{
-    return s_sensor_filter_ready &&
-           s_sensor_calibrated_sample.humidity_percent >= (float)s_humidity_warn_pct;
-}
-
 uint8_t status_flags(void)
 {
+    papillon_sensor_snapshot_t sensor = {0};
+    papillon_sensor_snapshot(&sensor);
     uint8_t flags = 0;
-
-    if (s_sensor_available) {
-        flags |= STATUS_FLAG_SENSOR_AVAILABLE;
-    }
-    if (s_sensor_read_ok) {
-        flags |= STATUS_FLAG_SENSOR_READ_OK;
-    }
-    if (papillon_ble_is_connected()) {
-        flags |= STATUS_FLAG_BLE_CONNECTED;
-    }
-    if (papillon_ble_is_notify_enabled()) {
-        flags |= STATUS_FLAG_NOTIFY_ENABLED;
-    }
-    if (s_sensor_filter_ready) {
-        flags |= STATUS_FLAG_SENSOR_FILTER_READY;
-    }
-    if (temperature_warning_active()) {
-        flags |= STATUS_FLAG_TEMPERATURE_WARNING;
-    }
-    if (humidity_warning_active()) {
-        flags |= STATUS_FLAG_HUMIDITY_WARNING;
-    }
-
+    if (sensor.available) flags |= STATUS_FLAG_SENSOR_AVAILABLE;
+    if (sensor.read_ok) flags |= STATUS_FLAG_SENSOR_READ_OK;
+    if (papillon_ble_is_connected()) flags |= STATUS_FLAG_BLE_CONNECTED;
+    if (papillon_ble_is_notify_enabled()) flags |= STATUS_FLAG_NOTIFY_ENABLED;
+    if (sensor.filter_ready) flags |= STATUS_FLAG_SENSOR_FILTER_READY;
+    if (papillon_sensor_temperature_warning_active()) flags |= STATUS_FLAG_TEMPERATURE_WARNING;
+    if (papillon_sensor_humidity_warning_active()) flags |= STATUS_FLAG_HUMIDITY_WARNING;
     return flags;
 }
 
@@ -611,63 +154,35 @@ static void wifi_cred_received_cb(bool received_ok, void *ctx)
 
 static void print_status(void)
 {
-    /* Decode the env-alert bitfield from the renderer instead of reaching into
-     * its private alert state (which now lives in papillon_effects.c). */
     uint8_t alert = env_alert_flags();
     bool temp_alert = (alert & PAPILLON_ENV_ALERT_FLAG_TEMPERATURE_ACTIVE) != 0;
     bool hum_alert = (alert & PAPILLON_ENV_ALERT_FLAG_HUMIDITY_ACTIVE) != 0;
     bool fast_flash = (alert & PAPILLON_ENV_ALERT_FLAG_FAST_FLASH) != 0;
+    papillon_sensor_snapshot_t sensor = {0};
+    papillon_sensor_snapshot(&sensor);
 
-    if (s_sensor_filter_ready) {
+    if (sensor.filter_ready) {
         ESP_LOGD(TAG,
                  "status raw=%.2f C %.2f %%RH filtered=%.2f C %.2f %%RH calibrated=%.2f C %.2f %%RH offsets=%+.2f C %+.2f %%RH last_read=%s mode=%u brightness=%u ledA=%u ledB=%u env_warn=temp:%s hum:%s alert=temp:%s hum:%s fast:%s flags=0x%02x",
-                 s_sensor_raw_sample.temperature_c, s_sensor_raw_sample.humidity_percent, s_sensor_sample.temperature_c,
-                 s_sensor_sample.humidity_percent, s_sensor_calibrated_sample.temperature_c,
-                 s_sensor_calibrated_sample.humidity_percent, (float)s_temperature_offset_x100 / 100.0f,
-                 (float)s_humidity_offset_x100 / 100.0f, s_sensor_read_ok ? "ok" : "failed",
-                 (unsigned)s_mode, (unsigned)s_brightness, (unsigned)s_current_led_a, (unsigned)s_current_led_b,
-                 temperature_warning_active() ? "yes" : "no", humidity_warning_active() ? "yes" : "no",
+                 sensor.raw.temperature_c, sensor.raw.humidity_percent,
+                 sensor.filtered.temperature_c, sensor.filtered.humidity_percent,
+                 sensor.calibrated.temperature_c, sensor.calibrated.humidity_percent,
+                 (float)sensor.calibration.temperature_offset_x100 / 100.0f,
+                 (float)sensor.calibration.humidity_offset_x100 / 100.0f,
+                 sensor.read_ok ? "ok" : "failed", (unsigned)s_mode, (unsigned)s_brightness,
+                 (unsigned)s_current_led_a, (unsigned)s_current_led_b,
+                 papillon_sensor_temperature_warning_active() ? "yes" : "no",
+                 papillon_sensor_humidity_warning_active() ? "yes" : "no",
                  temp_alert ? "yes" : "no", hum_alert ? "yes" : "no", fast_flash ? "yes" : "no",
                  (unsigned)status_flags());
     } else {
         ESP_LOGD(TAG,
                  "status sensor=unavailable mode=%u brightness=%u ledA=%u ledB=%u env_warn=temp:%s hum:%s alert=temp:%s hum:%s fast:%s flags=0x%02x",
                  (unsigned)s_mode, (unsigned)s_brightness, (unsigned)s_current_led_a, (unsigned)s_current_led_b,
-                 temperature_warning_active() ? "yes" : "no", humidity_warning_active() ? "yes" : "no",
+                 papillon_sensor_temperature_warning_active() ? "yes" : "no",
+                 papillon_sensor_humidity_warning_active() ? "yes" : "no",
                  temp_alert ? "yes" : "no", hum_alert ? "yes" : "no", fast_flash ? "yes" : "no",
                  (unsigned)status_flags());
-    }
-}
-
-static void read_sensor(void)
-{
-    if (!s_sensor_available) {
-        s_sensor_read_ok = false;
-        return;
-    }
-
-    hdc1080_sample_t raw_sample = { 0 };
-    esp_err_t ret = read_sensor_raw_sample(&raw_sample);
-    if (ret == ESP_OK) {
-        s_sensor_read_ok = true;
-        update_sensor_filter(&raw_sample);
-        update_sensor_calibrated_sample();
-        papillon_sensor_ready_t evt = {
-            .temperature_c_x100 = sample_temperature_x100(),
-            .humidity_percent_x100 = sample_humidity_x100(),
-            .filter_ready = s_sensor_filter_ready,
-        };
-        esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_SENSOR_READY, &evt, sizeof(evt), 0);
-        ESP_LOGD(TAG,
-                 "HDC1080 raw=%.2f C %.2f %%RH, filtered=%.2f C %.2f %%RH, calibrated=%.2f C %.2f %%RH, delta=%.2f C %.2f %%RH",
-                 s_sensor_raw_sample.temperature_c, s_sensor_raw_sample.humidity_percent, s_sensor_sample.temperature_c,
-                 s_sensor_sample.humidity_percent, s_sensor_calibrated_sample.temperature_c,
-                 s_sensor_calibrated_sample.humidity_percent,
-                 abs_float(s_sensor_raw_sample.temperature_c - s_sensor_sample.temperature_c),
-                 abs_float(s_sensor_raw_sample.humidity_percent - s_sensor_sample.humidity_percent));
-    } else {
-        s_sensor_read_ok = false;
-        ESP_LOGW(TAG, "HDC1080 read failed: %s, keep last filtered value", esp_err_to_name(ret));
     }
 }
 
@@ -802,37 +317,45 @@ static void handle_command(const papillon_ble_command_t *command)
         set_mode(PAPILLON_BLE_MODE_METEOR);
         ESP_LOGI(TAG, "command METEOR");
         break;
-
     case PAPILLON_BLE_CMD_SET_TEMPERATURE_OFFSET:
-        s_temperature_offset_x100 = command->value_x100;
-        update_sensor_calibrated_sample();
-        mark_persistence_dirty();
+        if (papillon_sensor_set_temperature_offset_x100(command->value_x100) != ESP_OK) {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
+            break;
+        }
+        papillon_persistence_mark_dirty();
         {
-                papillon_calibration_changed_t evt = {
-                    .temperature_offset_x100 = s_temperature_offset_x100,
-                    .humidity_offset_x100 = s_humidity_offset_x100,
-                    .temperature_warn_c = s_temperature_warn_c,
-                    .humidity_warn_pct = s_humidity_warn_pct,
-                };
-                esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
-            }
-        ESP_LOGI(TAG, "command SET TEMPERATURE OFFSET %+.2f C", (float)s_temperature_offset_x100 / 100.0f);
+            papillon_sensor_calibration_t c;
+            papillon_sensor_get_calibration(&c);
+            papillon_calibration_changed_t evt = {
+                .temperature_offset_x100 = c.temperature_offset_x100,
+                .humidity_offset_x100 = c.humidity_offset_x100,
+                .temperature_warn_c = c.temperature_warn_c,
+                .humidity_warn_pct = c.humidity_warn_pct,
+            };
+            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+            ESP_LOGI(TAG, "command SET TEMPERATURE OFFSET %+.2f C",
+                     (float)c.temperature_offset_x100 / 100.0f);
+        }
         break;
-
     case PAPILLON_BLE_CMD_SET_HUMIDITY_OFFSET:
-        s_humidity_offset_x100 = command->value_x100;
-        update_sensor_calibrated_sample();
-        mark_persistence_dirty();
+        if (papillon_sensor_set_humidity_offset_x100(command->value_x100) != ESP_OK) {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
+            break;
+        }
+        papillon_persistence_mark_dirty();
         {
-                papillon_calibration_changed_t evt = {
-                    .temperature_offset_x100 = s_temperature_offset_x100,
-                    .humidity_offset_x100 = s_humidity_offset_x100,
-                    .temperature_warn_c = s_temperature_warn_c,
-                    .humidity_warn_pct = s_humidity_warn_pct,
-                };
-                esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
-            }
-        ESP_LOGI(TAG, "command SET HUMIDITY OFFSET %+.2f %%RH", (float)s_humidity_offset_x100 / 100.0f);
+            papillon_sensor_calibration_t c;
+            papillon_sensor_get_calibration(&c);
+            papillon_calibration_changed_t evt = {
+                .temperature_offset_x100 = c.temperature_offset_x100,
+                .humidity_offset_x100 = c.humidity_offset_x100,
+                .temperature_warn_c = c.temperature_warn_c,
+                .humidity_warn_pct = c.humidity_warn_pct,
+            };
+            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+            ESP_LOGI(TAG, "command SET HUMIDITY OFFSET %+.2f %%RH",
+                     (float)c.humidity_offset_x100 / 100.0f);
+        }
         break;
 
     case PAPILLON_BLE_CMD_SET_TEMPERATURE_COLOR_STOP:
@@ -867,18 +390,21 @@ static void handle_command(const papillon_ble_command_t *command)
             ESP_LOGW(TAG, "reject temp warn C=%u (> 100)", (unsigned)command->brightness);
             break;
         }
-        s_temperature_warn_c = command->brightness;
-        mark_persistence_dirty();
-        {
-            papillon_calibration_changed_t evt = {
-                .temperature_offset_x100 = s_temperature_offset_x100,
-                .humidity_offset_x100 = s_humidity_offset_x100,
-                .temperature_warn_c = s_temperature_warn_c,
-                .humidity_warn_pct = s_humidity_warn_pct,
-            };
-            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+        if (papillon_sensor_set_temperature_warn_c(command->brightness) != ESP_OK) {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
+            break;
         }
-        ESP_LOGI(TAG, "command SET TEMP WARN %u C", (unsigned)s_temperature_warn_c);
+        papillon_persistence_mark_dirty();
+        papillon_sensor_calibration_t c;
+        papillon_sensor_get_calibration(&c);
+        papillon_calibration_changed_t evt = {
+            .temperature_offset_x100 = c.temperature_offset_x100,
+            .humidity_offset_x100 = c.humidity_offset_x100,
+            .temperature_warn_c = c.temperature_warn_c,
+            .humidity_warn_pct = c.humidity_warn_pct,
+        };
+        esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+        ESP_LOGI(TAG, "command SET TEMP WARN %u C", (unsigned)command->brightness);
         break;
 
     case PAPILLON_BLE_CMD_SET_HUM_WARN_PERCENT:
@@ -887,18 +413,21 @@ static void handle_command(const papillon_ble_command_t *command)
             ESP_LOGW(TAG, "reject hum warn %u %%RH (> 100)", (unsigned)command->brightness);
             break;
         }
-        s_humidity_warn_pct = command->brightness;
-        mark_persistence_dirty();
-        {
-            papillon_calibration_changed_t evt = {
-                .temperature_offset_x100 = s_temperature_offset_x100,
-                .humidity_offset_x100 = s_humidity_offset_x100,
-                .temperature_warn_c = s_temperature_warn_c,
-                .humidity_warn_pct = s_humidity_warn_pct,
-            };
-            esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+        if (papillon_sensor_set_humidity_warn_pct(command->brightness) != ESP_OK) {
+            ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
+            break;
         }
-        ESP_LOGI(TAG, "command SET HUM WARN %u %%RH", (unsigned)s_humidity_warn_pct);
+        papillon_persistence_mark_dirty();
+        papillon_sensor_calibration_t c;
+        papillon_sensor_get_calibration(&c);
+        papillon_calibration_changed_t evt = {
+            .temperature_offset_x100 = c.temperature_offset_x100,
+            .humidity_offset_x100 = c.humidity_offset_x100,
+            .temperature_warn_c = c.temperature_warn_c,
+            .humidity_warn_pct = c.humidity_warn_pct,
+        };
+        esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_CALIBRATION_CHANGED, &evt, sizeof(evt), 0);
+        ESP_LOGI(TAG, "command SET HUM WARN %u %%RH", (unsigned)command->brightness);
         break;
 
     case PAPILLON_BLE_CMD_START_OTA:
@@ -1067,20 +596,6 @@ static void render_task(void *arg)
     }
 }
 
-static void sensor_task(void *arg)
-{
-    (void)arg;
-
-    while (true) {
-        esp_task_wdt_reset();
-        vTaskDelay(pdMS_TO_TICKS(SENSOR_INTERVAL_MS));
-        read_sensor();
-        /* Battery sampling is throttled inside the module; this only gives it
-         * a cheap place to run on a task that already wakes periodically. */
-        papillon_battery_tick();
-    }
-}
-
 static void notify_task(void *arg)
 {
     (void)arg;
@@ -1132,9 +647,9 @@ static void report_task_health(void)
         ESP_LOGI(TAG, "battery=unknown (monitor disabled or not wired)");
     }
 
-    if (s_sensor_available) {
-        ESP_LOGI(TAG, "sensor healthy=%s failures=%lu", hdc1080_is_healthy() ? "yes" : "no",
-                 (unsigned long)hdc1080_failure_count());
+    if (papillon_sensor_is_available()) {
+        ESP_LOGI(TAG, "sensor healthy=%s failures=%lu", papillon_sensor_is_healthy() ? "yes" : "no",
+                 (unsigned long)papillon_sensor_failure_count());
     }
 }
 
@@ -1153,7 +668,7 @@ static bool boot_self_test_passed(void)
         ESP_LOGE(TAG, "boot self-test failed: required task missing");
         return false;
     }
-    if (s_sensor_available && !hdc1080_is_healthy()) {
+    if (papillon_sensor_is_available() && !papillon_sensor_is_healthy()) {
         ESP_LOGW(TAG, "boot self-test: HDC1080 unhealthy; sensor is optional");
     }
     if (esp_get_free_heap_size() < 20 * 1024) {
@@ -1357,12 +872,10 @@ void app_main(void)
     ESP_ERROR_CHECK(butterfly_leds_init());
     ESP_ERROR_CHECK(papillon_ble_init(command_cb, NULL));
     papillon_ble_init_wifi_cred_cb(wifi_cred_received_cb, NULL);
-    ESP_ERROR_CHECK(load_calibration_offsets());
 
-    /* Persistence task: async NVS writes behind a dirty flag so BLE
-     * commands and status notifies never wait for flash commits. */
-    BaseType_t persistence_rc = xTaskCreate(persistence_task, "persist", 2048, NULL, 2, &s_persist_task_handle);
-    ESP_ERROR_CHECK(persistence_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+    ESP_ERROR_CHECK(papillon_sensor_init());
+    ESP_ERROR_CHECK(papillon_persistence_init());
+    ESP_ERROR_CHECK(papillon_persistence_start(&s_persist_task_handle));
 
     /* ESP-NOW group control is disabled for now — it will be wired up
      * together with the papillon_nest control terminal. The wave effect's
@@ -1370,26 +883,12 @@ void app_main(void)
      * WAVE command still produces a non-trivial sweep. */
     init_wave_phase();
 
-    esp_err_t sensor_ret = hdc1080_init();
-    if (sensor_ret == ESP_OK) {
-        s_sensor_available = true;
+    if (papillon_sensor_is_available()) {
         ESP_LOGI(TAG, "HDC1080 ready on SDA GPIO%d, SCL GPIO%d", BOARD_HDC1080_I2C_SDA_GPIO,
                  BOARD_HDC1080_I2C_SCL_GPIO);
-        read_sensor();
-    } else {
-        ESP_LOGW(TAG, "HDC1080 unavailable: %s", esp_err_to_name(sensor_ret));
+        papillon_sensor_poll_once();
     }
-
-    /* After the first sensor read the filter has a real estimate; publish
-     * SENSOR_READY so any listener can refresh derived state. */
-    if (s_sensor_filter_ready) {
-        papillon_sensor_ready_t evt = {
-            .temperature_c_x100 = sample_temperature_x100(),
-            .humidity_percent_x100 = sample_humidity_x100(),
-            .filter_ready = true,
-        };
-        esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_SENSOR_READY, &evt, sizeof(evt), 0);
-    }
+    papillon_sensor_publish_ready();
 
     render_current_mode();
     notify_status();
@@ -1401,8 +900,7 @@ void app_main(void)
     ESP_ERROR_CHECK(cmd_rc == pdTRUE ? ESP_OK : ESP_FAIL);
     BaseType_t render_rc = xTaskCreate(render_task, "render", 4096, NULL, 4, &s_render_task_handle);
     ESP_ERROR_CHECK(render_rc == pdTRUE ? ESP_OK : ESP_FAIL);
-    BaseType_t sensor_rc = xTaskCreate(sensor_task, "sensor", 2048, NULL, 2, &s_sensor_task_handle);
-    ESP_ERROR_CHECK(sensor_rc == pdTRUE ? ESP_OK : ESP_FAIL);
+    ESP_ERROR_CHECK(papillon_sensor_start(&s_sensor_task_handle));
     BaseType_t notify_rc = xTaskCreate(notify_task, "notify", 2048, NULL, 2, &s_notify_task_handle);
     ESP_ERROR_CHECK(notify_rc == pdTRUE ? ESP_OK : ESP_FAIL);
     BaseType_t idle_rc = xTaskCreate(idle_task, "idle", 1024, NULL, 1, &s_idle_task_handle);

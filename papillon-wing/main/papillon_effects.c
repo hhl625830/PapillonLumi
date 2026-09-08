@@ -19,6 +19,7 @@
 #include "esp_mac.h"
 #include "esp_timer.h"
 #include "papillon_events.h"
+#include "papillon_sensor.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "papillon_fx";
@@ -30,10 +31,10 @@ static const char *TAG = "papillon_fx";
 extern papillon_ble_mode_t s_mode;
 extern rgb_t s_color;
 extern uint8_t s_brightness;
-extern int16_t sample_temperature_x100(void);
-extern uint16_t sample_humidity_x100(void);
-extern bool temperature_warning_active(void);
-extern bool humidity_warning_active(void);
+
+
+
+
 
 /* ---------------------------------------------------------------------------
  * Timing / layout constants (render-only)
@@ -308,8 +309,8 @@ void update_env_alert_state(void)
         .fast_flash = env_alert_fast_flash_active(),
     };
 
-    update_env_alert(&s_temperature_alert, temperature_warning_active(), "temperature", now);
-    update_env_alert(&s_humidity_alert, humidity_warning_active(), "humidity", now);
+    update_env_alert(&s_temperature_alert, papillon_sensor_temperature_warning_active(), "temperature", now);
+    update_env_alert(&s_humidity_alert, papillon_sensor_humidity_warning_active(), "humidity", now);
 
     papillon_env_alert_changed_t after = {
         .temperature_active = s_temperature_alert.active,
@@ -836,12 +837,12 @@ bool set_env_color_stop(env_color_stop_target_t which, uint8_t index, int16_t up
 
 static rgb_t temperature_alert_color(void)
 {
-    return color_for_stops(s_temperature_color_stops, sample_temperature_x100());
+    return color_for_stops(s_temperature_color_stops, papillon_sensor_temperature_x100());
 }
 
 static rgb_t humidity_alert_color(void)
 {
-    return color_for_stops(s_humidity_color_stops, (int16_t)sample_humidity_x100());
+    return color_for_stops(s_humidity_color_stops, (int16_t)papillon_sensor_humidity_x100());
 }
 
 static void fill_alert_side(rgb_t group[BOARD_WS2812_LEDS_PER_GROUP], rgb_t color, uint8_t intensity)
