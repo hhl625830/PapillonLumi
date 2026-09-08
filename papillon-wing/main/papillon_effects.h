@@ -1,17 +1,13 @@
 /* Papillon effect renderer.
  *
- * Owns the WS2812 frame buffers (s_group_a / s_group_b) and every
- * animation's phase state. app_main owns mode / color / brightness
- * (written by the command task) and exposes them to the renderer via
- * externs — the same linkage pattern papillon_state.c already uses. The
- * renderer is a pure consumer of those inputs.
+ * Owns the WS2812 frame buffers and every animation's phase state. Runtime
+ * mode/color/brightness are consumed through papillon_runtime snapshots rather
+ * than cross-module extern variables.
  *
- * Linkage note: s_current_led_a / s_current_led_b are defined here (not in
- * app_main.c) because the renderer is their sole writer. papillon_state.c
- * reads them through its existing extern, so no change is needed there.
- * s_sun_transition_start_us is likewise defined here (written by
- * reset_effect_phase / render_sun_frame) and read by app_main's
- * check_sun_effect_timeout(). */
+ * Linkage note: s_current_led_a / s_current_led_b are now renderer-private
+ * (static) state — every external reader goes through
+ * papillon_effects_current_leds(). s_sun_transition_start_us is still
+ * exported because app_main's timeout policy reads it directly. */
 
 #pragma once
 
@@ -36,8 +32,7 @@ extern "C" {
 
 /* Highlighted LED per wing, or 0xff when none. Read by
  * papillon_state_snapshot(); written only by the renderer. */
-extern uint8_t s_current_led_a;
-extern uint8_t s_current_led_b;
+void papillon_effects_current_leds(uint8_t *led_a, uint8_t *led_b);
 
 /* Wall-clock start of the current sunrise/sunset ramp, in microseconds.
  * Read by app_main's check_sun_effect_timeout(). */

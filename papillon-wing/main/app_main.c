@@ -22,6 +22,7 @@
 #include "papillon_events.h"
 #include "papillon_flash_guard.h"
 #include "papillon_persistence.h"
+#include "papillon_runtime.h"
 #include "papillon_sensor.h"
 #include "papillon_ota.h"
 #include "papillon_pm.h"
@@ -96,16 +97,10 @@ static void check_sun_effect_timeout(void);
  * protocol/domain boundary. Every external consumer must go through
  * papillon_state_snapshot() or the renderer API — do not access these
  * from new code. */
-papillon_ble_mode_t s_mode = PAPILLON_BLE_MODE_DEFAULT;
-rgb_t s_color = { .r = 255, .g = 255, .b = 255 };
-uint8_t s_brightness = 255;
-static uint32_t s_idle_elapsed_ms;
 static int64_t s_last_command_received_us;
-static bool s_ota_in_progress;
 /* Bitfield reported to the phone via the status packet (PAPILLON_BLE_WIFI_STATUS_*).
  * Non-static so papillon_state_snapshot() can read it. Tells the user whether the
  * butterfly's network was configured successfully without reading the serial log. */
-uint8_t s_wifi_status = 0;
 uint8_t status_flags(void)
 {
     papillon_sensor_snapshot_t sensor = {0};
@@ -139,10 +134,10 @@ static void wifi_cred_received_cb(bool received_ok, void *ctx)
     (void)ctx;
 
     if (received_ok) {
-        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_CRED_RECEIVED;
+        papillon_runtime_set_wifi_status_bits(PAPILLON_BLE_WIFI_STATUS_CRED_RECEIVED);
         ESP_LOGI(TAG, "Wi-Fi credentials received OK — flagging for phone");
     } else {
-        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_ERROR;
+        papillon_runtime_set_wifi_status_bits(PAPILLON_BLE_WIFI_STATUS_ERROR);
         ESP_LOGW(TAG, "Wi-Fi credentials malformed — flagging error for phone");
     }
     notify_status();
@@ -157,6 +152,12 @@ static void print_status(void)
     papillon_sensor_snapshot_t sensor = {0};
     papillon_sensor_snapshot(&sensor);
 
+    /* Highlighted LEDs are renderer-owned state; read them through the effect
+     * API instead of reaching into the globals. */
+    uint8_t current_led_a = 0;
+    uint8_t current_led_b = 0;
+    papillon_effects_current_leds(&current_led_a, &current_led_b);
+
     if (sensor.filter_ready) {
         ESP_LOGD(TAG,
                  "status raw=%.2f C %.2f %%RH filtered=%.2f C %.2f %%RH calibrated=%.2f C %.2f %%RH offsets=%+.2f C %+.2f %%RH last_read=%s mode=%u brightness=%u ledA=%u ledB=%u env_warn=temp:%s hum:%s alert=temp:%s hum:%s fast:%s flags=0x%02x",
@@ -165,8 +166,9 @@ static void print_status(void)
                  sensor.calibrated.temperature_c, sensor.calibrated.humidity_percent,
                  (float)sensor.calibration.temperature_offset_x100 / 100.0f,
                  (float)sensor.calibration.humidity_offset_x100 / 100.0f,
-                 sensor.read_ok ? "ok" : "failed", (unsigned)s_mode, (unsigned)s_brightness,
-                 (unsigned)s_current_led_a, (unsigned)s_current_led_b,
+                 sensor.read_ok ? "ok" : "failed", (unsigned)papillon_runtime_get_mode(),
+                 (unsigned)papillon_runtime_get_brightness(),
+                 (unsigned)current_led_a, (unsigned)current_led_b,
                  papillon_sensor_temperature_warning_active() ? "yes" : "no",
                  papillon_sensor_humidity_warning_active() ? "yes" : "no",
                  temp_alert ? "yes" : "no", hum_alert ? "yes" : "no", fast_flash ? "yes" : "no",
@@ -174,7 +176,8 @@ static void print_status(void)
     } else {
         ESP_LOGD(TAG,
                  "status sensor=unavailable mode=%u brightness=%u ledA=%u ledB=%u env_warn=temp:%s hum:%s alert=temp:%s hum:%s fast:%s flags=0x%02x",
-                 (unsigned)s_mode, (unsigned)s_brightness, (unsigned)s_current_led_a, (unsigned)s_current_led_b,
+                 (unsigned)papillon_runtime_get_mode(), (unsigned)papillon_runtime_get_brightness(),
+                 (unsigned)current_led_a, (unsigned)current_led_b,
                  papillon_sensor_temperature_warning_active() ? "yes" : "no",
                  papillon_sensor_humidity_warning_active() ? "yes" : "no",
                  temp_alert ? "yes" : "no", hum_alert ? "yes" : "no", fast_flash ? "yes" : "no",
@@ -196,12 +199,13 @@ static bool planet_mode_for_command(papillon_ble_command_id_t command_id, papill
 
 static void set_mode(papillon_ble_mode_t mode)
 {
-    if (s_mode != mode) {
-        ESP_LOGI(TAG, "mode changed: %u -> %u", (unsigned)s_mode, (unsigned)mode);
+    papillon_ble_mode_t old_mode = papillon_runtime_get_mode();
+    if (old_mode != mode) {
+        ESP_LOGI(TAG, "mode changed: %u -> %u", (unsigned)old_mode, (unsigned)mode);
         papillon_mode_changed_t evt = { .mode = (uint8_t)mode };
         esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_MODE_CHANGED, &evt, sizeof(evt), 0);
     }
-    s_mode = mode;
+    papillon_runtime_set_mode(mode);
     reset_effect_phase();
 }
 
@@ -217,7 +221,7 @@ static void handle_command(const papillon_ble_command_t *command)
         break;
 
     case PAPILLON_BLE_CMD_FULL_WHITE:
-        s_color = (rgb_t) { .r = 255, .g = 255, .b = 255 };
+        papillon_runtime_set_color((rgb_t) { .r = 255, .g = 255, .b = 255 });
         set_mode(PAPILLON_BLE_MODE_FULL);
         ESP_LOGI(TAG, "command FULL WHITE");
         break;
@@ -233,22 +237,23 @@ static void handle_command(const papillon_ble_command_t *command)
         break;
 
     case PAPILLON_BLE_CMD_SET_COLOR:
-        s_color = (rgb_t) { .r = command->r, .g = command->g, .b = command->b };
+        papillon_runtime_set_color((rgb_t) { .r = command->r, .g = command->g, .b = command->b });
         set_mode(PAPILLON_BLE_MODE_FULL);
         {
-            papillon_color_changed_t evt = { .r = s_color.r, .g = s_color.g, .b = s_color.b };
+            rgb_t color = papillon_runtime_get_color();
+            papillon_color_changed_t evt = { .r = color.r, .g = color.g, .b = color.b };
             esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_COLOR_CHANGED, &evt, sizeof(evt), 0);
         }
         ESP_LOGI(TAG, "command SET COLOR r=%u g=%u b=%u", command->r, command->g, command->b);
         break;
 
     case PAPILLON_BLE_CMD_SET_BRIGHTNESS:
-        s_brightness = command->brightness;
+        papillon_runtime_set_brightness(command->brightness);
         {
-            papillon_brightness_changed_t evt = { .brightness = s_brightness };
+            papillon_brightness_changed_t evt = { .brightness = papillon_runtime_get_brightness() };
             esp_event_post(PAPILLON_EVENT_BASE, PAPILLON_EVENT_BRIGHTNESS_CHANGED, &evt, sizeof(evt), 0);
         }
-        ESP_LOGI(TAG, "command SET BRIGHTNESS %u", s_brightness);
+        ESP_LOGI(TAG, "command SET BRIGHTNESS %u", (unsigned)papillon_runtime_get_brightness());
         break;
 
     case PAPILLON_BLE_CMD_REQUEST_STATUS:
@@ -432,7 +437,7 @@ static void handle_command(const papillon_ble_command_t *command)
 
     case PAPILLON_BLE_CMD_START_OTA:
         ESP_LOGI(TAG, "command START OTA");
-        if (s_ota_in_progress) {
+        if (papillon_runtime_is_ota_in_progress()) {
             ack_status = PAPILLON_BLE_ACK_NOT_READY;
         } else if (!papillon_ota_configured()) {
             ack_status = PAPILLON_BLE_ACK_NOT_READY;
@@ -446,12 +451,15 @@ static void handle_command(const papillon_ble_command_t *command)
             ESP_LOGW(TAG, "OTA rejected: battery %d%% is below the %d%% floor", papillon_battery_percent(),
                      CONFIG_PAPILLON_BATTERY_OTA_MIN_PERCENT);
         } else {
-            s_ota_in_progress = true;
+            if (!papillon_runtime_try_begin_ota()) {
+                ack_status = PAPILLON_BLE_ACK_NOT_READY;
+                break;
+            }
             /* OTA runs on its own large-stack task so the blocking download
              * never stalls the command / render paths. */
             BaseType_t ota_rc = xTaskCreate(ota_task, "ota", 10240, NULL, 3, NULL);
             if (ota_rc != pdTRUE) {
-                s_ota_in_progress = false;
+                papillon_runtime_end_ota();
                 ack_status = PAPILLON_BLE_ACK_NOT_READY;
                 ESP_LOGE(TAG, "failed to spawn OTA task");
             }
@@ -501,23 +509,7 @@ static void update_idle_mode(void)
 {
     /* BLE 连接意味着小程序正在使用设备,禁用 idle timeout,避免固件自动切回
      * 呼吸灯与小程序 UI 不同步。仅当手机完全断开后才允许 idle 回退。 */
-    if (papillon_ble_is_connected()) {
-        s_idle_elapsed_ms = 0;
-        return;
-    }
-
-    if (s_mode == PAPILLON_BLE_MODE_DEFAULT ||
-        s_mode == PAPILLON_BLE_MODE_SUNRISE ||
-        s_mode == PAPILLON_BLE_MODE_SUNSET) {
-        s_idle_elapsed_ms = 0;
-        return;
-    }
-
-    if (s_idle_elapsed_ms < IDLE_DEFAULT_TIMEOUT_MS) {
-        s_idle_elapsed_ms += LOOP_TICK_MS;
-    }
-
-    if (s_idle_elapsed_ms >= IDLE_DEFAULT_TIMEOUT_MS) {
+    if (papillon_runtime_idle_tick(LOOP_TICK_MS, IDLE_DEFAULT_TIMEOUT_MS, papillon_ble_is_connected())) {
         ESP_LOGI(TAG, "idle timeout reached, enter default breathing mode");
         set_mode(PAPILLON_BLE_MODE_DEFAULT);
         render_current_mode();
@@ -527,7 +519,8 @@ static void update_idle_mode(void)
 
 static void check_sun_effect_timeout(void)
 {
-    if (s_mode != PAPILLON_BLE_MODE_SUNRISE && s_mode != PAPILLON_BLE_MODE_SUNSET) {
+    papillon_ble_mode_t mode = papillon_runtime_get_mode();
+    if (mode != PAPILLON_BLE_MODE_SUNRISE && mode != PAPILLON_BLE_MODE_SUNSET) {
         return;
     }
 
@@ -568,7 +561,7 @@ static void cmd_task(void *arg)
             esp_task_wdt_reset();
             /* Any incoming command from BLE/ESP-NOW resets the idle timer
              * so the device stays on the user-selected mode while in use. */
-            s_idle_elapsed_ms = 0;
+            papillon_runtime_reset_idle();
             handle_command(&command);
         }
         /* Feed the watchdog while idle in the queue so a peer that stops
@@ -775,20 +768,20 @@ static void ota_task(void *arg)
     ESP_LOGI(TAG, "OTA: using Wi-Fi \"%s\"", ssid);
     esp_err_t save_rc = papillon_wifi_save_credentials(ssid, password);
     if (save_rc == ESP_OK) {
-        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_CRED_SAVED;
+        papillon_runtime_set_wifi_status_bits(PAPILLON_BLE_WIFI_STATUS_CRED_SAVED);
     } else {
         ESP_LOGW(TAG, "Wi-Fi credentials save failed: %s", esp_err_to_name(save_rc));
     }
 
     esp_err_t ret = papillon_wifi_connect(ssid, password, CONFIG_PAPILLON_OTA_WIFI_CONNECT_TIMEOUT_MS);
     if (ret == ESP_OK) {
-        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_CONNECTED;
+        papillon_runtime_set_wifi_status_bits(PAPILLON_BLE_WIFI_STATUS_CONNECTED);
         notify_status();
         /* Success reboots; failure returns for cleanup. */
         ret = papillon_ota_start(CONFIG_PAPILLON_OTA_URL);
         (void)papillon_wifi_disconnect();
     } else {
-        s_wifi_status |= PAPILLON_BLE_WIFI_STATUS_ERROR;
+        papillon_runtime_set_wifi_status_bits(PAPILLON_BLE_WIFI_STATUS_ERROR);
         notify_status();
         ESP_LOGE(TAG, "OTA aborted: Wi-Fi connect failed: %s", esp_err_to_name(ret));
     }
@@ -808,7 +801,7 @@ done:
     if (s_sys_events != NULL) {
         xEventGroupClearBits(s_sys_events, SYS_EVT_OTA_BUSY);
     }
-    s_ota_in_progress = false;
+    papillon_runtime_end_ota();
     vTaskDelete(NULL);
 }
 
@@ -856,6 +849,7 @@ void app_main(void)
      * every RMT / I2C / flash transfer from here on runs under its PM lock. */
     ESP_ERROR_CHECK_WITHOUT_ABORT(papillon_pm_init());
     ESP_ERROR_CHECK(papillon_flash_guard_init());
+    papillon_runtime_init();
     ESP_ERROR_CHECK(papillon_events_init());
 
     /* Optional: no-op when PAPILLON_BATTERY_ENABLE is not set. */

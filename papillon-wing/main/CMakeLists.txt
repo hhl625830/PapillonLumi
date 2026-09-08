@@ -16,6 +16,7 @@ idf_component_register(
         "papillon_ota.c"
         "papillon_pm.c"
         "papillon_persistence.c"
+        "papillon_runtime.c"
         "papillon_sensor.c"
         "papillon_state.c"
         "papillon_wifi.c"

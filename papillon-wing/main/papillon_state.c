@@ -16,16 +16,10 @@
 
 #include "papillon_battery.h"
 #include "papillon_sensor.h"
+#include "papillon_runtime.h"
+#include "papillon_effects.h"
 #include "papillon_ble.h"
 #include "sdkconfig.h"
-
-/* Runtime state remains owned by app_main.c; sensor state is accessed only
- * through the sensor module API. */
-extern papillon_ble_mode_t s_mode;
-extern uint8_t s_brightness;
-extern uint8_t s_current_led_a;
-extern uint8_t s_current_led_b;
-extern uint8_t s_wifi_status;     /* PAPILLON_BLE_WIFI_STATUS_* bitfield */
 
 extern uint8_t status_flags(void);
 extern uint8_t env_alert_flags(void);
@@ -46,21 +40,25 @@ static uint8_t battery_percent_byte(void)
 
 papillon_ble_status_t papillon_state_snapshot(void)
 {
+    papillon_runtime_snapshot_t runtime = papillon_runtime_snapshot();
+    uint8_t current_led_a = 0xFF;
+    uint8_t current_led_b = 0xFF;
+    papillon_effects_current_leds(&current_led_a, &current_led_b);
     papillon_sensor_calibration_t calibration;
     papillon_sensor_get_calibration(&calibration);
 
     return (papillon_ble_status_t) {
-        .mode = s_mode,
-        .brightness = s_brightness,
-        .current_led_a = s_current_led_a,
-        .current_led_b = s_current_led_b,
+        .mode = runtime.mode,
+        .brightness = runtime.brightness,
+        .current_led_a = current_led_a,
+        .current_led_b = current_led_b,
         .temperature_c_x100 = papillon_sensor_temperature_x100(),
         .humidity_percent_x100 = papillon_sensor_humidity_x100(),
         .flags = status_flags(),
         .temperature_offset_x100 = calibration.temperature_offset_x100,
         .humidity_offset_x100 = calibration.humidity_offset_x100,
         .env_alert_flags = env_alert_flags(),
-        .wifi_status = s_wifi_status,
+        .wifi_status = runtime.wifi_status,
         .fw_major = CONFIG_PAPILLON_FIRMWARE_VERSION_MAJOR,
         .fw_minor = CONFIG_PAPILLON_FIRMWARE_VERSION_MINOR,
         .fw_patch = CONFIG_PAPILLON_FIRMWARE_VERSION_PATCH,

@@ -20,19 +20,32 @@
 #include "esp_timer.h"
 #include "papillon_events.h"
 #include "papillon_sensor.h"
+#include "papillon_runtime.h"
 #include "sdkconfig.h"
+
+/* Sentinel for "no highlighted LED". Hoisted here because s_current_led_a/b
+ * are initialised with it at the top of this file, above the render-only
+ * constant block where it used to live. */
+#define INVALID_LED_INDEX 0xff
 
 static const char *TAG = "papillon_fx";
 
-/* ---------------------------------------------------------------------------
- * Externs from app_main.c (transitional, same pattern as papillon_state.c).
- * These are owned by the command task; the renderer only reads them.
- * ------------------------------------------------------------------------ */
-extern papillon_ble_mode_t s_mode;
-extern rgb_t s_color;
-extern uint8_t s_brightness;
+/* Highlighted LED per wing, or INVALID_LED_INDEX when none. These are written
+ * by the renderers below, but the accessor has to sit above them, so the
+ * definitions live here rather than in the state block further down. Read
+ * externally through papillon_effects_current_leds(). */
+static uint8_t s_current_led_a = INVALID_LED_INDEX;
+static uint8_t s_current_led_b = INVALID_LED_INDEX;
 
-
+void papillon_effects_current_leds(uint8_t *led_a, uint8_t *led_b)
+{
+    if (led_a) {
+        *led_a = s_current_led_a;
+    }
+    if (led_b) {
+        *led_b = s_current_led_b;
+    }
+}
 
 
 
@@ -50,7 +63,6 @@ extern uint8_t s_brightness;
 #define DEFAULT_BREATH_HALF_FRAMES (DEFAULT_BREATH_FRAMES / 2)
 #define DEFAULT_BREATH_MIN_VALUE 32
 #define DEFAULT_BREATH_MAX_VALUE 255
-#define INVALID_LED_INDEX 0xff
 
 /* Music 律动 (nest -> butterfly over ESP-NOW). */
 #define MUSIC_FRAME_MS 40
@@ -117,8 +129,6 @@ static const rgb_t s_planet_colors[] = {
  * ------------------------------------------------------------------------ */
 static rgb_t s_group_a[BOARD_WS2812_LEDS_PER_GROUP];
 static rgb_t s_group_b[BOARD_WS2812_LEDS_PER_GROUP];
-uint8_t s_current_led_a = INVALID_LED_INDEX;
-uint8_t s_current_led_b = INVALID_LED_INDEX;
 /* Tracks whether the strips are already latched to all-black. WS2812 stores
  * its last frame, so in OFF mode we only need to push the black frame once;
  * re-rendering it every tick just keeps the RMT bus busy for nothing. */
@@ -173,9 +183,9 @@ static void clear_groups(void)
 
 static rgb_t apply_app_brightness(rgb_t color)
 {
-    color.r = (uint16_t)color.r * s_brightness / 255;
-    color.g = (uint16_t)color.g * s_brightness / 255;
-    color.b = (uint16_t)color.b * s_brightness / 255;
+    color.r = (uint16_t)color.r * papillon_runtime_get_brightness() / 255;
+    color.g = (uint16_t)color.g * papillon_runtime_get_brightness() / 255;
+    color.b = (uint16_t)color.b * papillon_runtime_get_brightness() / 255;
     return color;
 }
 
@@ -348,7 +358,7 @@ static void render_scan_frame(void)
 {
     clear_groups();
 
-    rgb_t color = apply_app_brightness(s_color);
+    rgb_t color = apply_app_brightness(papillon_runtime_get_color());
     s_group_a[s_scan_index] = color;
     s_group_b[s_scan_index] = color;
     s_current_led_a = s_scan_index;
@@ -377,8 +387,8 @@ static void render_complementary_frame(void)
 {
     /* Wing A shows the chosen colour, wing B its RGB complement. Static, so
      * it shares the FULL mode's re-render cadence. */
-    rgb_t color_a = apply_app_brightness(s_color);
-    rgb_t color_b = apply_app_brightness(complementary_color(s_color));
+    rgb_t color_a = apply_app_brightness(papillon_runtime_get_color());
+    rgb_t color_b = apply_app_brightness(complementary_color(papillon_runtime_get_color()));
 
     for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
         s_group_a[i] = color_a;
@@ -583,7 +593,7 @@ static void render_wave_frame(void)
 
     for (uint8_t i = 0; i <= WAVE_TAIL_LEN; ++i) {
         uint8_t value = 255 - (uint16_t)i * (255 - WAVE_TAIL_MIN) / WAVE_TAIL_LEN;
-        rgb_t color = apply_app_brightness(scale_rgb_value(s_color, value));
+        rgb_t color = apply_app_brightness(scale_rgb_value(papillon_runtime_get_color(), value));
         uint8_t idx = (uint8_t)((head + BOARD_WS2812_LEDS_PER_GROUP - i) % BOARD_WS2812_LEDS_PER_GROUP);
         s_group_a[idx] = color;
         s_group_b[idx] = color;
@@ -725,7 +735,7 @@ static void render_planet_frame(void)
     static const uint8_t s_planet_speed[] = { 5, 4, 3, 4, 2, 2, 3, 2, 1 };
     static const uint8_t s_planet_tail[] = { 2, 3, 4, 3, 5, 5, 4, 5, 3 };
 
-    uint8_t planet = planet_index_for_mode(s_mode);
+    uint8_t planet = planet_index_for_mode(papillon_runtime_get_mode());
     uint8_t wave = triangle_wave_u8(s_planet_frame + planet * 7, 64);
     uint8_t floor = s_planet_breath_min[planet];
     uint8_t ceiling = s_planet_breath_max[planet];
@@ -785,7 +795,7 @@ static void render_default_frame(void)
  * ------------------------------------------------------------------------ */
 static uint8_t alert_brightness(void)
 {
-    return s_brightness < 96 ? 96 : s_brightness;
+    return papillon_runtime_get_brightness() < 96 ? 96 : papillon_runtime_get_brightness();
 }
 
 static uint8_t alert_intensity_for(const env_alert_state_t *alert)
@@ -892,7 +902,7 @@ static uint32_t base_frame_interval_ms(void)
         return ENV_ALERT_FRAME_MS;
     }
 
-    switch (s_mode) {
+    switch (papillon_runtime_get_mode()) {
     case PAPILLON_BLE_MODE_SCAN:
         return SCAN_FRAME_MS;
     case PAPILLON_BLE_MODE_RAINBOW:
@@ -980,7 +990,7 @@ void render_current_mode(void)
         return;
     }
 
-    switch (s_mode) {
+    switch (papillon_runtime_get_mode()) {
     case PAPILLON_BLE_MODE_OFF:
         /* Strips latch the last frame, so a single black push is enough to
          * keep them dark. Skip the RMT transfer on every subsequent tick. */
@@ -992,7 +1002,7 @@ void render_current_mode(void)
         return;
 
     case PAPILLON_BLE_MODE_FULL:
-        fill_groups(s_color);
+        fill_groups(papillon_runtime_get_color());
         break;
 
     case PAPILLON_BLE_MODE_SCAN:
