@@ -318,6 +318,7 @@ static void handle_command(const papillon_ble_command_t *command)
         set_mode(PAPILLON_BLE_MODE_METEOR);
         ESP_LOGI(TAG, "command METEOR");
         break;
+
     case PAPILLON_BLE_CMD_SET_TEMPERATURE_OFFSET:
         if (papillon_sensor_set_temperature_offset_x100(command->value_x100) != ESP_OK) {
             ack_status = PAPILLON_BLE_ACK_RANGE_ERR;
@@ -525,11 +526,12 @@ static void check_sun_effect_timeout(void)
     }
 
     int64_t elapsed_us = esp_timer_get_time() - s_sun_transition_start_us;
-    if (elapsed_us < (int64_t)CONFIG_PAPILLON_SUN_DURATION_MS * 1000LL) {
+    uint32_t duration_ms = papillon_sun_effect_duration_ms(mode);
+    if (elapsed_us < (int64_t)duration_ms * 1000LL) {
         return;
     }
 
-    ESP_LOGI(TAG, "sun effect finished after %u ms, enter default mode", (unsigned)CONFIG_PAPILLON_SUN_DURATION_MS);
+    ESP_LOGI(TAG, "sun effect finished after %u ms, enter default mode", (unsigned)duration_ms);
     set_mode(PAPILLON_BLE_MODE_DEFAULT);
     render_current_mode();
     notify_status();

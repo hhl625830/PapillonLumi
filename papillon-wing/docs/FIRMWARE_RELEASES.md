@@ -6,6 +6,256 @@
 ---
 
 ## 发版历史
+### v1.3.0  (version_code = 63)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `36cf8c32fe8cfd362f80edcd0470454441372c5faa8f34b14c0d60fb8ac30e47`
+- **size:**   1365600 bytes
+- **build:**  `2026-09-09T23:37:03Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 62)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `47b6b07bbafc2db360de15182fdd438b3351cdd7dafdeb295dd66279a83f22f0`
+- **size:**   1365584 bytes
+- **build:**  `2026-09-09T15:28:07Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 61)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `229f28acd3190657a07ff01265c1c3bfd01e07fb4adb801bdd2360418666c386`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T14:02:19Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 60)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `c4fd13175dfaf6886e24aafd6917f8c0b1e9ad058de1563850dd55cc5f879659`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T13:56:15Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 59)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `ed9dc62d89cbfff833b3645f60990b3cae72e7c8014459d4705449db6565a8e8`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T13:19:35Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 58)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `2bc4f780b96cfac0e4f932aea44699751e5e272beee7aa7e23398ffc8b17a022`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T13:09:03Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 57)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `1d073ccf73f42fcb6b0ee6eeb2a1290c121b7fa6e0eb4d34d44ba1170f1699da`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T13:03:54Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 56)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `cacecf328079eb7f221e994cd07e1da93f527578a5017b97771042aab76f5f1b`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T12:55:33Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 55)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `6875ce8e46611461eae8d3ccef9670cac96f07d0e8f6f2bd5bd4f6dcce9eb10b`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T12:48:21Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 54)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `a126b633455d2b80cc5aa26e83d23cb7608d1c3784573adb8c4bd22fb22aacaf`
+- **size:**   1367328 bytes
+- **build:**  `2026-09-09T12:28:44Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 53)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `426409da850ebecb2e488955e94636d9c4ca0feb6da3b098c2cb2e85114b44c2`
+- **size:**   1369104 bytes
+- **build:**  `2026-09-09T11:59:13Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 52)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `e6f3df95f1b85df5f09b9dda1e4062fe78e0a31db1413b2d4592483abc764bd0`
+- **size:**   1369104 bytes
+- **build:**  `2026-09-09T11:55:54Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 51)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `aa672db5295536ce3fec62c3ec167843605b00d26d576fe951b9d390d26bc17e`
+- **size:**   1369104 bytes
+- **build:**  `2026-09-09T11:50:31Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 50)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `4812145d7d6133157433c0c500ae29054e5fbf291768e81fd4cd22ec3dec7180`
+- **size:**   1369104 bytes
+- **build:**  `2026-09-09T11:42:54Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 49)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `59fec0adb8e57744f575801ce3255398b3656a86444825b6781c8e4da719e91e`
+- **size:**   1369104 bytes
+- **build:**  `2026-09-09T11:28:55Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 48)  ·  2026-09-09
+
+- **git:**    `cc1340eb`
+- **SHA256:** `fba607f2debb8f479dc4acc96d435083c62d3daec2ee4891d5b9d0be2a705ea5`
+- **size:**   1369104 bytes
+- **build:**  `2026-09-09T11:23:54Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 47)  ·  2026-09-08
+
+- **git:**    `cc1340eb`
+- **SHA256:** `c5a89cc196caddfa0ef7afc46e07f2cfae605c999de214bdfb17992c8c1949b3`
+- **size:**   1365584 bytes
+- **build:**  `2026-09-08T10:41:57Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 46)  ·  2026-09-08
+
+- **git:**    `cc1340eb`
+- **SHA256:** `c838a1a75c29fa488d12f01d80aa9a859926112803aa1890361db1c18dc3e3f7`
+- **size:**   1365472 bytes
+- **build:**  `2026-09-08T10:21:46Z` (UTC)
+
+**变更**
+
+- 本次构建未检测到新的 Git 提交，详细变更请结合 git 提交查看。
+
+---
+
+### v1.3.0  (version_code = 45)  ·  2026-09-08
+
+- **git:**    `cc1340eb`
+- **SHA256:** `234c8d497ddbc1fe6e84a14be800e33608b2e7af1cbd7f230d65cf39e7d6c9b2`
+- **size:**   1365472 bytes
+- **build:**  `2026-09-08T08:59:14Z` (UTC)
+
+**变更**
+
+- Runtime / State 解耦: 新增 `papillon_runtime.c/h`,设备状态经原子快照访问,移除跨模块 `extern` 全局 (cc1340e)
+- 修复 `papillon_effects.c`: `s_current_led_a/b` 定义在使用点之后且无前向声明 (DEBUG 日志级别下才暴露),改为 `static` 并上移; `INVALID_LED_INDEX` 宏提至文件顶部
+- 修复 `main/CMakeLists.txt`: SRCS 漏登 `hdc1080.c`、`papillon_device_info.c`,导致链接期 undefined reference
+- `app_main.c` `print_status()` 改走 `papillon_effects_current_leds()` API,不再直连全局
+
+---
+
 ### v1.2.1  (version_code = 44)  ·  2026-09-08
 
 - **git:**    `5aa19ece`

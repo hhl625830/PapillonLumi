@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export IDF_PATH="/Users/huhonglin/.espressif/v6.0.2/esp-idf"
-export IDF_PYTHON_CHECK_CONSTRAINTS=0
-export IDF_COMPONENT_MANAGER=0
+# IDF_PATH / python venv selection / PATH hygiene all live in the repo-root
+# scripts/_idf_env.sh, shared with papillon_nest and flash_v6_0_2.sh so the
+# toolchain bootstrap has exactly one definition.
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CCACHE_DIR="${PROJECT_DIR}/.ccache"
 
@@ -48,14 +48,10 @@ cat > "${PROJECT_DIR}/main/firmware_version.h" <<EOF
 EOF
 echo "firmware version: ${MAJOR}.${MINOR}.${PATCH} (build ${BUILD_NUM}, git ${GIT_SHA})"
 
-# Root-cause fix: the WorkBuddy Python shim injects sitecustomize via
-# PYTHONPATH, which makes idf.py's os.mkdir(build/log) FileExistsError get
-# misreported as PermissionError and crashes the build. Dropping PYTHONPATH
-# (and PYTHONSTARTUP) lets idf.py's own except FileExistsError: pass work.
-unset PYTHONPATH PYTHONSTARTUP
-unset IDF_PYTHON_ENV_PATH
+# Bootstraps IDF_PATH, pins IDF_PYTHON_ENV_PATH to the venv that actually
+# exists, drops the IDE's python shims, then sources export.sh.
+source "${PROJECT_DIR}/../scripts/_idf_env.sh"
 
-source "${IDF_PATH}/export.sh"
 cd "${PROJECT_DIR}"
 idf.py -B build_v6_0_2 build
 

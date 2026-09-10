@@ -52,6 +52,9 @@ void render_current_mode(void);
 /* Stretched animation cadence for the current mode, in ms. */
 uint32_t frame_interval_ms(void);
 
+/* Configured duration for the selected sunrise/sunset effect, in ms. */
+uint32_t papillon_sun_effect_duration_ms(papillon_ble_mode_t mode);
+
 /* Push a fresh music-energy sample (0-255) from the nest over ESP-NOW/BLE.
  * Pass 0 on entering MUSIC mode to reset the renderer's decay state. The
  * renderer decays energy to the floor when the stream stops. */

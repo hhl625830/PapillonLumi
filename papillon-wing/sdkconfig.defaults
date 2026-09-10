@@ -17,8 +17,9 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # Allow plain http:// OTA URLs for LAN testing; production uses https.
 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n
 
-# Sunrise/sunset colour-temperature ramp duration (default 5 minutes).
-CONFIG_PAPILLON_SUN_DURATION_MS=2700000
+# Sunrise/sunset effect durations: 15 minutes / 20 minutes.
+CONFIG_PAPILLON_SUNRISE_DURATION_MS=900000
+CONFIG_PAPILLON_SUNSET_DURATION_MS=1200000
 
 # ESP-NOW group control is disabled for now; it will be re-enabled together
 # with the papillon_nest control terminal. Wi-Fi stays enabled because OTA

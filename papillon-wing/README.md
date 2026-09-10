@@ -114,3 +114,56 @@ of DRAM statically, leaving ~173 KB of heap at runtime.
 - Environmental alerts fast-flash for 1 minute, then switch to light breathing until values return normal.
 - When temperature and humidity are both high, the left wing shows temperature and the right wing shows humidity.
 - The two blue LEDs blink at 1 Hz heartbeat after time sync.
+
+<svg viewBox="0 0 680 290" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
+<title>PAPILLON 固件版本号的来源与消费链路</title>
+<desc>sdkconfig 中三个 CONFIG_PAPILLON_FIRMWARE_VERSION_* 是唯一权威源。一条路径经构建脚本生成 firmware_version.h，产出 PAPILLON_FW_BUILD 与 PAPILLON_FW_VERSION_NAME；另一条经 IDF Kconfig 系统生成 sdkconfig.h 供代码直接引用。最终 BUILD 决定 BLE version_code 用于 OTA 判新，CONFIG 宏直接决定 BLE semver 字节，而 VERSION_NAME 字符串在固件内没有被任何代码消费。</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+
+<path d="M310 76 L212 108" fill="none" stroke="#888780" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M370 76 L468 108" fill="none" stroke="#888780" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M190 168 L148 204" fill="none" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M215 168 L342 204" fill="none" stroke="#B4B2A9" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<path d="M470 168 L552 204" fill="none" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+<rect x="140" y="20" width="400" height="56" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+<text x="340" y="39" text-anchor="middle" dominant-baseline="central" font-family="var(--font-sans)" font-size="14" font-weight="500" fill="#0C447C">sdkconfig — 唯一权威源</text>
+<text x="340" y="59" text-anchor="middle" dominant-baseline="central" font-family="var(--font-mono)" font-size="11" fill="#185FA5">CONFIG_PAPILLON_FIRMWARE_VERSION_MAJOR / MINOR / PATCH</text>
+
+<rect x="90" y="112" width="220" height="56" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="200" y="131" text-anchor="middle" dominant-baseline="central" font-family="var(--font-mono)" font-size="13" font-weight="500" fill="#2C2C2A">build_v6_0_2.sh</text>
+<text x="200" y="151" text-anchor="middle" dominant-baseline="central" font-family="var(--font-sans)" font-size="12" fill="#5F5E5A">生成 firmware_version.h</text>
+
+<rect x="370" y="112" width="220" height="56" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="480" y="131" text-anchor="middle" dominant-baseline="central" font-family="var(--font-sans)" font-size="13" font-weight="500" fill="#2C2C2A">IDF Kconfig 系统</text>
+<text x="480" y="151" text-anchor="middle" dominant-baseline="central" font-family="var(--font-sans)" font-size="12" fill="#5F5E5A">生成 sdkconfig.h 宏</text>
+
+<rect x="40" y="208" width="200" height="56" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="140" y="227" text-anchor="middle" dominant-baseline="central" font-family="var(--font-mono)" font-size="12" font-weight="500" fill="#2C2C2A">PAPILLON_FW_BUILD</text>
+<text x="140" y="247" text-anchor="middle" dominant-baseline="central" font-family="var(--font-sans)" font-size="12" fill="#5F5E5A">FW_VERSION[0..3] OTA 判新</text>
+
+<rect x="250" y="208" width="200" height="56" rx="8" fill="#F1EFE8" stroke="#B4B2A9" stroke-width="0.5" stroke-dasharray="4 3"/>
+<text x="350" y="227" text-anchor="middle" dominant-baseline="central" font-family="var(--font-mono)" font-size="11" font-weight="500" fill="#5F5E5A">PAPILLON_FW_VERSION_NAME</text>
+<text x="350" y="247" text-anchor="middle" dominant-baseline="central" font-family="var(--font-sans)" font-size="12" fill="#888780">固件内无消费点</text>
+
+<rect x="460" y="208" width="200" height="56" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+<text x="560" y="227" text-anchor="middle" dominant-baseline="central" font-family="var(--font-mono)" font-size="12" font-weight="500" fill="#2C2C2A">CONFIG_* 直接引用</text>
+<text x="560" y="247" text-anchor="middle" dominant-baseline="central" font-family="var(--font-sans)" font-size="12" fill="#5F5E5A">FW_VERSION[4..6] semver</text>
+</svg>
+
+CONFIG_PAPILLON_FIRMWARE_VERSION_MAJOR=1
+CONFIG_PAPILLON_FIRMWARE_VERSION_MINOR=3    ← 改这里 2→3
+CONFIG_PAPILLON_FIRMWARE_VERSION_PATCH=0    ← 改这里 1→0
+
+cd /Users/huhonglin/Documents/PapillonLumi/papillon-wing
+sed -i '' 's/^CONFIG_PAPILLON_FIRMWARE_VERSION_MINOR=.*/CONFIG_PAPILLON_FIRMWARE_VERSION_MINOR=3/' sdkconfig
+sed -i '' 's/^CONFIG_PAPILLON_FIRMWARE_VERSION_PATCH=.*/CONFIG_PAPILLON_FIRMWARE_VERSION_PATCH=0/' sdkconfig
+
+PAPILLON_FW_VERSION_NAME 这个宏在固件代码里没有任何使用点（只有个 #ifndef 兜底）。真正决定 BLE 上报 semver 字节的是 sdkconfig 那三个 CONFIG_*，它们被 papillon_ble.c 和 papillon_device_info.c 直接引用。所以你改完 sdkconfig，BLE 那边会跟着变 1.3.0，这点没问题——只是别指望靠改 firmware_version.h 里那个宏生效
+
+
+

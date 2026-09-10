@@ -251,6 +251,160 @@ const DEFAULT_FRAME_MS = 80
 const JELLYFISH_FRAME_MS = 90
 const AURORA_FRAME_MS = 100
 const METEOR_FRAME_MS = 70
+
+// AURORA_WANDER V2 复刻（与固件 render_aurora_wander_frame() 对齐）
+//   60s 无缝循环：12 个色相/亮度/光带关键帧 + 7 锚点亮度包络 + 10s 呼吸
+//   + 双频扰动 + 12s sway + 暖色窗左右错相。空间表 (r,y,zone) 与固件
+//   s_aurora_wing_pos[] 一致；buffer index = UI index（PCB 编号图已确认
+//   串联顺序 = L1..L12 / R1..R12）。
+const AURORA_WANDER_DURATION_MS = 60000
+const AURORA_WANDER_PHASE_MS = 700          // 右翼滞后 0.7s
+const AURORA_WANDER_WASH_Q8 = 90            // 光带外圈基础亮度 / 峰值亮度 = 35%
+const AURORA_WANDER_BAND_MIN = 140          // 光带最小峰值（gamma 2.2 + 48-cap 后 count=12/48 ≈ PWM 25%，肉眼可见的下限）
+const AURORA_WANDER_FRONT_RATIO = 2 / 5     // 前缘半宽 = width × 2/5
+const AURORA_WANDER_TAIL_RATIO = 6 / 5      // 尾缘半宽 = width × 6/5（拖尾）
+const AURORA_WANDER_BREATH_MS = 10000
+const AURORA_WANDER_BREATH_PCT = 4
+const AURORA_WANDER_JA_MS = 2400
+const AURORA_WANDER_JB_MS = 3750
+const AURORA_WANDER_JITTER_PCT = 2.5
+const AURORA_WANDER_SWAY_MS = 12000
+const AURORA_WANDER_SWAY_PCT = 6
+const AURORA_WANDER_SWAY_HUE_DEG = 9
+const AURORA_WANDER_WARM_HUE_DEG = 18
+
+// 12 个 Spatial ID 的 (r,y,zone)。zone 位掩码决定到达延迟（CENTER 先、OUTER 后）。
+const AURORA_WANDER_LED_POS = [
+  { r: 8,   y: 110, zone: 0x01 }, // L1  / R1   body
+  { r: 62,  y: 60,  zone: 0x06 }, // L2  / R2   inner-low
+  { r: 118, y: 25,  zone: 0x0C }, // L3  / R3   middle-low outer
+  { r: 175, y: 0,   zone: 0x08 }, // L4  / R4   outer-most-down
+  { r: 145, y: 50,  zone: 0x0E }, // L5  / R5   inner-middle low
+  { r: 100, y: 95,  zone: 0x06 }, // L6  / R6   inner mid
+  { r: 165, y: 160, zone: 0x0C }, // L7  / R7   middle-up outer
+  { r: 205, y: 215, zone: 0x08 }, // L8  / R8   outer-upper
+  { r: 255, y: 255, zone: 0x08 }, // L9  / R9   outer-most-up
+  { r: 130, y: 230, zone: 0x02 }, // L10 / R10  inner upper
+  { r: 80,  y: 175, zone: 0x02 }, // L11 / R11  inner middle up
+  { r: 58,  y: 120, zone: 0x02 }, // L12 / R12  inner middle
+]
+
+const AURORA_WANDER_ZONE_DELAY_MS = [0, 120, 260, 420]  // CENTER / INNER / MIDDLE / OUTER
+
+// 12 个关键帧：t_ms, hue_unwrap_deg, sat, val, peak_r, width_r, gain_q8, dir(±1)
+//   hue_unwrap = 展开值：跨 0° 的色相存为负数，mod 360 后即真色相。
+//   末帧 t=60000 与首帧 t=0 在所有维度上对齐 → 无缝循环。
+const AURORA_WANDER_KEYS = [
+  { t: 0,     hue: 218, sat: 219, val: 170, peak: 10,  width: 50,  gain: 90,  dir:  1 },
+  { t: 8000,  hue: 222, sat: 174, val: 199, peak: 75,  width: 85,  gain: 140, dir:  1 },
+  { t: 18000, hue: 190, sat: 255, val: 239, peak: 205, width: 120, gain: 185, dir:  1 },
+  { t: 28000, hue: 145, sat: 179, val: 236, peak: 245, width: 150, gain: 225, dir:  1 },
+  { t: 33000, hue: 78,  sat: 153, val: 243, peak: 200, width: 255, gain: 255, dir: -1 },
+  { t: 38000, hue: 42,  sat: 153, val: 255, peak: 165, width: 255, gain: 250, dir: -1 },
+  { t: 43000, hue: 21,  sat: 179, val: 255, peak: 185, width: 225, gain: 235, dir:  1 },
+  { t: 48000, hue: 341, sat: 148, val: 255, peak: 225, width: 185, gain: 200, dir:  1 },
+  { t: 52000, hue: 292, sat: 180, val: 249, peak: 150, width: 150, gain: 170, dir: -1 },
+  { t: 56000, hue: 229, sat: 144, val: 247, peak: 90,  width: 115, gain: 130, dir: -1 },
+  { t: 58000, hue: 222, sat: 174, val: 199, peak: 40,  width: 80,  gain: 95,  dir: -1 },
+  { t: 60000, hue: 218, sat: 219, val: 170, peak: 10,  width: 50,  gain: 90,  dir:  1 }
+]
+
+// 7 个亮度环境锚点（0..255）：苏醒 / 流动 / 青绿 / 高潮 / 暖色 / 紫漫游 / 回归
+const AURORA_WANDER_ENV = [
+  { t: 0,     v: 26  },
+  { t: 8000,  v: 77  },
+  { t: 18000, v: 140 },
+  { t: 28000, v: 191 },
+  { t: 38000, v: 230 },
+  { t: 48000, v: 204 },
+  { t: 56000, v: 115 },
+  { t: 60000, v: 26  }
+]
+
+function auroraWanderSample(tMs) {
+  let k = 0
+  while (k < AURORA_WANDER_KEYS.length - 1 && tMs >= AURORA_WANDER_KEYS[k + 1].t) k++
+  const a = AURORA_WANDER_KEYS[k]
+  const b = AURORA_WANDER_KEYS[k + 1] || a
+  const span = b.t - a.t
+  const f = span > 0 ? Math.max(0, Math.min(1, (tMs - a.t) / span)) : 0
+  return {
+    hue:   a.hue   + (b.hue   - a.hue)   * f,
+    sat:   a.sat   + (b.sat   - a.sat)   * f,
+    val:   a.val   + (b.val   - a.val)   * f,
+    peak:  a.peak  + (b.peak  - a.peak)  * f,
+    width: a.width + (b.width - a.width) * f,
+    gain:  a.gain  + (b.gain  - a.gain)  * f,
+    dir:   (f < 0.5 ? a.dir : b.dir)
+  }
+}
+
+function auroraWanderEnv(tMs) {
+  let k = 0
+  while (k < AURORA_WANDER_ENV.length - 1 && tMs >= AURORA_WANDER_ENV[k + 1].t) k++
+  const a = AURORA_WANDER_ENV[k]
+  const b = AURORA_WANDER_ENV[k + 1] || a
+  const span = b.t - a.t
+  const f = span > 0 ? Math.max(0, Math.min(1, (tMs - a.t) / span)) : 0
+  return a.v + (b.v - a.v) * f
+}
+
+function auroraWanderBand(r, peak, width, dir) {
+  const signed = (r - peak) * dir
+  const abs = Math.abs(signed)
+  const half = signed >= 0 ? width * AURORA_WANDER_FRONT_RATIO : width * AURORA_WANDER_TAIL_RATIO
+  if (half <= 0 || abs >= half) return 0
+  // cos(π/2 · d/half)，中心 1 → 边缘 0
+  return Math.cos((Math.PI / 2) * abs / half)
+}
+
+function auroraWanderLedValue(side, uiIndex, tMs) {
+  const pos = AURORA_WANDER_LED_POS[uiIndex]
+  const r = pos.r
+  const y = pos.y
+  const zone = pos.zone
+  const rank = (zone & 0x01) ? 0 : (zone & 0x02) ? 1 : (zone & 0x04) ? 2 : 3
+  const zoneDelay = AURORA_WANDER_ZONE_DELAY_MS[rank]
+
+  // 该 LED 的局部时间（中心先亮、外翼后亮）
+  const localT = ((tMs - zoneDelay) % AURORA_WANDER_DURATION_MS + AURORA_WANDER_DURATION_MS) % AURORA_WANDER_DURATION_MS
+  const key = auroraWanderSample(localT)
+
+  // 翼级时间：右翼滞后 0.7s
+  const wingT = side === 'A' ? tMs : (tMs + AURORA_WANDER_DURATION_MS - AURORA_WANDER_PHASE_MS) % AURORA_WANDER_DURATION_MS
+  const env = auroraWanderEnv(wingT)
+
+  // 光带包络
+  const band = auroraWanderBand(r, key.peak, key.width, key.dir)
+
+  // 综合 V：色标 × 包络 × 光带增益 → 峰值；峰值下限避免暗场全黑
+  let peakV = key.val * env / 255
+  peakV = peakV * (256 + key.gain) / 256
+  peakV = Math.max(AURORA_WANDER_BAND_MIN, Math.min(255, peakV))
+  const wash = peakV * AURORA_WANDER_WASH_Q8 / 256
+  let v = wash + (peakV - wash) * band
+
+  // 呼吸 10s ±4%
+  const breath = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_BREATH_MS) / AURORA_WANDER_BREATH_MS)
+  v = v * (1 + breath * (AURORA_WANDER_BREATH_PCT / 100))
+
+  // 双频扰动 ≈±2.5%
+  const j1 = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_JA_MS) / AURORA_WANDER_JA_MS + uiIndex * 0.57)
+  const j2 = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_JB_MS) / AURORA_WANDER_JB_MS + uiIndex * 0.94)
+  v = v * (1 + (j1 + j2) * 0.5 * (AURORA_WANDER_JITTER_PCT / 100))
+
+  // SWAY 12s ±6%（驱动 V 微抖 + hue 漂移）
+  const sway = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_SWAY_MS) / AURORA_WANDER_SWAY_MS + y * 0.0069)
+  v = v * (1 + sway * (AURORA_WANDER_SWAY_PCT / 100))
+
+  return {
+    v: Math.min(255, Math.max(0, v)),
+    hue: key.hue + sway * AURORA_WANDER_SWAY_HUE_DEG + (j1 + j2) * 0.5 * 1.5,
+    sat: key.sat,
+    sway,
+    wingT
+  }
+}
 const DEFAULT_BREATH_FRAMES = 96
 const DEFAULT_BREATH_HALF_FRAMES = DEFAULT_BREATH_FRAMES / 2
 const DEFAULT_BREATH_MIN_VALUE = 10
@@ -760,15 +914,27 @@ function jellyfishLedState(side, index, frame, brightness) {
   return { color: scaleRgb(color, brightness), active: true }
 }
 
+// 极光漫游（mode 21 / command 0x21）—— AURORA_WANDER V2 复刻
+// 设计：60s 无缝循环；按 L1~L12 / R1~R12 空间映射驱动；
+//   12 个关键帧（色相/亮度/光带中心/光带宽度/光带增益/流动方向）
+//   + 7 锚点亮度包络 + 4 段 zone delay（CENTER 先、OUTER 后）
+//   + 暖色窗（38~48s）左右翼色相错相。
+//   详细参数与固件 main/papillon_effects.c 的 s_aurora_wander_* 表对齐。
 function auroraLedState(side, index, frame, brightness) {
-  const sideIndex = side === 'A' ? index : LED_COUNT_PER_WING - index
-  const wave = triangleWave(frame + sideIndex * 13, 72)
-  const breath = triangleWave(frame, 128)
-  const value = 3 + breath * 6 / 255 + wave * 19 / 255
-  const hue = side === 'A'
-    ? 142 + ((Math.floor(frame / 4) + index * 10) % 92)
-    : 158 + ((Math.floor(frame / 5) + sideIndex * 10) % 82)
-  return { color: scaleRgb(hsvToRgb(hue, 100, value), brightness), active: true }
+  const tMs = frame * AURORA_FRAME_MS
+  const led = auroraWanderLedValue(side, index, tMs)
+  let hue = led.hue
+
+  // 暖色窗 38~48s：左右翼色相错相（升余弦曲线 ±AURORA_WANDER_WARM_HUE_DEG）
+  if (led.wingT >= 38000 && led.wingT <= 48000) {
+    const wp = (led.wingT - 38000) / 10000
+    const warm = (1 - Math.cos(Math.PI * wp)) / 2 * AURORA_WANDER_WARM_HUE_DEG
+    hue += side === 'A' ? warm : -warm
+  }
+  hue = ((hue % 360) + 360) % 360
+
+  const color = hsvToRgb(hue, Math.max(0, Math.min(100, led.sat * 100 / 255)), led.v * 100 / 255)
+  return { color: scaleRgb(color, brightness), active: true }
 }
 
 function meteorLedState(side, index, frame, brightness) {
@@ -1964,7 +2130,7 @@ Page({
     this._pageVisible = true
     this._pageVisibleSince = Date.now()
     this.refreshSimulation()
-    this.startSimulationTimer()
+    // === 板载 LED 预览动画全暂停（灯光同步未实装），仿真定时器不再启动 ===
     this.startSunTickTimer()
     this.tickSunWindow()
   },
@@ -3004,6 +3170,30 @@ Page({
     this.syncSessionsToView(sessions, this.data.activeDeviceId || firstNewDeviceId)
   },
 
+  // 单操作焦点：把除 targetDeviceId 之外、且处于"已连接/正在连接/已就绪"任一活跃态
+  // 的设备一次性断掉。复用 disconnectTargets（已含 closeBLEConnection +
+  // resetSessionConnection + syncSessionsToView）。被扫到但尚未连接的设备不在此列，
+  // 保留在列表里供用户后续切换。
+  dropOtherActiveSessions(targetDeviceId, targetName) {
+    const sessions = this.sessions || {}
+    const otherIds = Object.keys(sessions).filter(id => {
+      if (id === targetDeviceId) return false
+      const s = sessions[id]
+      return !!(s && (s.connected || s.connecting || s.ready))
+    })
+    if (otherIds.length === 0) {
+      return
+    }
+    const names = otherIds
+      .map(id => (sessions[id] && sessions[id].name) || id)
+      .filter(Boolean)
+      .join('、')
+    this.disconnectTargets(otherIds)
+    this.addLog(
+      `已切换为单设备模式，自动断开 ${otherIds.length} 台：${names}（准备连接 ${targetName || targetDeviceId}）`
+    )
+  },
+
   connectDevice(event) {
     const deviceId = event.currentTarget.dataset.deviceId
     const device = this.sessions[deviceId] || this.data.devices.find(item => item.deviceId === deviceId)
@@ -3021,6 +3211,10 @@ Page({
       this.syncSessionsToView(sessions, deviceId)
       return
     }
+    // 单操作焦点：切到新设备前先断开其它已连接/正在连接的设备，
+    // 避免屏幕上只显示 activeSession 但蓝牙层还并联着其它设备，
+    // 造成"我按下去的命令到底发到哪只蝴蝶"这种状态混淆。
+    this.dropOtherActiveSessions(deviceId, session.name)
     session.connecting = true
     sessions[deviceId] = session
     this.syncSessionsToView(sessions, deviceId, {
@@ -4185,55 +4379,24 @@ Page({
       return
     }
 
-    const mode = this.data.status.mode
-    const alertsActive = !!(this.data.flags.temperatureAlertActive || this.data.flags.humidityAlertActive)
-    // 仅动画类灯效（彩虹/演示/星栖/行星）与环境告警需要持续重绘；
-    // 扫描模式的亮点随设备状态包变化，签名变化时才重绘
-    const animated = alertsActive || mode === 3 || mode === 4 || mode === 5 ||
-      (mode >= 6 && mode <= 14)
-
-    if (!animated) {
-      // 静态灯效：状态签名未变化时跳过重绘，避免无效 setData
-      const signature = [
-        mode,
-        this.data.brightnessDraft,
-        this.data.selectedColorCss,
-        this.data.connected,
-        this.data.status.ledA,
-        this.data.status.ledB
-      ].join('|')
-      if (signature === this._staticSignature) {
-        return
-      }
-      this._staticSignature = signature
-    } else {
-      this._staticSignature = ''
+    // === 板载 LED 预览动画全暂停（灯光同步未实装） ===
+    // 手机端 JS 预览与固件 C 渲染是两套独立实现，没有任何 mode 能保证两边一致。
+    // 后续需要：BLE 真实回传 LED 状态包 → 用回传数据驱动 boardLedDots，
+    // 到那时再放开这个早退，并把 simulationStateFor 路径换成回传数据。
+    //
+    // 首次进入页面时（_boardLedDots 未建）会构造一次节点结构，让 24 颗 LED
+    // 有占位样式，之后不再重绘。
+    if (this._boardLedDots) {
+      return
     }
 
-    const frame = ((this._simFrame || 0) + 1) % 720
-    this._simFrame = frame
+    const mode = this.data.status.mode
     const effectFrame = this.effectFrameFor(mode)
     const patch = {}
 
-    // 板载 LED：节点结构与位置样式静态，初始化只建一次；
-    // 之后每帧仅推送发生变化的 glowStyle / active 字段路径
     if (!this._boardLedDots) {
       this._boardLedDots = this.buildBoardDots(effectFrame)
       patch.boardLedDots = this._boardLedDots
-    } else {
-      for (let i = 0; i < this._boardLedDots.length; i++) {
-        const dot = this._boardLedDots[i]
-        const state = this.simulationStateFor(dot.side, dot.number - 1, effectFrame)
-        const glowStyle = ledGlowStyle(state.color, state.active)
-        if (glowStyle !== dot.glowStyle) {
-          dot.glowStyle = glowStyle
-          patch[`boardLedDots[${i}].glowStyle`] = glowStyle
-        }
-        if (state.active !== dot.active) {
-          dot.active = state.active
-          patch[`boardLedDots[${i}].active`] = state.active
-        }
-      }
     }
 
     // 蓝色指示灯只依赖连接状态，连接不变时不重发

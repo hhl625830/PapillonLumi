@@ -115,13 +115,21 @@ menu "Papillon Configuration"
         default 20000
         range 3000 60000
 
-    config PAPILLON_SUN_DURATION_MS
-        int "Sunrise/sunset transition duration in milliseconds"
-        default 2700000
+    config PAPILLON_SUNRISE_DURATION_MS
+        int "Sunrise transition duration in milliseconds"
+        default 900000
         range 5000 3600000
         help
-            Length of the SUNRISE (0x1b) and SUNSET (0x1c) butterfly day
-            rhythm effect. Default is 45 minutes.
+            Length of the SUNRISE (0x1b) butterfly day rhythm effect.
+            Default is 15 minutes.
+
+    config PAPILLON_SUNSET_DURATION_MS
+        int "Sunset transition duration in milliseconds"
+        default 1200000
+        range 5000 3600000
+        help
+            Length of the SUNSET (0x1c) butterfly day rhythm effect.
+            Default is 20 minutes.
 
     menu "Power management"
 
@@ -167,13 +175,16 @@ menu "Papillon Configuration"
 
         config PAPILLON_WS2812_MAX_BRIGHTNESS
             int "WS2812 global brightness ceiling (0-255)"
-            default 48
+            default 180
             range 1 255
             help
                 Hard ceiling applied to every LED channel. 24 WS2812 LEDs at
                 full white draw ~480 mA, so the ceiling is the single biggest
-                power lever. 48 (~19%) is the USB/bench value; use 32 or lower
-                for battery powered builds.
+                power lever. Default 180 (~70% PWM) is the USB/bench value:
+                every effect on every mode runs in a 0..70% PWM range so
+                demos look bright. Drop to 48 (~19%) for earlier "power save"
+                numbers or to 32 if you later power from battery. The cap is
+                applied in butterfly_leds.c::scale_channel.
 
     endmenu
 

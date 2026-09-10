@@ -58,25 +58,45 @@ void papillon_effects_current_leds(uint8_t *led_a, uint8_t *led_b)
 #define DEMO_FRAME_MS 120
 #define PLANET_FRAME_MS 90
 #define DEFAULT_FRAME_MS 80
-#define SUN_DURATION_MS CONFIG_PAPILLON_SUN_DURATION_MS
+#ifndef CONFIG_PAPILLON_SUNRISE_DURATION_MS
+#define CONFIG_PAPILLON_SUNRISE_DURATION_MS 900000
+#endif
+#ifndef CONFIG_PAPILLON_SUNSET_DURATION_MS
+#define CONFIG_PAPILLON_SUNSET_DURATION_MS 1200000
+#endif
+#define SUNRISE_DURATION_MS CONFIG_PAPILLON_SUNRISE_DURATION_MS
+#define SUNSET_DURATION_MS CONFIG_PAPILLON_SUNSET_DURATION_MS
+#define SUN_WING_PHASE_MS 180
+/* Sun effects use a local perceptual brightness range. With the existing
+ * Gamma + user-brightness + WS2812 power-cap chain, this keeps the visible
+ * peak comfortable while leaving the center ember visible at the tail. */
+#define SUN_EFFECT_MIN_VALUE 64
+#define SUN_EFFECT_MAX_VALUE 190
+#define SUNRISE_MIN_OUTPUT_START 64
+#define SUNRISE_MIN_OUTPUT_END 128
 #define DEFAULT_BREATH_FRAMES 96
 #define DEFAULT_BREATH_HALF_FRAMES (DEFAULT_BREATH_FRAMES / 2)
-#define DEFAULT_BREATH_MIN_VALUE 32
+/* 呼吸谷底：旧值 32 在 cap=180 下仅 2/255 ≈ 0.8% PWM，肉眼完全看不见；
+ * 抬到 160（γ[160]=91 → final 64/255 = 25% PWM）让呼吸全程不黑。
+ * 峰 255 保持 → 70% PWM，呼吸振幅 25%~70% ≈ 2.8×。 */
+#define DEFAULT_BREATH_MIN_VALUE 160
 #define DEFAULT_BREATH_MAX_VALUE 255
 
 /* Music 律动 (nest -> butterfly over ESP-NOW). */
 #define MUSIC_FRAME_MS 40
 #define MUSIC_ENERGY_STALE_US (300 * 1000)
-#define MUSIC_ENERGY_FLOOR 24
+#define MUSIC_ENERGY_FLOOR 160   /* idle 时 LED v=160，cap=180 下 final=64/255=25% PWM */
 #define MUSIC_ENERGY_HUE_MAX 280
 #define JELLYFISH_FRAME_MS 90
-#define AURORA_FRAME_MS 100
 #define METEOR_FRAME_MS 70
+/* 极光漫游（mode 21 / command 0x21）按 40fps 渲染：60s 循环 2400 帧，
+ * 相位由 esp_timer 墙上时钟推进，帧率只影响渲染粒度不影响时长。 */
+#define AURORA_WANDER_FRAME_MS 25
 
 /* Wave 联动 (MAC-hash phase, design doc scheme A). */
 #define WAVE_FRAME_MS 90
 #define WAVE_TAIL_LEN 3
-#define WAVE_TAIL_MIN 40
+#define WAVE_TAIL_MIN 160   /* 拖尾尾段 v=160 → cap180 final=64/255=25% PWM */
 
 #define ENV_ALERT_FAST_FLASH_DURATION_MS (60LL * 1000LL)
 #define ENV_ALERT_BREATH_FRAMES 96
@@ -145,8 +165,11 @@ static uint8_t s_music_energy;
 static int64_t s_music_energy_rx_us;
 static uint32_t s_wave_frame;
 static uint32_t s_jellyfish_frame;
-static uint32_t s_aurora_frame;
 static uint32_t s_meteor_frame;
+/* 极光漫游（mode 21）的墙上时钟起点（us）。0 = 尚未开始；切模式时由
+ * reset_effect_phase() 清零，进入渲染时取当前时间。用墙上时钟而不是帧计数，
+ * 这样 60s 循环不受 CONFIG_PAPILLON_LOW_POWER_FRAME_SCALE 拉伸帧间隔影响。 */
+static int64_t s_aurora_wander_t0_us;
 static uint8_t s_wave_phase;
 static env_alert_state_t s_temperature_alert = {
     .active_start_ms = -1,
@@ -242,6 +265,417 @@ static uint8_t triangle_wave_u8(uint32_t frame, uint32_t frames)
     }
 
     return (uint8_t)(phase * 255 / half);
+}
+
+/* sin(2π·i/256) in Q15. cos(θ) = s_sine_table[(θ + 64) & 0xff] — one table
+ * serves every sinusoidal term in the aurora renderer. */
+static const int16_t s_sine_table[256] = {
+    0, 804, 1608, 2410, 3212, 4011, 4808, 5602, 6393, 7179, 7962, 8739, 9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790, 27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+    32767, 32757, 32728, 32678, 32609, 32521, 32412, 32285, 32137, 31971, 31785, 31580, 31356, 31113, 30852, 30571,
+    30273, 29956, 29621, 29268, 28898, 28510, 28105, 27683, 27245, 26790, 26319, 25832, 25329, 24811, 24279, 23731,
+    23170, 22594, 22005, 21403, 20787, 20159, 19519, 18868, 18204, 17530, 16846, 16151, 15446, 14732, 14010, 13279,
+    12539, 11793, 11039, 10278, 9512, 8739, 7962, 7179, 6393, 5602, 4808, 4011, 3212, 2410, 1608, 804,
+    0, -804, -1608, -2410, -3212, -4011, -4808, -5602, -6393, -7179, -7962, -8739, -9512, -10278, -11039, -11793,
+    -12539, -13279, -14010, -14732, -15446, -16151, -16846, -17530, -18204, -18868, -19519, -20159, -20787, -21403, -22005, -22594,
+    -23170, -23731, -24279, -24811, -25329, -25832, -26319, -26790, -27245, -27683, -28105, -28510, -28898, -29268, -29621, -29956,
+    -30273, -30571, -30852, -31113, -31356, -31580, -31785, -31971, -32137, -32285, -32412, -32521, -32609, -32678, -32728, -32757,
+    -32767, -32757, -32728, -32678, -32609, -32521, -32412, -32285, -32137, -31971, -31785, -31580, -31356, -31113, -30852, -30571,
+    -30273, -29956, -29621, -29268, -28898, -28510, -28105, -27683, -27245, -26790, -26319, -25832, -25329, -24811, -24279, -23731,
+    -23170, -22594, -22005, -21403, -20787, -20159, -19519, -18868, -18204, -17530, -16846, -16151, -15446, -14732, -14010, -13279,
+    -12539, -11793, -11039, -10278, -9512, -8739, -7962, -7179, -6393, -5602, -4808, -4011, -3212, -2410, -1608, -804,
+};
+
+/* Gamma 2.2 encode: perceptual brightness (0..255) → WS2812 PWM. The LED's
+ * light output is ~linear in PWM but the eye is not, so without this the low
+ * end of the 20% floor collapses into a couple of barely-visible PWM steps. */
+static const uint8_t s_gamma_table[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6,
+    6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 11, 11, 11, 12,
+    12, 13, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19,
+    20, 20, 21, 22, 22, 23, 23, 24, 25, 25, 26, 26, 27, 28, 28, 29,
+    30, 30, 31, 32, 33, 33, 34, 35, 35, 36, 37, 38, 39, 39, 40, 41,
+    42, 43, 43, 44, 45, 46, 47, 48, 49, 49, 50, 51, 52, 53, 54, 55,
+    56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+    73, 74, 75, 76, 77, 78, 79, 81, 82, 83, 84, 85, 87, 88, 89, 90,
+    91, 93, 94, 95, 97, 98, 99, 100, 102, 103, 105, 106, 107, 109, 110, 111,
+    113, 114, 116, 117, 119, 120, 121, 123, 124, 126, 127, 129, 130, 132, 133, 135,
+    137, 138, 140, 141, 143, 145, 146, 148, 149, 151, 153, 154, 156, 158, 159, 161,
+    163, 165, 166, 168, 170, 172, 173, 175, 177, 179, 181, 182, 184, 186, 188, 190,
+    192, 194, 196, 197, 199, 201, 203, 205, 207, 209, 211, 213, 215, 217, 219, 221,
+    223, 225, 227, 229, 231, 234, 236, 238, 240, 242, 244, 246, 248, 251, 253, 255,
+};
+
+/* ---------------------------------------------------------------------------
+ * AURORA_WANDER — 极光漫游（mode 21 / command 0x21，V2 已取代 V1）
+ * ---------------------------------------------------------------------------
+ * 按蝴蝶 FPC 上 L1~L12 / R1~R12 的**实际空间位置**驱动，与物理串联顺序
+ * 无关（旧版直接拿 buffer 下标等距铺色带，已删除）：
+ *
+ *   1. s_aurora_wing_pos[] —— 每颗 LED 的空间坐标（x 外展 / y 高度 /
+ *      r 离身体的径向距离）与空间层级位掩码。光带在 r 轴上流动，与物理
+ *      串联顺序无关。左右翼镜像共用同一张表。
+ *   2. s_aurora_phys_index[] —— Spatial ID(L1..L12) → WS2812 buffer 下标。
+ *      换 PCB / 改丝印编号只改这一张表，算法与底层驱动都不动。
+ *   3. 光带：前缘锐、尾缘长（3:1）的亮带，沿 r 轴在 60s 内完成
+ *      中心 → 外翼 → 中心 的漫游；宽度随阶段开合（苏醒窄、高潮覆盖整翼）。
+ *   4. 颜色：12 个关键帧（对齐 7 个阶段）在**展开色相轴**上线性插值；
+ *      60s 首尾关键帧同色同亮度 → 无缝循环。
+ *   5. 左右翼：右翼整体滞后 0.7s；暖色段(38~48s) 额外 ±18° 色相互错，
+ *      形成 Yellow→Orange→Pink / Yellow→Pink→Orange 的交织感。
+ *   6. 亮度链：effect(包络×光带) → gamma 2.2 → user brightness → power cap。
+ *      全部整数运算，共用 s_sine_table / s_gamma_table。
+ * ------------------------------------------------------------------------ */
+
+/* --- 可调参数（改这里就能调效果，不要散落在算法里） --- */
+#define AURORA_WANDER_DURATION_MS    60000  /* 完整循环周期 */
+#define AURORA_WANDER_WING_PHASE_MS  700    /* 右翼滞后（左翼领先）*/
+#define AURORA_WANDER_MAX_BRIGHT_PCT 90     /* 高潮亮度 */
+#define AURORA_WANDER_MIN_BRIGHT_PCT 10     /* 起始/收尾亮度 */
+#define AURORA_WANDER_BREATH_PCT     3      /* 整体呼吸幅度 ±% */
+#define AURORA_WANDER_BREATH_MS      10000  /* 呼吸周期（能被 60000 整除）*/
+#define AURORA_WANDER_JITTER_PCT     2      /* 随机亮度扰动 ±% */
+#define AURORA_WANDER_JITTER_HUE_DEG 2      /* 随机色相扰动 ±° */
+#define AURORA_WANDER_JITTER_MS_A    2400   /* 扰动周期 A（2~5s，整除 60000）*/
+#define AURORA_WANDER_JITTER_MS_B    3750   /* 扰动周期 B（与 A 非公度）*/
+#define AURORA_WANDER_SWAY_PCT       6      /* 沿翼竖向行波幅度 ±% */
+#define AURORA_WANDER_SWAY_MS        12000  /* 竖向行波周期（整除 60000）*/
+#define AURORA_WANDER_SWAY_HUE_DEG   3
+#define AURORA_WANDER_WARM_SPLIT_DEG 18     /* 暖色段左右翼色相互错 */
+#define AURORA_WANDER_WARM_WIN0_MS   38000
+#define AURORA_WANDER_WARM_WIN1_MS   48000
+#define AURORA_WANDER_FRONT_NUM      2      /* 前缘半宽 = width * 2/5 */
+#define AURORA_WANDER_TAIL_NUM       6      /* 尾缘半宽 = width * 6/5（拖尾 3×）*/
+#define AURORA_WANDER_WASH_NUM       90     /* 底光 = 光带峰值 * 90/256 (≈35%) */
+#define AURORA_WANDER_WASH_MIN_Q8    120    /* 前段底光下限：约 17% PWM，确保可见但不刺眼 */
+#define AURORA_WANDER_WASH_FLOOR_START_MS 8000
+#define AURORA_WANDER_WASH_FLOOR_END_MS   14000
+/* 光带峰值下限。gamma 2.2 + BOARD_WS2812_MAX_BRIGHTNESS(=180) 链路：
+ *   final_pwm = s_gamma_table[v] * user_brightness * cap / 255 / 255
+ * 在 cap=180、user_brightness=255 下：
+ *   v=170 → γ=105 → final=74/255 = 29% PWM   (勉强可辨)
+ *   v=175 → γ=111 → final=78/255 = 31% PWM   (肉眼清晰可见，符合用户要求)
+ *   v=200 → γ=154 → final=108/255 = 42% PWM  (中亮)
+ *   v=255 → γ=255 → final=180/255 = 70% PWM  (高潮，受 cap 限制不会满白)
+ * 历史：早期 cap=48 时 v=140 → γ=68 → 12/48 ≈ 4.7% PWM，整段 aurora 几乎暗场；
+ * 先抬 BAND_MIN=140 → 18.8% 还是不够；本次连同 cap→180 一并抬至此值，确保
+ * 起点（t=0s, L1=r=8）pwm ≥ 30% → 用户视角下从第一帧就"亮"。
+ * wash（光带外圈底光）保持 90/256 不变 → 中心亮、外圈淡，保留光带形状感。
+ * 节奏：
+ *   t=0   L1=主带 其余=wash    中心苏醒（pwm≥30%）
+ *   t=4s  L1/L2/L12 带 ↓       扩散到 inner
+ *   t=24s 全翼 24  ←            高潮（70%）
+ *   t=56s L3=主带  → 回收       紫漫游
+ *   t=59.5s L1=主带 其余=wash    L1/R1 蓝光（收尾，循环接缝不黑）*/
+#define AURORA_WANDER_BAND_MIN_Q8    175    /* gamma[175]=111 → cap180 final ≈ 31% PWM */
+#define AURORA_WANDER_KEYS           12
+
+/* 空间层级位掩码（同一颗 LED 可同时属于多层，见任务书第三节）。 */
+#define AURORA_ZONE_CENTER 0x01
+#define AURORA_ZONE_INNER  0x02
+#define AURORA_ZONE_MIDDLE 0x04
+#define AURORA_ZONE_OUTER  0x08
+
+/* LED 空间坐标。x: 0=身体中线 255=最外；y: 0=最下 255=最上；
+ * r: 0=身体 255=翼最远端（光带在这条轴上流动）。
+ * zone 顺序 CENTER < INNER < MIDDLE < OUTER，取所属的最内层决定到达延迟。 */
+typedef struct {
+    uint8_t x_q8;
+    uint8_t y_q8;
+    uint8_t radius_q8;
+    uint8_t zone_mask;
+} aurora_led_pos_t;
+
+/* Spatial ID 1..12（= L1..L12 / R1..R12），下标 = ID-1。左右翼镜像共用。 */
+static const aurora_led_pos_t s_aurora_wing_pos[BOARD_WS2812_LEDS_PER_GROUP] = {
+    /*  1 中下部最靠近身体 */ { .x_q8 = 30,  .y_q8 = 110, .radius_q8 = 8,   .zone_mask = AURORA_ZONE_CENTER },
+    /*  2 下部内侧       */ { .x_q8 = 55,  .y_q8 = 60,  .radius_q8 = 62,  .zone_mask = AURORA_ZONE_INNER | AURORA_ZONE_MIDDLE },
+    /*  3 下方中部       */ { .x_q8 = 120, .y_q8 = 25,  .radius_q8 = 118, .zone_mask = AURORA_ZONE_MIDDLE | AURORA_ZONE_OUTER },
+    /*  4 最下方         */ { .x_q8 = 150, .y_q8 = 0,   .radius_q8 = 175, .zone_mask = AURORA_ZONE_OUTER },
+    /*  5 下部外侧       */ { .x_q8 = 190, .y_q8 = 50,  .radius_q8 = 145, .zone_mask = AURORA_ZONE_INNER | AURORA_ZONE_MIDDLE | AURORA_ZONE_OUTER },
+    /*  6 中下部外侧     */ { .x_q8 = 215, .y_q8 = 95,  .radius_q8 = 100, .zone_mask = AURORA_ZONE_INNER | AURORA_ZONE_MIDDLE },
+    /*  7 中上部外侧     */ { .x_q8 = 235, .y_q8 = 160, .radius_q8 = 165, .zone_mask = AURORA_ZONE_MIDDLE | AURORA_ZONE_OUTER },
+    /*  8 上部外侧       */ { .x_q8 = 225, .y_q8 = 215, .radius_q8 = 205, .zone_mask = AURORA_ZONE_OUTER },
+    /*  9 最外侧最上方   */ { .x_q8 = 255, .y_q8 = 255, .radius_q8 = 255, .zone_mask = AURORA_ZONE_OUTER },
+    /* 10 上部靠近内部   */ { .x_q8 = 95,  .y_q8 = 230, .radius_q8 = 130, .zone_mask = AURORA_ZONE_INNER },
+    /* 11 中上部靠近身体 */ { .x_q8 = 70,  .y_q8 = 175, .radius_q8 = 80,  .zone_mask = AURORA_ZONE_INNER },
+    /* 12 中部偏内       */ { .x_q8 = 105, .y_q8 = 120, .radius_q8 = 58,  .zone_mask = AURORA_ZONE_INNER },
+};
+
+/* Spatial ID → WS2812 物理 buffer 下标。
+ * 已确认（docs/papillon_wing_led_no.png）：每个翼组内 WS2812 串联顺序 =
+ * 编号顺序，即 buffer 下标 0..11 依次对应 L1..L12 / R1..R12，恒等映射。
+ * 若日后换版改了串联顺序，只改这张表，算法、坐标表、GPIO 都不动。 */
+static const uint8_t s_aurora_phys_index[BOARD_WS2812_LEDS_PER_GROUP] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+};
+
+/* 空间层级到达延迟(ms)：让光带读起来是 CENTER→INNER→MIDDLE→OUTER 依次
+ * 漫过去，而不是整翼同时亮。取 LED 所属的最内层。 */
+static const uint16_t s_aurora_zone_delay_ms[4] = { 0, 120, 260, 420 };
+
+/* 60s 关键帧。hue 为展开值（单调递减，跨 0° 存负），sat/val 由任务书给
+ * 的 10 个 HEX 色标换算并归一化（V 抬到 [170,255] 保证暗色也饱和不发灰）。
+ * 第 12 帧与第 1 帧同色同光带参数（-502 ≡ -142 mod 360）→ 无缝循环。 */
+typedef struct {
+    int32_t t_ms;
+    int16_t hue;
+    uint8_t sat;
+    uint8_t val;
+    uint8_t peak;  /* 光带中心在 r 轴上的位置 */
+    uint8_t width; /* 光带半宽基准 */
+    uint8_t gain;  /* 光带峰值增益 0..255 → 1.0..2.0 倍 */
+    int8_t dir;    /* +1 向翼外流，-1 向身体回收（决定拖尾朝哪一侧）*/
+} aurora_wander_key_t;
+
+static const aurora_wander_key_t s_aurora_wander_keys[AURORA_WANDER_KEYS] = {
+    /*   0ms  Deep Blue  极光苏醒：光带贴在身体，窄、暗 */
+    {     0, -142, 219, 170,  10,  50,  90,  1 },
+    /*  8s    Blue       扩散到 INNER */
+    {  8000, -138, 174, 199,  75,  85, 140,  1 },
+    /* 18s    Cyan       推到 MIDDLE/OUTER */
+    { 18000, -170, 255, 239, 205, 120, 185,  1 },
+    /* 28s    Green      第一高潮：外翼 */
+    { 28000, -215, 179, 236, 245, 150, 225,  1 },
+    /* 33s    YellowGreen 主高潮：整翼大面积极光，光带开到最大并开始回收 */
+    { 33000, -282, 153, 243, 200, 255, 255, -1 },
+    /* 38s    Yellow */
+    { 38000, -318, 153, 255, 165, 255, 250, -1 },
+    /* 43s    Orange     暖色交织，光带缓慢摆动 */
+    { 43000, -339, 179, 255, 185, 225, 235,  1 },
+    /* 48s    Pink */
+    { 48000, -379, 148, 255, 225, 185, 200,  1 },
+    /* 52s    Purple     开始向中心回收 */
+    { 52000, -428, 180, 249, 150, 150, 170, -1 },
+    /* 56s    BluePurple */
+    { 56000, -491, 144, 247,  90, 115, 130, -1 },
+    /* 58s    Blue */
+    { 58000, -498, 174, 199,  40,  80,  95, -1 },
+    /* 60s    Deep Blue  = 0ms，闭合 */
+    { 60000, -502, 219, 170,  10,  50,  90,  1 },
+};
+
+/* 整体亮度包络：10%→30%→55%→75%→90%→80%→45%→10%（任务书第十一节）。 */
+#define AURORA_WANDER_ENV_KEYS 8
+static const int32_t s_aurora_env_t_ms[AURORA_WANDER_ENV_KEYS] = {
+    0, 8000, 18000, 28000, 38000, 48000, 56000, 60000,
+};
+static const uint8_t s_aurora_env_q8[AURORA_WANDER_ENV_KEYS] = {
+    26, 77, 140, 191, 230, 204, 115, 26,
+};
+
+typedef struct {
+    int32_t hue;
+    uint8_t sat;
+    uint8_t val;
+    uint8_t peak;
+    uint8_t width;
+    uint8_t gain;
+    int8_t dir;
+} aurora_wander_state_t;
+
+/* 关键帧插值（frac 用 0..255 定点）。t_ms ∈ [0, 60000)。 */
+static void aurora_wander_sample(uint32_t t_ms, aurora_wander_state_t *out)
+{
+    uint8_t k = 0;
+    while (k < (AURORA_WANDER_KEYS - 1) &&
+           t_ms >= (uint32_t)s_aurora_wander_keys[k + 1].t_ms) {
+        ++k;
+    }
+
+    const aurora_wander_key_t *a = &s_aurora_wander_keys[k];
+    const aurora_wander_key_t *b = &s_aurora_wander_keys[k + 1];
+    const uint32_t span = (uint32_t)(b->t_ms - a->t_ms);
+    const uint32_t frac = (span == 0U) ? 0U
+                                       : (uint32_t)((t_ms - (uint32_t)a->t_ms) * 256U / span);
+
+    out->hue = (int32_t)a->hue + (int32_t)(b->hue - a->hue) * (int32_t)frac / 256;
+    out->sat = (uint8_t)((uint32_t)a->sat + ((int32_t)b->sat - (int32_t)a->sat) * (int32_t)frac / 256);
+    out->val = (uint8_t)((uint32_t)a->val + ((int32_t)b->val - (int32_t)a->val) * (int32_t)frac / 256);
+    out->peak = (uint8_t)((uint32_t)a->peak + ((int32_t)b->peak - (int32_t)a->peak) * (int32_t)frac / 256);
+    out->width = (uint8_t)((uint32_t)a->width + ((int32_t)b->width - (int32_t)a->width) * (int32_t)frac / 256);
+    out->gain = (uint8_t)((uint32_t)a->gain + ((int32_t)b->gain - (int32_t)a->gain) * (int32_t)frac / 256);
+    out->dir = a->dir;
+}
+
+static uint8_t aurora_wander_env_q8(uint32_t t_ms)
+{
+    uint8_t k = 0;
+    while (k < (AURORA_WANDER_ENV_KEYS - 1) &&
+           t_ms >= (uint32_t)s_aurora_env_t_ms[k + 1]) {
+        ++k;
+    }
+    const uint32_t span = (uint32_t)(s_aurora_env_t_ms[k + 1] - s_aurora_env_t_ms[k]);
+    const uint32_t frac = (span == 0U) ? 0U
+                                       : (uint32_t)((t_ms - (uint32_t)s_aurora_env_t_ms[k]) * 256U / span);
+    const uint32_t a = s_aurora_env_q8[k];
+    const uint32_t b = s_aurora_env_q8[k + 1];
+    return (uint8_t)(a + ((int32_t)b - (int32_t)a) * (int32_t)frac / 256);
+}
+
+static uint8_t aurora_wander_wash_floor_q8(uint32_t t_ms)
+{
+    if (t_ms <= AURORA_WANDER_WASH_FLOOR_START_MS) {
+        return AURORA_WANDER_WASH_MIN_Q8;
+    }
+    if (t_ms >= AURORA_WANDER_WASH_FLOOR_END_MS) {
+        return 0;
+    }
+
+    const uint32_t elapsed = t_ms - AURORA_WANDER_WASH_FLOOR_START_MS;
+    const uint32_t span = AURORA_WANDER_WASH_FLOOR_END_MS -
+                          AURORA_WANDER_WASH_FLOOR_START_MS;
+    return (uint8_t)(AURORA_WANDER_WASH_MIN_Q8 -
+                     (uint32_t)AURORA_WANDER_WASH_MIN_Q8 * elapsed / span);
+}
+
+/* 光带形状 0..255：|r - peak| 在前缘侧按 width*2/5 衰减、尾缘侧按 width*6/5
+ * 衰减，用 cos(π/2 · d/half) 得到"中心满、边缘软"的连续包络。
+ * 拖尾是前缘的 3 倍长，所以光带扫过时是柔和接力而不是灯珠追逐。 */
+static uint8_t aurora_wander_shape(uint8_t radius, uint8_t peak, uint8_t width, int8_t dir)
+{
+    int16_t d = (int16_t)radius - (int16_t)peak;
+    if (dir < 0) {
+        d = (int16_t)-d; /* 归一化：d > 0 恒为"流动前方" */
+    }
+
+    const uint16_t ad = (uint16_t)((d >= 0) ? d : -d);
+    const uint16_t half = (uint16_t)((uint32_t)width *
+                                     ((d >= 0) ? AURORA_WANDER_FRONT_NUM : AURORA_WANDER_TAIL_NUM) / 5U);
+
+    if (half == 0U || ad >= half) {
+        return 0;
+    }
+
+    const uint16_t idx = 64U + (uint16_t)((uint32_t)ad * 64U / half);
+    const int16_t c = s_sine_table[idx & 0xffU];
+    return (uint8_t)((uint32_t)c * 255U / 32767U);
+}
+
+/* 渲染一侧翅膀。right=true 表示右翼（滞后 0.7s，暖色段色相向暖侧偏）。 */
+static void aurora_wander_render_wing(rgb_t *dst, uint32_t t_ms, bool right)
+{
+    /* 暖色交织窗：38~48s 的升余弦，两端为 0，不影响循环接缝。 */
+    int32_t warm_split = 0;
+    if (t_ms >= AURORA_WANDER_WARM_WIN0_MS && t_ms <= AURORA_WANDER_WARM_WIN1_MS) {
+        const uint32_t wp = (uint32_t)((t_ms - AURORA_WANDER_WARM_WIN0_MS) * 256U /
+                                       (AURORA_WANDER_WARM_WIN1_MS - AURORA_WANDER_WARM_WIN0_MS));
+        const int16_t cosv = s_sine_table[(wp + 64U) & 0xffU];
+        const uint32_t window = (uint32_t)(32768 - cosv) / 2U; /* 0..32768 */
+        warm_split = (int32_t)(window * AURORA_WANDER_WARM_SPLIT_DEG / 32768U);
+    }
+
+    /* 整体呼吸：±3%，周期 10s（整除 60s，故循环连续）。 */
+    const uint32_t bp = (uint32_t)((t_ms % AURORA_WANDER_BREATH_MS) * 256U / AURORA_WANDER_BREATH_MS);
+    const int16_t bs = s_sine_table[bp & 0xffU];
+    const uint8_t breath_q8 = (uint8_t)(255U + (int32_t)bs *
+                                                  (AURORA_WANDER_BREATH_PCT * 255 / 100) / 32767);
+
+    const uint8_t env_q8 = aurora_wander_env_q8(t_ms);
+
+    for (uint8_t sid = 0; sid < BOARD_WS2812_LEDS_PER_GROUP; ++sid) {
+        const aurora_led_pos_t *pos = &s_aurora_wing_pos[sid];
+
+        /* 空间层级到达延迟：越靠外的 LED 越晚看到同一时刻的极光。 */
+        uint8_t zone_rank = 0;
+        if (!(pos->zone_mask & AURORA_ZONE_CENTER)) {
+            if (pos->zone_mask & AURORA_ZONE_INNER) {
+                zone_rank = 1;
+            } else if (pos->zone_mask & AURORA_ZONE_MIDDLE) {
+                zone_rank = 2;
+            } else {
+                zone_rank = 3;
+            }
+        }
+        const uint32_t t_led = (t_ms + AURORA_WANDER_DURATION_MS -
+                                s_aurora_zone_delay_ms[zone_rank]) % AURORA_WANDER_DURATION_MS;
+
+        aurora_wander_state_t st;
+        aurora_wander_sample(t_led, &st);
+
+        const uint8_t shape = aurora_wander_shape(pos->radius_q8, st.peak, st.width, st.dir);
+
+        /* 光带峰值亮度：色标明度 × 时间包络 × 光带增益(1.0..2.0)。
+         * 乘上形状之前先取峰值，再在 peak↔wash 之间按 shape 插值 —— 这样
+         * 暗场（包络 10%）时光带仍有一个可见下限，不会被 gamma 压成全黑。 */
+        uint32_t peak_v = (uint32_t)st.val * env_q8 / 255U;
+        peak_v = peak_v * (256U + (uint32_t)st.gain) / 256U;
+        if (peak_v > 255U) {
+            peak_v = 255U;
+        }
+        if (peak_v < AURORA_WANDER_BAND_MIN_Q8) {
+            peak_v = AURORA_WANDER_BAND_MIN_Q8;
+        }
+        uint32_t wash_v = peak_v * AURORA_WANDER_WASH_NUM / 256U;
+        const uint8_t wash_floor = aurora_wander_wash_floor_q8(t_ms);
+        if (wash_v < wash_floor) {
+            wash_v = wash_floor;
+        }
+        uint32_t v = wash_v + (peak_v - wash_v) * (uint32_t)shape / 255U;
+
+        /* 平滑扰动：两个非公度慢周期叠加，周期都整除 60s → 循环连续。
+         * 逐 LED 相位偏移，所以是"整片极光在抖"而不是灯珠各自闪烁。 */
+        const uint32_t j1 = ((uint32_t)((t_ms % AURORA_WANDER_JITTER_MS_A) * 256U /
+                                        AURORA_WANDER_JITTER_MS_A) +
+                             (uint32_t)sid * 37U) & 0xffU;
+        const uint32_t j2 = ((uint32_t)((t_ms % AURORA_WANDER_JITTER_MS_B) * 256U /
+                                        AURORA_WANDER_JITTER_MS_B) +
+                             (uint32_t)sid * 61U) & 0xffU;
+        const int32_t js = (int32_t)s_sine_table[j1] + (int32_t)s_sine_table[j2];
+        const uint8_t jitter_q8 = (uint8_t)(255U + js * (AURORA_WANDER_JITTER_PCT * 255 / 100) / 65534);
+
+        /* 沿翼竖向行波：按 y 坐标错相，让极光有上下起伏而不是纯径向扫。 */
+        const uint32_t sp = ((uint32_t)((t_ms % AURORA_WANDER_SWAY_MS) * 256U / AURORA_WANDER_SWAY_MS) +
+                             (uint32_t)pos->y_q8 * 90U / 255U) & 0xffU;
+        const int16_t ss = s_sine_table[sp];
+        const uint8_t sway_q8 = (uint8_t)(255U + (int32_t)ss *
+                                                    (AURORA_WANDER_SWAY_PCT * 255 / 100) / 32767);
+
+        v = v * breath_q8 / 255U;
+        v = v * sway_q8 / 255U;
+        v = v * jitter_q8 / 255U;
+        if (v > 255U) {
+            v = 255U;
+        }
+
+        int32_t hue = st.hue;
+        hue += right ? -warm_split : warm_split;
+        hue += (int32_t)ss * AURORA_WANDER_SWAY_HUE_DEG / 32767;
+        hue += (int32_t)js * AURORA_WANDER_JITTER_HUE_DEG / 65534;
+        hue %= 360;
+        if (hue < 0) {
+            hue += 360;
+        }
+
+        dst[s_aurora_phys_index[sid]] =
+            apply_app_brightness(butterfly_leds_hsv((uint16_t)hue, st.sat, s_gamma_table[v]));
+    }
+}
+
+static void render_aurora_wander_frame(void)
+{
+    const int64_t now = esp_timer_get_time();
+    if (s_aurora_wander_t0_us == 0) {
+        s_aurora_wander_t0_us = now;
+    }
+
+    /* 用墙上时钟推进相位：60s 循环不受 LOW_POWER_FRAME_SCALE 影响。 */
+    const uint32_t elapsed = (uint32_t)((now - s_aurora_wander_t0_us) / 1000);
+    const uint32_t t_left = elapsed % AURORA_WANDER_DURATION_MS;
+    const uint32_t t_right = (t_left + AURORA_WANDER_DURATION_MS -
+                              AURORA_WANDER_WING_PHASE_MS) % AURORA_WANDER_DURATION_MS;
+
+    /* group A = 左翼，group B = 右翼（沿用工程既有约定：温度告警走 A、湿度
+     * 告警走 B，对应左/右翼）。 */
+    aurora_wander_render_wing(s_group_a, t_left, false);
+    aurora_wander_render_wing(s_group_b, t_right, true);
+
+    s_current_led_a = INVALID_LED_INDEX;
+    s_current_led_b = INVALID_LED_INDEX;
 }
 
 /* ---------------------------------------------------------------------------
@@ -399,151 +833,155 @@ static void render_complementary_frame(void)
     s_current_led_b = INVALID_LED_INDEX;
 }
 
-/* 45 min "butterfly day rhythm": sunrise wakes from deep blue to warm white;
- * sunset retreats from gold to violet and low ember. Progress is wall-clock
- * (esp_timer) so the ramp is smooth regardless of the LED frame cadence. */
+/* Sunrise and sunset use the spatial map instead of WS2812 buffer order.
+ * L1/R1 are nearest the body and L9/R9 are the outer upper tips. */
+static uint16_t sun_s_curve(uint16_t progress)
+{
+    uint32_t p = progress > 1000U ? 1000U : progress;
+    return (uint16_t)(p * p * (3000U - 2U * p) / 1000000U);
+}
+
+static rgb_t sun_color_for_progress(bool sunrise, uint16_t progress)
+{
+    static const uint16_t sunrise_t[] = { 0, 200, 400, 667, 867, 1000 };
+    static const rgb_t sunrise_colors[] = {
+        { .r = 8, .g = 12, .b = 42 },
+        { .r = 42, .g = 30, .b = 100 },
+        { .r = 220, .g = 76, .b = 112 },
+        { .r = 255, .g = 128, .b = 48 },
+        { .r = 255, .g = 202, .b = 76 },
+        { .r = 255, .g = 235, .b = 180 },
+    };
+    static const uint16_t sunset_t[] = { 0, 200, 400, 600, 800, 950, 1000 };
+    static const rgb_t sunset_colors[] = {
+        { .r = 255, .g = 235, .b = 180 },
+        { .r = 255, .g = 202, .b = 76 },
+        { .r = 255, .g = 128, .b = 48 },
+        { .r = 236, .g = 92, .b = 104 },
+        { .r = 132, .g = 62, .b = 180 },
+        { .r = 62, .g = 42, .b = 150 },
+        { .r = 8, .g = 12, .b = 42 },
+    };
+
+    const uint16_t *times = sunrise ? sunrise_t : sunset_t;
+    const rgb_t *colors = sunrise ? sunrise_colors : sunset_colors;
+    const size_t count = sunrise
+                             ? sizeof(sunrise_t) / sizeof(sunrise_t[0])
+                             : sizeof(sunset_t) / sizeof(sunset_t[0]);
+    size_t index = 0;
+    while (index + 1 < count && progress >= times[index + 1]) {
+        ++index;
+    }
+    if (index + 1 == count) {
+        return colors[count - 1];
+    }
+
+    uint16_t span = (uint16_t)(times[index + 1] - times[index]);
+    uint16_t local = span == 0U ? 1000U : (uint16_t)((progress - times[index]) * 1000U / span);
+    return mix_rgb(colors[index], colors[index + 1], sun_s_curve(local));
+}
+
+static uint8_t sun_value_for_progress(bool sunrise, uint16_t progress)
+{
+    uint16_t eased = sun_s_curve(progress);
+    if (sunrise) {
+        return (uint8_t)(SUN_EFFECT_MIN_VALUE +
+                         (uint32_t)eased * (SUN_EFFECT_MAX_VALUE - SUN_EFFECT_MIN_VALUE) / 1000U);
+    }
+    return (uint8_t)(SUN_EFFECT_MAX_VALUE -
+                     (uint32_t)eased * (SUN_EFFECT_MAX_VALUE - SUN_EFFECT_MIN_VALUE) / 1000U);
+}
+
+static uint16_t sun_front_radius(bool sunrise, uint16_t progress)
+{
+    uint16_t eased = sun_s_curve(progress);
+    if (sunrise) {
+        return (uint16_t)(8U + (uint32_t)eased * 247U / 1000U);
+    }
+    return (uint16_t)(255U - (uint32_t)eased * 247U / 1000U);
+}
+
+static uint16_t sun_spatial_coverage(bool sunrise, uint8_t radius, uint16_t front, uint16_t spread)
+{
+    (void)sunrise;
+    if (radius <= front) {
+        return 1000;
+    }
+
+    uint16_t distance = (uint16_t)radius - front;
+    if (distance >= spread) {
+        return 40;
+    }
+
+    uint16_t local = (uint16_t)((spread - distance) * 1000U / spread);
+    return (uint16_t)(40U + (uint32_t)sun_s_curve(local) * 960U / 1000U);
+}
+
+static uint32_t sun_elapsed_ms(bool sunrise, int64_t now_us)
+{
+    int64_t elapsed_us = now_us - s_sun_transition_start_us;
+    if (elapsed_us <= 0) {
+        return 0;
+    }
+
+    uint32_t duration_ms = sunrise ? SUNRISE_DURATION_MS : SUNSET_DURATION_MS;
+    int64_t duration_us = (int64_t)duration_ms * 1000LL;
+    if (elapsed_us >= duration_us) {
+        return duration_ms;
+    }
+    return (uint32_t)(elapsed_us / 1000LL);
+}
+
+static void render_sun_wing(rgb_t *dst, bool sunrise, uint32_t elapsed_ms)
+{
+    uint32_t duration_ms = sunrise ? SUNRISE_DURATION_MS : SUNSET_DURATION_MS;
+    uint16_t progress = (uint16_t)((uint64_t)elapsed_ms * 1000U / duration_ms);
+    uint16_t front = sun_front_radius(sunrise, progress);
+    uint16_t spread = sunrise
+                          ? (uint16_t)(28U + (uint32_t)progress * 44U / 1000U)
+                          : (uint16_t)(34U - (uint32_t)progress * 14U / 1000U);
+    uint8_t scene_value = sun_value_for_progress(sunrise, progress);
+    rgb_t scene_color = sun_color_for_progress(sunrise, progress);
+    const rgb_t night_color = { .r = 7, .g = 10, .b = 32 };
+
+    for (uint8_t sid = 0; sid < BOARD_WS2812_LEDS_PER_GROUP; ++sid) {
+        const aurora_led_pos_t *pos = &s_aurora_wing_pos[sid];
+        uint16_t coverage = sun_spatial_coverage(sunrise, pos->radius_q8, front, spread);
+        rgb_t color = mix_rgb(night_color, scene_color, coverage);
+        uint16_t value = 2U + (uint32_t)scene_value * coverage / 1000U;
+        if (value > 255U) {
+            value = 255U;
+        }
+        uint8_t output_value = s_gamma_table[value];
+        if (sunrise) {
+            uint8_t sunrise_floor = (uint8_t)(
+                SUNRISE_MIN_OUTPUT_START +
+                (uint32_t)progress * (SUNRISE_MIN_OUTPUT_END - SUNRISE_MIN_OUTPUT_START) / 1000U);
+            if (output_value < sunrise_floor) {
+                output_value = sunrise_floor;
+            }
+        }
+
+        dst[s_aurora_phys_index[sid]] =
+            apply_app_brightness(scale_rgb_value(color, output_value));
+    }
+}
+
+/* Wall-clock driven, non-blocking day transition. Sunrise expands from the
+ * body to the wing tips; sunset retracts from the tips back to L1/R1. */
 static void render_sun_frame(bool sunrise)
 {
-    int64_t elapsed_us = esp_timer_get_time() - s_sun_transition_start_us;
-    if (elapsed_us < 0) {
-        elapsed_us = 0;
-    }
-    uint32_t elapsed_ms = (uint32_t)(elapsed_us / 1000);
-    if (elapsed_ms > SUN_DURATION_MS) {
-        elapsed_ms = SUN_DURATION_MS;
-    }
-
-    uint32_t progress = (uint32_t)((uint64_t)elapsed_ms * 1000 / SUN_DURATION_MS);
-    uint8_t breath = triangle_wave_u8((uint32_t)(elapsed_ms / 600), 96);
-    uint8_t sparkle = triangle_wave_u8((uint32_t)(elapsed_ms / 900), 32);
-    rgb_t body;
-    rgb_t edge;
-    uint8_t body_value;
-    uint8_t edge_value;
-
-    if (sunrise) {
-        if (progress < 111) {
-            body = mix_rgb((rgb_t) { 8, 16, 42 }, (rgb_t) { 24, 34, 72 }, progress * 1000 / 111);
-            edge = body;
-            body_value = 8 + (uint8_t)((uint32_t)breath * 10 / 255);
-            edge_value = body_value;
-        } else if (progress < 333) {
-            uint16_t p = (uint16_t)((progress - 111) * 1000 / 222);
-            body = mix_rgb((rgb_t) { 24, 34, 72 }, (rgb_t) { 255, 122, 122 }, p);
-            edge = mix_rgb((rgb_t) { 255, 112, 68 }, (rgb_t) { 255, 176, 118 }, p);
-            body_value = 18 + (uint8_t)((uint32_t)p * 42 / 1000);
-            edge_value = 30 + (uint8_t)((uint32_t)breath * 30 / 255);
-        } else if (progress < 667) {
-            uint16_t p = (uint16_t)((progress - 333) * 1000 / 334);
-            body = mix_rgb((rgb_t) { 255, 122, 122 }, (rgb_t) { 255, 190, 70 }, p);
-            edge = mix_rgb((rgb_t) { 255, 176, 118 }, (rgb_t) { 255, 214, 120 }, p);
-            body_value = 60 + (uint8_t)((uint32_t)p * 90 / 1000);
-            edge_value = 80 + (uint8_t)((uint32_t)sparkle * 36 / 255);
-        } else if (progress < 889) {
-            uint16_t p = (uint16_t)((progress - 667) * 1000 / 222);
-            body = mix_rgb((rgb_t) { 255, 190, 70 }, (rgb_t) { 255, 236, 210 }, p);
-            edge = mix_rgb((rgb_t) { 255, 214, 120 }, (rgb_t) { 255, 244, 224 }, p);
-            body_value = 150 + (uint8_t)((uint32_t)p * 28 / 1000);
-            edge_value = 156 + (uint8_t)((uint32_t)breath * 22 / 255);
-        } else {
-            uint16_t p = (uint16_t)((progress - 889) * 1000 / 111);
-            body = mix_rgb((rgb_t) { 255, 236, 210 }, (rgb_t) { 255, 226, 160 }, p);
-            edge = mix_rgb((rgb_t) { 255, 244, 224 }, (rgb_t) { 255, 204, 90 }, sparkle);
-            body_value = 162;
-            edge_value = 132 + (uint8_t)((uint32_t)sparkle * 38 / 255);
-        }
+    const int64_t now_us = esp_timer_get_time();
+    const uint32_t elapsed_ms = sun_elapsed_ms(sunrise, now_us);
+    uint32_t right_elapsed_ms = elapsed_ms;
+    if (right_elapsed_ms > SUN_WING_PHASE_MS) {
+        right_elapsed_ms -= SUN_WING_PHASE_MS;
     } else {
-        if (progress < 222) {
-            body = mix_rgb((rgb_t) { 255, 236, 210 }, (rgb_t) { 255, 190, 64 }, progress * 1000 / 222);
-            edge = mix_rgb((rgb_t) { 255, 222, 128 }, (rgb_t) { 255, 156, 58 }, sparkle);
-            body_value = 166 - (uint8_t)((uint32_t)progress * 24 / 222);
-            edge_value = 132 + (uint8_t)((uint32_t)breath * 32 / 255);
-        } else if (progress < 556) {
-            uint16_t p = (uint16_t)((progress - 222) * 1000 / 334);
-            body = mix_rgb((rgb_t) { 255, 190, 64 }, (rgb_t) { 116, 62, 180 }, p);
-            edge = mix_rgb((rgb_t) { 255, 94, 82 }, (rgb_t) { 92, 70, 190 }, p);
-            body_value = 142 - (uint8_t)((uint32_t)p * 52 / 1000);
-            edge_value = 126 - (uint8_t)((uint32_t)p * 38 / 1000);
-        } else if (progress < 778) {
-            uint16_t p = (uint16_t)((progress - 556) * 1000 / 222);
-            body = mix_rgb((rgb_t) { 116, 62, 180 }, (rgb_t) { 22, 28, 74 }, p);
-            edge = mix_rgb((rgb_t) { 92, 70, 190 }, (rgb_t) { 45, 28, 88 }, p);
-            body_value = 90 - (uint8_t)((uint32_t)p * 42 / 1000);
-            edge_value = 80 - (uint8_t)((uint32_t)p * 36 / 1000);
-        } else if (progress < 956) {
-            uint16_t p = (uint16_t)((progress - 778) * 1000 / 178);
-            body = mix_rgb((rgb_t) { 22, 28, 74 }, (rgb_t) { 48, 18, 20 }, p);
-            edge = mix_rgb((rgb_t) { 96, 40, 26 }, (rgb_t) { 128, 54, 24 }, sparkle);
-            body_value = 38 - (uint8_t)((uint32_t)p * 16 / 1000);
-            edge_value = 30 + (uint8_t)((uint32_t)sparkle * 18 / 255);
-        } else {
-            uint16_t p = (uint16_t)((progress - 956) * 1000 / 44);
-            body = mix_rgb((rgb_t) { 48, 18, 20 }, (rgb_t) { 7, 10, 24 }, p);
-            edge = mix_rgb((rgb_t) { 128, 54, 24 }, (rgb_t) { 10, 8, 18 }, p);
-            body_value = 20 - (uint8_t)((uint32_t)p * 12 / 1000);
-            edge_value = 18 - (uint8_t)((uint32_t)p * 10 / 1000);
-        }
+        right_elapsed_ms = 0;
     }
 
-    /* 太阳位置：progress 0→1000 沿灯带方向移动。
-     * 日出：太阳从地平线(i=0) 升到天顶(i=N-1)；
-     * 日落：太阳从天顶(i=N-1) 落到地平线(i=0)。 */
-    uint8_t sun_idx_a = sunrise
-        ? (uint8_t)((uint32_t)progress * (BOARD_WS2812_LEDS_PER_GROUP - 1) / 1000)
-        : (uint8_t)((uint32_t)(1000 - progress) * (BOARD_WS2812_LEDS_PER_GROUP - 1) / 1000);
-    uint8_t sun_idx_b = sun_idx_a + 2;
-    if (sun_idx_b >= BOARD_WS2812_LEDS_PER_GROUP) {
-        sun_idx_b = BOARD_WS2812_LEDS_PER_GROUP - 1;
-    }
-
-    /* 沿灯带垂直渐变（地平线端=edge 暖亮 → 天顶端=body 冷暗）
-     * + 太阳光柱（随 progress 沿灯带扫过，半径 5 颗三层亮度）。
-     * 每颗灯独立颜色/亮度，修复原版"全灯同色=单一亮灯"的问题
-     * （原版只分 edge/body 两色，没有空间维度）。 */
-    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
-        uint16_t t = (uint16_t)((uint32_t)i * 1000 / (BOARD_WS2812_LEDS_PER_GROUP - 1));
-        rgb_t base = mix_rgb(edge, body, t);
-
-        /* 基础亮度：地平线端 edge_value 主导，天顶端 body_value 主导 */
-        uint16_t local_value = (uint16_t)(
-            (uint32_t)edge_value * (1000 - t) / 1000 +
-            (uint32_t)body_value * t / 1000);
-        if (local_value < 40) {
-            local_value = 40;  /* 防止日出/日落早期整条灯带全黑 */
-        }
-
-        /* A 翼太阳光柱：中心 1 颗超亮(+140)、内圈 2 颗亮(+100)、外圈 3 颗较亮(+60) */
-        uint8_t dist = (i > sun_idx_a) ? (uint8_t)(i - sun_idx_a) : (uint8_t)(sun_idx_a - i);
-        uint16_t boost = 0;
-        if (dist == 0) {
-            boost = 140;
-        } else if (dist <= 2) {
-            boost = 100;
-        } else if (dist <= 5) {
-            boost = 60;
-        }
-        uint16_t bright = local_value + boost;
-        if (bright > 255) {
-            bright = 255;
-        }
-        s_group_a[i] = apply_app_brightness(scale_rgb_value(base, (uint8_t)bright));
-
-        /* B 翼：太阳位置错开 2 颗，模拟两翼略微不同步 */
-        uint8_t dist_b = (i > sun_idx_b) ? (uint8_t)(i - sun_idx_b) : (uint8_t)(sun_idx_b - i);
-        uint16_t boost_b = 0;
-        if (dist_b == 0) {
-            boost_b = 140;
-        } else if (dist_b <= 2) {
-            boost_b = 100;
-        } else if (dist_b <= 5) {
-            boost_b = 60;
-        }
-        uint16_t bright_b = local_value + boost_b;
-        if (bright_b > 255) {
-            bright_b = 255;
-        }
-        s_group_b[i] = apply_app_brightness(scale_rgb_value(base, (uint8_t)bright_b));
-    }
+    render_sun_wing(s_group_a, sunrise, elapsed_ms);
+    render_sun_wing(s_group_b, sunrise, right_elapsed_ms);
 
     s_current_led_a = INVALID_LED_INDEX;
     s_current_led_b = INVALID_LED_INDEX;
@@ -614,9 +1052,11 @@ static void render_jellyfish_frame(void)
         uint8_t tentacle_phase = (uint8_t)((i + s_jellyfish_frame / 8) % 4);
         bool tentacle = tentacle_phase == 0;
         uint8_t ripple = triangle_wave_u8(s_jellyfish_frame * 2 + i * 11, 64);
+        /* floor 抬到 160 → cap180 下 final=64/255=25% PWM，肉眼清晰；
+         * 触手仍高于非触手保留"深层灯带浮动"的对比。 */
         uint8_t value = tentacle
-                            ? (uint8_t)(24 + (uint16_t)breath * 48 / 255 + (uint16_t)ripple * 34 / 255)
-                            : (uint8_t)(5 + (uint16_t)breath * 7 / 255);
+                            ? (uint8_t)(160 + (uint16_t)breath * 60 / 255 + (uint16_t)ripple * 34 / 255)
+                            : (uint8_t)(160 + (uint16_t)breath * 40 / 255);
         bool violet = (i % 4) >= 2;
         uint16_t hue_a = violet ? 272 : 184;
         uint16_t hue_b = violet ? 292 : 202;
@@ -627,63 +1067,6 @@ static void render_jellyfish_frame(void)
     s_current_led_a = INVALID_LED_INDEX;
     s_current_led_b = INVALID_LED_INDEX;
     ++s_jellyfish_frame;
-}
-
-/* Aurora 极光漫游：绿青蓝紫色幕沿灯带起伏漂移 + 高亮光柱对流扫过。
- *
- * 设计要点：
- *   1. 亮度：三波叠加（整数三角波，无浮点）做亮度包络 — 长波漂移 + 中频起伏 + 短波细节，
- *      加权后形成沿灯带方向移动的亮暗带。底色 45 + 亮带 0~195，峰值 240。
- *   2. 色相跨度 160°：亮带中心 env≈255 → hue≈130(绿)；暗处 env≈0 → hue≈290(紫红)。
- *      中间经青(170)→蓝(210)→紫(260)，符合真实极光色序（绿主体 + 紫红底边）。
- *   3. 光柱扫描：每 ~300ms 移动一格的高亮带（半径 3 颗，中心 +60），A 翼正向、
- *      B 翼延迟半周期(6 颗)，形成双翼"对流"动态，肉眼明显可见。 */
-static void render_aurora_frame(void)
-{
-    const uint32_t f = s_aurora_frame;
-
-    /* 沿灯带方向的高亮光柱扫描位置（A 翼正向，B 翼延迟半周期形成对流） */
-    uint8_t scan_pos = (uint8_t)((f / 3) % BOARD_WS2812_LEDS_PER_GROUP);
-    uint8_t scan_pos_b = (uint8_t)((scan_pos + BOARD_WS2812_LEDS_PER_GROUP / 2) %
-                                    BOARD_WS2812_LEDS_PER_GROUP);
-
-    for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
-        /* 三波叠加亮度包络，加权平均到 0~255 */
-        uint8_t wave1 = triangle_wave_u8(f + i * 17, 140);        /* 长波：整体漂移 */
-        uint8_t wave2 = triangle_wave_u8(f * 2 + i * 29, 96);     /* 中频：起伏 */
-        uint8_t wave3 = triangle_wave_u8(f * 3 + i * 41, 64);     /* 短波：细节 */
-        uint16_t env = (wave1 * 6 + wave2 * 3 + wave3 * 2) / 11;   /* 0~255 加权 */
-        uint8_t value = 45 + (uint16_t)env * 195 / 255;             /* 底色 45 + 亮带，峰值 240 */
-
-        /* 色相：亮带中心 env≈255 → hue≈130(绿)；暗处 env≈0 → hue≈290(紫红) */
-        uint16_t hue_base = 130 + (uint16_t)(255 - env) * 160 / 255;
-        uint16_t hue_a = (uint16_t)(hue_base + (f / 4 + i * 7) % 25);
-        uint16_t hue_b = (uint16_t)(hue_base +
-                                    (f / 4 + (BOARD_WS2812_LEDS_PER_GROUP - i) * 7) % 25);
-
-        /* A 翼：正向扫描光柱加成（半径 3 颗，中心 +60） */
-        uint8_t d_a = (i > scan_pos) ? (uint8_t)(i - scan_pos) : (uint8_t)(scan_pos - i);
-        if (d_a > 3) {
-            d_a = 3;
-        }
-        uint16_t boost_a = (uint16_t)((3 - d_a) * 60 / 3);  /* 0~60 */
-        uint8_t v_a = (value + boost_a > 255) ? 255 : (uint8_t)(value + boost_a);
-
-        /* B 翼：延迟半周期扫描光柱 */
-        uint8_t d_b = (i > scan_pos_b) ? (uint8_t)(i - scan_pos_b) : (uint8_t)(scan_pos_b - i);
-        if (d_b > 3) {
-            d_b = 3;
-        }
-        uint16_t boost_b = (uint16_t)((3 - d_b) * 60 / 3);
-        uint8_t v_b = (value + boost_b > 255) ? 255 : (uint8_t)(value + boost_b);
-
-        s_group_a[i] = apply_app_brightness(butterfly_leds_hsv(hue_a, 255, v_a));
-        s_group_b[i] = apply_app_brightness(butterfly_leds_hsv(hue_b, 255, v_b));
-    }
-
-    s_current_led_a = INVALID_LED_INDEX;
-    s_current_led_b = INVALID_LED_INDEX;
-    ++s_aurora_frame;
 }
 
 /* Meteor: two comet heads cross the wings in opposite directions, leaving a
@@ -730,8 +1113,10 @@ static void render_demo_frame(void)
 
 static void render_planet_frame(void)
 {
-    static const uint8_t s_planet_breath_min[] = { 18, 24, 20, 22, 18, 16, 18, 16, 14 };
-    static const uint8_t s_planet_breath_max[] = { 108, 142, 132, 148, 120, 112, 126, 118, 104 };
+    /* floor 全部抬到 160（cap=180 下 final ≥ 25% PWM，肉眼清晰可见）；
+     * ceiling 抬到 ≥240 保证呼吸跌宕感。 */
+    static const uint8_t s_planet_breath_min[] = { 160, 160, 160, 160, 160, 160, 160, 160, 160 };
+    static const uint8_t s_planet_breath_max[] = { 240, 244, 240, 248, 240, 240, 244, 240, 240 };
     static const uint8_t s_planet_speed[] = { 5, 4, 3, 4, 2, 2, 3, 2, 1 };
     static const uint8_t s_planet_tail[] = { 2, 3, 4, 3, 5, 5, 4, 5, 3 };
 
@@ -807,11 +1192,12 @@ static uint8_t alert_intensity_for(const env_alert_state_t *alert)
     if (alert_fast_flash_active(alert)) {
         int64_t elapsed_ms = app_time_ms() - alert->active_start_ms;
         bool on = ((elapsed_ms / ENV_ALERT_FAST_FLASH_MS) % 2) == 0;
-        return on ? 255 : 18;
+        return on ? 255 : 160;  /* off 段也保持 25% PWM，避免一闪一黑看不见 */
     }
 
     uint8_t breath = triangle_wave_u8(s_env_alert_frame, ENV_ALERT_BREATH_FRAMES);
-    return 36 + (uint16_t)breath * 112 / 255;
+    /* floor 160，峰 240：cap=180 下 25%~70% PWM 区间，全段肉眼可见。 */
+    return 160 + (uint16_t)breath * 80 / 255;
 }
 
 static rgb_t color_for_stops(const env_color_stop_t stops[ENV_COLOR_STOP_COUNT], int16_t value_x100)
@@ -928,7 +1314,7 @@ static uint32_t base_frame_interval_ms(void)
     case PAPILLON_BLE_MODE_JELLYFISH:
         return JELLYFISH_FRAME_MS;
     case PAPILLON_BLE_MODE_AURORA:
-        return AURORA_FRAME_MS;
+        return AURORA_WANDER_FRAME_MS;
     case PAPILLON_BLE_MODE_METEOR:
         return METEOR_FRAME_MS;
     default:
@@ -942,6 +1328,11 @@ static uint32_t base_frame_interval_ms(void)
 uint32_t frame_interval_ms(void)
 {
     return (uint32_t)((uint64_t)base_frame_interval_ms() * CONFIG_PAPILLON_LOW_POWER_FRAME_SCALE / 100);
+}
+
+uint32_t papillon_sun_effect_duration_ms(papillon_ble_mode_t mode)
+{
+    return mode == PAPILLON_BLE_MODE_SUNSET ? SUNSET_DURATION_MS : SUNRISE_DURATION_MS;
 }
 
 void papillon_effects_set_music_energy(uint8_t energy)
@@ -1046,7 +1437,7 @@ void render_current_mode(void)
         break;
 
     case PAPILLON_BLE_MODE_AURORA:
-        render_aurora_frame();
+        render_aurora_wander_frame();
         break;
 
     case PAPILLON_BLE_MODE_METEOR:
@@ -1086,8 +1477,10 @@ void reset_effect_phase(void)
     s_default_frame = 0;
     s_wave_frame = 0;
     s_jellyfish_frame = 0;
-    s_aurora_frame = 0;
     s_meteor_frame = 0;
+    /* 0 = "未开始"：下一次进入 AURORA_WANDER 时从墙上时钟重新起算，
+     * 保证每次切进去都是从 0s（极光苏醒）开始。 */
+    s_aurora_wander_t0_us = 0;
     /* (Re)start any sunrise/sunset ramp from "now". Only read while in
      * SUNRISE/SUNSET mode, so resetting it on every mode switch is harmless. */
     s_sun_transition_start_us = esp_timer_get_time();

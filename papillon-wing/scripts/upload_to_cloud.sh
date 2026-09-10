@@ -62,7 +62,15 @@ fi
 
 # CloudBase CLI 3.x uses the global default environment and positional cloud
 # paths; select the requested environment once so all subsequent commands use it.
-tcb env use "${TCB_ENV}" >/dev/null
+# NOTE: CloudBase CLI writes errors (including the "not logged in" one) to
+# stdout, so redirecting only stdout would swallow the real failure reason.
+if ! TCB_ENV_OUT=$(tcb env use "${TCB_ENV}" 2>&1); then
+    echo "❌ tcb env use ${TCB_ENV} 失败:" >&2
+    echo "${TCB_ENV_OUT}" >&2
+    echo "" >&2
+    echo "   常见原因:未登录。先跑 tcb login(会开浏览器授权),再重跑本脚本。" >&2
+    exit 1
+fi
 
 # ---- 校验 manifest 关键字段 ----
 echo "🔍 校验 firmware_manifest.json 字段..."

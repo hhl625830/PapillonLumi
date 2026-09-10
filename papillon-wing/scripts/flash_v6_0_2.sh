@@ -18,6 +18,8 @@ fi
 
 cd "${PROJECT_DIR}"
 echo "开始烧录并打开串口监视器..."
-unset IDF_PYTHON_ENV_PATH
-source ~/.espressif/v6.0.2/esp-idf/export.sh
+# IDF_PATH / python venv selection / PATH hygiene live in the repo-root
+# scripts/_idf_env.sh, shared with papillon_nest and build_v6_0_2.sh so the
+# toolchain bootstrap has exactly one definition.
+source "${PROJECT_DIR}/../scripts/_idf_env.sh"
 idf.py -B build_v6_0_2 -p "${PORT}" flash
