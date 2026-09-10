@@ -6,6 +6,19 @@
 ---
 
 ## 发版历史
+### v1.3.0  (version_code = 64)  ·  2026-09-10
+
+- **git:**    `38cb2b77`
+- **SHA256:** `75da9cac4ebe47681a3883ba7bab311c00cfe883ccdd121ad9b82b6850276798`
+- **size:**   1365616 bytes
+- **build:**  `2026-09-10T00:35:30Z` (UTC)
+
+**变更**
+
+- feat: update butterfly lighting effects (38cb2b7)
+
+---
+
 ### v1.3.0  (version_code = 63)  ·  2026-09-09
 
 - **git:**    `cc1340eb`
