@@ -1,0 +1,323 @@
+// 本文件由 tools/split-index.js 从 pages/index/index.js 自动拆出，请勿手改内容。
+// 需要调整请先改 index.js 后重跑脚本，或直接编辑本文件并从 index.js 摘掉对应片段。
+
+const DEVICE_NAME = 'PAPILLON'
+
+const SERVICE_UUID = '9f7d0001-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+const STATUS_UUID = '9f7d0002-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+const COMMAND_UUID = '9f7d0003-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 命令应答通知：[cmd_id][ack_status][latency_ms u16 LE]
+const ACK_UUID = '9f7d0004-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 设备身份只读：[major][minor][patch][hw_model][boot_reason][uptime u32 LE][3 reserved]
+const DEVICE_INFO_UUID = '9f7d0005-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+const WIFI_CRED_UUID = '9f7d0006-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 固件版本只读：[version_code u32 LE][major][minor][patch][build u16 LE][3 reserved]
+// version_code 是**发布号**（只在固件 --release 时递增），build 是每次构建都涨的
+// 构建序号。判新只比 version_code；build 仅供显示与定位具体产物。两者刻意不同源，
+// 所以同一台设备可能出现 build 比 code 大的情况，这是正常的。
+const FW_VERSION_UUID = '9f7d0007-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// ---------------------------------------------------------------------------
+// papillon_nest 终端（Phase 4）· 与蝴蝶同一个 UUID 家族，但序号段不重叠。
+// 终端只有一件事与小程序有交集：通过 BLE 配网。它不发 20 字节蝴蝶状态包、
+// 没有温湿度 / LED / OTA，所以走独立的服务和独立的页面。
+const NEST_PROV_SERVICE_UUID = '9f7d0010-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 凭据写入：[总长]SSID\0PASSWORD（分片）—— 字节格式与蝴蝶 WIFI_CRED_UUID 逐字节相同
+const NEST_PROV_CRED_UUID = '9f7d0011-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 配网状态（notify + read）：[state][flags][rssi][reserved]
+const NEST_PROV_STATUS_UUID = '9f7d0012-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 当前 SSID（read，UTF-8 变长）
+const NEST_PROV_SSID_UUID = '9f7d0013-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 设备按 phase3_3_ota.md 从 CONFIG_PAPILLON_OTA_URL 拉取固件；此处固件 URL 由
+// 后台在写入 NVS/构建时注入，小程序侧仅负责触发 0x19。latestVersion 优先从
+// 云函数 getFirmwareUrl 的 manifestOnly:true 模式拉（version_code + version_name），
+// 仅在云端不可达且无缓存时才回退到下面的保底占位版本。
+const OTA_CMD = [0x19]
+
+// 保底值：仅在云函数不可用 + 缓存空时显示给用户，不参与判新。
+// 真正版本判新走云端 version_code（单调递增整数），避免 semver 字符串陷阱（1.2.10 < 1.2.9）。
+const OTA_FALLBACK_LATEST_VERSION = '1.2.1'
+
+// 云端最新版本信息 24h 缓存时长。重连 BLE 时若缓存未过期，不重复查云端。
+const LATEST_FIRMWARE_CACHE_MS = 24 * 3600 * 1000
+// Wi-Fi 凭据的字节格式 / 分片协议 / 密码长度规则，统一由 utils/wifi-cred.js 提供 ——
+// 电子蝴蝶与 papillon_nest 终端共用同一份（格式分叉会表现成「配网看着成功但连不上」）。
+// 单包内容字节数、上限等常量也随之下沉，本文件不再自带一份。
+
+// BLE MTU 协商目标：247 是 ATT 协议上限；固件端 NimBLE 已把 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU
+// 调到 247，协商成功时 Wi-Fi 凭据可 1 片下发，配网耗时从 ~1s 压到一次连接事件，
+// 射频开启时间显著缩短（同时降低 ESP32-C3 平均电流、减小与固件 OTA 期间的 RF 时分冲突）。
+const BLE_TARGET_MTU = 247
+
+// 触发 OTA 后等待设备断 BLE 去连 Wi-Fi 的时长
+const OTA_REBOOT_WAIT_MS = 4000
+
+// 整段升级流程的最长等待：真实 OTA 下载/刷写可能超过 90s，尤其在低网速或大固件时。
+// 设为 4 分钟，避免小程序在设备后台稳定下载时误判失败。
+const OTA_TIMEOUT_MS = 240000
+
+// 88% 阶段的自动重连：设备在连 Wi-Fi / 下载时会把 BLE 让给 Wi-Fi（ESP32-C3 单射频
+// 共存），连接断开是**预期**的，不是故障。升级完成后设备重启并重新广播，手机必须
+// 自己把连接捡回来才能读到新版本号 —— 否则进度条会一直停在 88%（2026-09-16 实测）。
+// 每 3s 试一次，最长 5 分钟（略长于 OTA_TIMEOUT_MS，保证超时提示出现后还在尝试）。
+const OTA_RECONNECT_INTERVAL_MS = 3000
+
+const OTA_RECONNECT_MAX_MS = 300000
+
+// 直连失败这么多次后转「扫描定位」：5 次 × 3s = 15s，够排除"还没重启完"。
+// 设备重启后若换了 BLE 地址（RPA），原 deviceId 指向的设备已不存在，
+// 再直连多少次都不会成功 —— 那时只有重新扫描才能找到它。
+const OTA_RESCAN_AFTER_FAILS = 5
+
+// 一次扫描定位的持续时间
+const OTA_RESOLVE_SCAN_MS = 20000
+
+// 88% 卡住时展示的秒表刷新周期
+const OTA_ELAPSED_TICK_MS = 1000
+
+// 日出 / 日落
+const SUNRISE_CMD = [0x1b]
+
+const SUNSET_CMD = [0x1c]
+
+// 日志
+const LOG_MAX_LINES = 12
+
+// 提醒类日志的冷却时间：设备读数在阈值附近抖动时「提醒中 ⇄ 已就绪」会频繁跳变，
+// 一个冷却窗口内最多落一对提醒日志，避免 12 行日志被刷满。
+// 注意：就绪日志不受此冷却约束（一次连接只会发生一次），否则会被提醒对吞掉。
+// 5s 的含义：一对提醒落盘后 5s 内不再记新的提醒对，超过 5s 的真实「平息后再次超限」如实记下。
+// 状态包约 2s 一次，5s ≈ 跨过 2~3 个上报周期，足以滤掉同一轮抖动。
+// 权衡：若读数持续在阈值上反复横跳，最坏情况约 30s 写满 12 行日志。
+const ALERT_LOG_COOLDOWN_MS = 5000
+
+const COMMANDS = {
+  off: [0x01],
+  full: [0x02],
+  scan: [0x03],
+  rainbow: [0x04],
+  requestStatus: [0x07],
+  demo: [0x08],
+  default: [0x09],
+  planetMercury: [0x0e],
+  planetVenus: [0x0f],
+  planetEarth: [0x10],
+  planetMars: [0x11],
+  planetJupiter: [0x12],
+  planetSaturn: [0x13],
+  planetUranus: [0x14],
+  planetNeptune: [0x15],
+  planetPluto: [0x16],
+  sunrise: [0x1b],
+  sunset: [0x1c],
+  complementary: [0x1a],
+  music: [0x1d],
+  wave: [0x1f],
+  jellyfish: [0x20],
+  aurora: [0x21],
+  meteor: [0x22]
+}
+
+/* 需要携带参数的命令（固件 papillon_ble_parse_command 对长度有严格校验）。
+ * 这里按固件约定集中登记，供带参写入处直接取 cmdId，避免各处散落魔法数字。 */
+const PARAM_COMMANDS = {
+  0x05: { name: 'setColor', len: 4, desc: '[0x05][r][g][b]' },
+  0x06: { name: 'setBrightness', len: 2, desc: '[0x06][value]' },
+  0x0a: { name: 'setTemperatureOffset', len: 3, desc: '[0x0a][int16 LE x100]' },
+  0x0b: { name: 'setHumidityOffset', len: 3, desc: '[0x0b][int16 LE x100]' },
+  0x0c: { name: 'setTemperatureColorStop', len: 7, desc: '[0x0c][index][int16 LE x100][r][g][b]' },
+  0x0d: { name: 'setHumidityColorStop', len: 7, desc: '[0x0d][index][int16 LE x100][r][g][b]' },
+  0x17: { name: 'setTemperatureWarnC', len: 2, desc: '[0x17][celsius]' },
+  0x18: { name: 'setHumidityWarnPercent', len: 2, desc: '[0x18][percent]' },
+  0x1e: { name: 'setMusicEnergy', len: 2, desc: '[0x1e][energy 0-255]' }
+}
+
+// 固件 papillon_ble_ack_status_t
+// 0x06 (电量不足) 在 v1.2.1 固件尚未启用,这里先占位,固件侧后续发码即生效
+// 之前 0x05 (设备未就绪) 被部分场景借用来表达"电量低",新码独立后用户文案更清晰
+const ACK_STATUS_TEXT = {
+  0x00: '执行成功',
+  0x01: '长度错误',
+  0x02: '取值越界',
+  0x03: '无效命令',
+  0x04: '被拒绝',
+  0x05: '设备未就绪',
+  0x06: '电量不足'
+}
+
+const MODE_TEXT = {
+  0: '全灭',
+  1: '全亮',
+  2: '逐颗扫描',
+  3: '彩虹',
+  4: '演示',
+  5: '九星呼吸',
+  6: '水星',
+  7: '金星',
+  8: '地球',
+  9: '火星',
+  10: '木星',
+  11: '土星',
+  12: '天王星',
+  13: '海王星',
+  14: '冥王星',
+  15: '互补色',
+  16: '日出',
+  17: '日落',
+  18: '音乐',
+  19: '波浪',
+  20: '海洋水母',
+  21: '极光漫游',
+  22: '流星回响'
+}
+
+const MODE_BY_COMMAND = {
+  default: 5,
+  off: 0,
+  full: 1,
+  scan: 2,
+  rainbow: 3,
+  demo: 4,
+  jellyfish: 20,
+  aurora: 21,
+  meteor: 22,
+  planetMercury: 6,
+  planetVenus: 7,
+  planetEarth: 8,
+  planetMars: 9,
+  planetJupiter: 10,
+  planetSaturn: 11,
+  planetUranus: 12,
+  planetNeptune: 13,
+  planetPluto: 14
+}
+
+// 状态包第 0 字节（协议版本）从 4 起，固件才理解两件新事：
+//   · flags BIT7 = 夜间休眠
+//   · 0x23 的 00:00/00:00 = 时刻省略，只校时钟
+// 老固件会把 00:00/00:00 当成"日出 = 日落 = 午夜"放行 —— 结果是每天
+// 00:00~00:02 命中，半夜放一次日出。所以「时刻省略」帧必须按版本门禁，
+// 版本未知时也绝不能发（保守优先：宁可这次不校时钟，也不能配个假时刻）。
+const SUN_CLOCK_ONLY_STATUS_VERSION = 4
+
+const STATUS_FLAGS = {
+  sensorAvailable: 0x01,
+  sensorReadOk: 0x02,
+  bleConnected: 0x04,
+  notifyEnabled: 0x08,
+  filterReady: 0x10,
+  temperatureWarning: 0x20,
+  humidityWarning: 0x40,
+  // 状态标志字节最后一位。固件 V45 昼夜作息：夜间静置满 1 小时后灭灯待机，
+  // 期间 BLE 仍在线、手机随时可连，连上即苏醒。老固件该位恒 0，按未知位
+  // 忽略即可，行为不变。
+  nightAsleep: 0x80
+}
+
+const ENV_ALERT_FLAGS = {
+  temperatureActive: 0x01,
+  humidityActive: 0x02,
+  fastFlash: 0x04
+}
+
+// 状态包第 15 字节的 Wi-Fi 配置反馈位（固件 papillon_ble.c 写入）。
+// 让小程序无需看串口日志，也能知道"电子蝴蝶的网络是否配置成功"。
+const WIFI_STATUS = {
+  credReceived: 0x01,
+  connected: 0x02,
+  credSaved: 0x04,
+  error: 0x08
+}
+
+const CONTROL_SCOPES = {
+  active: 'active',
+  all: 'all'
+}
+
+function normalizeUuid(uuid) {
+  return (uuid || '').toLowerCase()
+}
+
+function bytesToBuffer(bytes) {
+  return new Uint8Array(bytes).buffer
+}
+
+function bufferToHex(buffer) {
+  return Array.prototype.map.call(new Uint8Array(buffer), item => {
+    return item.toString(16).padStart(2, '0').toUpperCase()
+  }).join(' ')
+}
+
+function describeProperties(properties) {
+  const names = []
+  if (properties.read) {
+    names.push('read')
+  }
+  if (properties.write) {
+    names.push('write')
+  }
+  if (properties.writeNoResponse) {
+    names.push('writeNoResponse')
+  }
+  if (properties.notify) {
+    names.push('notify')
+  }
+  if (properties.indicate) {
+    names.push('indicate')
+  }
+  return names.length ? names.join(' / ') : '未知'
+}
+
+module.exports = {
+  ACK_STATUS_TEXT,
+  ACK_UUID,
+  ALERT_LOG_COOLDOWN_MS,
+  BLE_TARGET_MTU,
+  COMMANDS,
+  COMMAND_UUID,
+  CONTROL_SCOPES,
+  DEVICE_INFO_UUID,
+  DEVICE_NAME,
+  ENV_ALERT_FLAGS,
+  FW_VERSION_UUID,
+  LATEST_FIRMWARE_CACHE_MS,
+  LOG_MAX_LINES,
+  MODE_BY_COMMAND,
+  MODE_TEXT,
+  NEST_PROV_CRED_UUID,
+  NEST_PROV_SERVICE_UUID,
+  NEST_PROV_SSID_UUID,
+  NEST_PROV_STATUS_UUID,
+  OTA_CMD,
+  OTA_ELAPSED_TICK_MS,
+  OTA_FALLBACK_LATEST_VERSION,
+  OTA_REBOOT_WAIT_MS,
+  OTA_RECONNECT_INTERVAL_MS,
+  OTA_RECONNECT_MAX_MS,
+  OTA_RESCAN_AFTER_FAILS,
+  OTA_RESOLVE_SCAN_MS,
+  OTA_TIMEOUT_MS,
+  PARAM_COMMANDS,
+  SERVICE_UUID,
+  STATUS_FLAGS,
+  STATUS_UUID,
+  SUNRISE_CMD,
+  SUNSET_CMD,
+  SUN_CLOCK_ONLY_STATUS_VERSION,
+  WIFI_CRED_UUID,
+  WIFI_STATUS,
+  bufferToHex,
+  bytesToBuffer,
+  describeProperties,
+  normalizeUuid
+}

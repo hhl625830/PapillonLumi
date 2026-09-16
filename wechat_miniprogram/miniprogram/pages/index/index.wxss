@@ -2,7 +2,7 @@
   min-height: 100vh;
   padding: 18rpx 28rpx calc(96rpx + env(safe-area-inset-bottom));
   box-sizing: border-box;
-  background: #f7f9fc;
+  background: var(--color-paper-raised);
 }
 
 .hero-panel {
@@ -14,7 +14,7 @@
   background:
     radial-gradient(circle at 12% 0%, rgba(255, 107, 122, 0.08) 0%, rgba(255, 107, 122, 0) 36%),
     radial-gradient(circle at 88% 0%, rgba(45, 205, 181, 0.08) 0%, rgba(45, 205, 181, 0) 36%),
-    linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+    linear-gradient(180deg, var(--color-paper-raised) 0%, var(--color-paper-raised) 100%);
   box-shadow: 0 6rpx 24rpx rgba(96, 115, 138, 0.06);
   box-sizing: border-box;
   overflow: hidden;
@@ -134,14 +134,14 @@
   font-size: 40rpx;
   font-weight: 700;
   letter-spacing: -0.5rpx;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .brand-wordmark-light {
   font-size: 28rpx;
   font-style: italic;
   font-weight: 600;
-  color: #2dcdb5;
+  color: var(--color-moss);
   text-shadow: 0 0 16rpx rgba(45, 205, 181, 0.22);
 }
 
@@ -149,7 +149,7 @@
   margin-top: 12rpx;
   font-size: 23rpx;
   line-height: 1.5;
-  color: #6a7689;
+  color: var(--ink-48);
 }
 
 .mode-pill,
@@ -157,19 +157,19 @@
   flex: 0 0 auto;
   min-height: 40rpx;
   padding: 0 14rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 999rpx;
-  background: #ffffff;
-  color: #697386;
+  background: var(--color-paper-raised);
+  color: var(--ink-64);
   font-size: 20rpx;
   font-weight: 700;
   box-sizing: border-box;
 }
 
 .mode-pill-on {
-  border-color: #bceee5;
-  background: #e8fbf7;
-  color: #127464;
+  border-color: var(--color-paper-deep);
+  background: var(--color-paper-deep);
+  color: var(--color-moss);
 }
 
 /* 模式读数：最长约 4 个汉字，超长省略，避免把题头挤破 */
@@ -196,7 +196,7 @@
   font-size: 28rpx;
   letter-spacing: 1rpx;
   background:
-    linear-gradient(135deg, #1d2740 0%, #172033 60%, #0f1626 100%);
+    linear-gradient(135deg, var(--color-ink) 0%, var(--color-ink) 60%, var(--color-ink) 100%);
   box-shadow:
     0 10rpx 22rpx rgba(23, 32, 51, 0.18),
     inset 0 1rpx 0 rgba(255, 255, 255, 0.08);
@@ -212,14 +212,14 @@
   text-align: center;
   font-size: 24rpx;
   font-weight: 700;
-  color: #4a5468;
-  background: #ffffff;
+  color: var(--ink-64);
+  background: var(--color-paper-raised);
   box-sizing: border-box;
 }
 
 .quick-actions .link-btn[disabled] {
-  color: #a2acba;
-  background: #f4f7fb;
+  color: var(--ink-32);
+  background: var(--color-paper-deep);
   border-color: transparent;
 }
 
@@ -237,14 +237,14 @@ button::after {
 }
 
 .primary-btn {
-  color: #ffffff;
-  background: #172033;
+  color: var(--color-paper-raised);
+  background: var(--color-ink);
 }
 
 .link-btn {
-  color: #172033;
-  background: #f5f7fb;
-  border: 1rpx solid #e5ebf2;
+  color: var(--color-ink);
+  background: var(--color-paper-raised);
+  border: 1rpx solid var(--ink-10);
   border-radius: 999rpx;
   height: 74rpx;
   line-height: 72rpx;
@@ -253,17 +253,17 @@ button::after {
 }
 
 .link-btn[disabled] {
-  color: #a2acba !important;
-  background: #f5f7fb !important;
-  border-color: #edf1f6 !important;
+  color: var(--ink-32) !important;
+  background: var(--color-paper-raised) !important;
+  border-color: var(--ink-06) !important;
 }
 
 .secondary-btn,
 .small-btn,
 .cal-reset-btn,
 .cal-row button {
-  color: #172033;
-  background: #e9eef5;
+  color: var(--color-ink);
+  background: var(--ink-06);
 }
 
 .primary-btn[disabled],
@@ -271,8 +271,8 @@ button::after {
 .small-btn[disabled],
 .cal-reset-btn[disabled],
 .cal-row button[disabled] {
-  color: #a2acba !important;
-  background: #edf1f6 !important;
+  color: var(--ink-32) !important;
+  background: var(--ink-06) !important;
 }
 
 /* 章节节奏（2026-09-15 三次调整）。
@@ -318,7 +318,7 @@ button::after {
   font-size: 30rpx;
   line-height: 1.2;
   font-weight: 800;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .section-count {
@@ -337,7 +337,7 @@ button::after {
 .scan-panel {
   margin-top: 24rpx;
   padding: 18rpx 20rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 10rpx;
   background: rgba(255, 255, 255, 0.92);
   box-sizing: border-box;
@@ -354,13 +354,13 @@ button::after {
   font-size: 24rpx;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .scan-panel-close {
   padding: 0 8rpx;
   font-size: 22rpx;
-  color: #7b8493;
+  color: var(--ink-48);
 }
 
 .scan-list {
@@ -376,15 +376,15 @@ button::after {
   gap: 16rpx;
   min-height: 92rpx;
   padding: 14rpx 16rpx;
-  border: 1rpx solid #eef2f7;
+  border: 1rpx solid var(--ink-06);
   border-radius: 8rpx;
-  background: #ffffff;
+  background: var(--color-paper-raised);
   box-sizing: border-box;
 }
 
 .scan-item-active {
   border-color: rgba(45, 205, 181, 0.36);
-  background: #f0fbf8;
+  background: var(--color-paper-deep);
   box-shadow: inset 5rpx 0 0 rgba(45, 205, 181, 0.5);
 }
 
@@ -405,7 +405,7 @@ button::after {
   font-size: 26rpx;
   font-weight: 700;
   line-height: 1.3;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .scan-item-id {
@@ -415,7 +415,7 @@ button::after {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 20rpx;
-  color: #8b95a5;
+  color: var(--ink-48);
 }
 
 .scan-connect-btn {
@@ -429,13 +429,13 @@ button::after {
   border: none;
   border-radius: 8rpx;
   font-size: 22rpx;
-  color: #ffffff;
-  background: #172033;
+  color: var(--color-paper-raised);
+  background: var(--color-ink);
 }
 
 .scan-connect-btn[disabled] {
-  color: #127464 !important;
-  background: #dff8f3 !important;
+  color: var(--color-moss) !important;
+  background: var(--color-paper-deep) !important;
   opacity: 1 !important;
 }
 
@@ -446,7 +446,7 @@ button::after {
   padding: 16rpx 0;
   font-size: 22rpx;
   line-height: 1.6;
-  color: #8b95a5;
+  color: var(--ink-48);
   text-align: center;
 }
 
@@ -470,7 +470,7 @@ button::after {
   font-family: "SF Mono", "Roboto Mono", Menlo, Consolas, monospace;
   font-size: 20rpx;
   letter-spacing: 2rpx;
-  color: #8a94a6;
+  color: var(--ink-48);
 }
 
 /* ── 02 飞行场景：舞台 / 飞行层 / 振翅层 三层 ──────────────────────────────
@@ -494,16 +494,44 @@ button::after {
         终端的轨迹数学原样保留，只是不再把场内看不见的那段算进循环时间；
      ② 两段时长按**可见弧长**分配（飞入 614rpx / 飞离 467rpx），
         所以两边视觉速度一致（各 190rpx/s），不会一边赶一边拖。 */
+/* 2026-09-16 合章：02（一只飞过就什么都不留下的蝶）并入 04（九个世界），
+   蝶层从此是 .planet-orbit-grid 的**绝对定位子层**，在九颗行星**后面**穿行。
+   DOM 上它排在所有行星之前（见 index.wxml），所以行星天然压在蝶上 —— 这就是
+   「从行星后面飞过」的全部实现，不需要 z-index 戏法。 */
 .butterfly-scene {
   /* 循环总时长 —— 四层动画共用。改这一个数就整体变速。
      ⚠️ 必须与 @keyframes 里的百分比同源重算：百分比是按 8s 分配的，
      单独改这里会让「显形时刻」与「落定时刻」错开。 */
   --bfly-loop: 8000ms;
-  position: relative;
-  width: 100%;
-  height: 520rpx;
-  margin-top: 8rpx;
-  overflow: hidden;
+  /* 不再是独立舞台：宽度跟着轨道图走，高度仍等于轨道图高（830rpx），
+     所以下面 @keyframes 的位移坐标系不变。
+     ⚠️ top/bottom 这对 ±120rpx 是**落定点偏移**，不是留白：
+     轨道图中心（PLANET_ORBIT_CENTER_X/Y = 351/420）就是太阳，蝶若落定在那里会被
+     整个挡住。整层上移 120rpx 后落定点抬到 y≈295（第 1 条轨道环外沿），
+     蝶停在太阳斜上方，看得见、又不压住系统中心。
+     ⚠️ overflow 必须是 visible —— 蝶要盖满整张轨道图；裁切交给父级
+     .planet-orbit-grid（自带 overflow:hidden + 20rpx 圆角），飞出画面的部分由父级切。
+     ⚠️ pointer-events: none 必带 —— 九颗行星是 button，蝶层绝不能吃掉它们的点击。 */
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -120rpx;
+  bottom: 120rpx;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+  /* ⚠️ 合章后本块**不再设 height / margin-top** —— 高度由上面的 top/bottom 决定
+     （= 轨道图高 830rpx）。下面这段是 2026-09-16 早些时候「舞台收窄 520 → 420rpx」
+     的记录，该方案已随合章作废（02 不再是独立舞台），保留只为交代同源约束的来历：
+       三处必须同源，单改一处会出事 ——
+         ① 舞台高度（辉光「远角半径」的基准）
+         ② @keyframes butterfly-flight 的位移幅度
+         ③ .glow-* 的停靠点百分比
+     合章后三者的落点：① 改为 .butterfly-aura 的**固定尺寸**（不再跟着舞台 100%，
+     否则远角半径会变成 √(347²+415²)≈541rpx，光晕整个涨出翅膀外 —— 就是日志里
+     记过的「一块污渍」）；② 按 1.25 放大，好让蝶跨越 830rpx 的轨道图而不是在
+     中间小范围扑腾；③ **无需改动** —— 整组等比缩到 0.45 后，远角半径与翼缘同比
+     缩放，32%/62% 自动仍落在翼缘上（算式见 .butterfly-aura 注释）。 */
 }
 
 /* 飞行层：只负责沿轨迹位移 + 转向（butterfly-flight）。
@@ -552,8 +580,20 @@ button::after {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 100%;
-  height: 100%;
+  /* 2026-09-16 合章：从「铺满舞台」（100%）改为**固定尺寸** 312×189rpx
+     = 原舞台 694×420 × 0.45（蝶组整体缩到行星尺度）。
+     ⚠️ 为什么必须改成定值而不继续用 100%：舞台现在是 694×830 的轨道图，
+     100% 会让 farthest-corner 半径从 406rpx 涨到 √(347²+415²)≈541rpx，
+     32% 停靠点就落到 173rpx 处 —— 而缩放后的翼缘只有 58.5rpx，光晕会整个涨到
+     翅膀外面，重演「一块污渍」。改成 312×189 后：
+        远角半径 = √(156² + 94.5²) ≈ 182.5rpx
+        32% → 58.4rpx ≈ 翼缘 58.5rpx ✓ 与缩放前的关系**完全一致**
+     ★ 所以 .glow-* 的 32%/62% 一个字都不用改 —— 整组等比缩放时，百分比停靠点
+       自动保持「相对翼缘」的关系。这是选「改尺寸数值」而不是「加 transform: scale」
+       的第二个理由（第一个理由：轨迹/振翅/胀缩三层 transform 各自相乘，
+       往里塞 scale 会互相覆盖）。 */
+  width: 312rpx;
+  height: 189rpx;
   transform: translate(-50%, -50%);
   opacity: 0;
   transition: opacity 320ms ease;
@@ -601,11 +641,16 @@ button::after {
 /* ── 四档辉光色（mode / 告警决定，类名由 JS 给）──
    几何为什么用**百分比**而不是 rpx：radial-gradient 里的 rpx 要靠 WXSS 编译期做单位换算，
    这个项目已经吃过一次「写法没被编译 → 静默失效」的亏（见 inset），不留这个悬念。
-   .butterfly-lit 恒等于舞台尺寸 694×520rpx，圆心 (50%, 50%)，所以默认的
-   farthest-corner 半径是定值：√(347² + 260²) ≈ 434rpx。三个停靠点即：
+   ⚠️ 2026-09-16 合章：.butterfly-aura 现在是**固定 312×189rpx**（= 原舞台 694×420 × 0.45），
+   不再是 100%。所以默认的 farthest-corner 半径是定值：√(156² + 94.5²) ≈ 182.5rpx。
+   三个停靠点即：
      0%      圆心
-     30%    ≈ 130rpx —— 正好落在**翼缘**上（蝶翼半展 = 260 ÷ 2 = 130rpx，见 .butterfly-swap-* 的推导）
-     58%    ≈ 251rpx —— 淡出（比翼缘远 121rpx）
+     32%    ≈ 58.4rpx —— 正好落在**翼缘**上（蝶翼半展 = 117 ÷ 2 = 58.5rpx，见 .butterfly-swap-* 的推导）
+     62%    ≈ 113rpx  —— 淡出（比翼缘远 55rpx）
+   ★ 与合章前是**同一个比例**：翼缘 130rpx 配远角 406rpx = 32.0%，现在 58.5 配 182.5 = 32.1%。
+   所以这四个 .glow-* 的百分比一个字都没动 —— 整组等比缩小时它自动成立。
+   ⚠️ 但 aura 尺寸是硬编码的：改 .butterfly-aura 的 width/height 就必须回来重算这三个数，
+   否则翼缘停靠点会落到翅膀里外，重演「一块污渍」。
    所以翼缘处仍有 0.26 的不透明度，光晕从翅膀边上开始往外散，
    而不是被不透明的翅膀整个盖住（那会完全看不见）。
    ⚠️ 这三档是随翼展 260rpx 一起重定的（2026-09-15 真机录屏后）。旧的 0/40/66 是按
@@ -617,19 +662,19 @@ button::after {
    ⚠️ core 不要改成纯白 —— 那会整个消失（白蝶在纸面上隐形的道理一样）。 */
 .glow-core {
   background-image: radial-gradient(circle at 50% 50%,
-    rgba(255, 214, 150, 0.46) 0%, rgba(255, 214, 150, 0.26) 30%, rgba(255, 214, 150, 0) 58%);
+    rgba(255, 214, 150, 0.46) 0%, rgba(255, 214, 150, 0.26) 32%, rgba(255, 214, 150, 0) 62%);
 }
 .glow-amber {
   background-image: radial-gradient(circle at 50% 50%,
-    rgba(201, 120, 47, 0.46) 0%, rgba(201, 120, 47, 0.26) 30%, rgba(201, 120, 47, 0) 58%);
+    rgba(201, 120, 47, 0.46) 0%, rgba(201, 120, 47, 0.26) 32%, rgba(201, 120, 47, 0) 62%);
 }
 .glow-moss {
   background-image: radial-gradient(circle at 50% 50%,
-    rgba(102, 117, 90, 0.46) 0%, rgba(102, 117, 90, 0.26) 30%, rgba(102, 117, 90, 0) 58%);
+    rgba(102, 117, 90, 0.46) 0%, rgba(102, 117, 90, 0.26) 32%, rgba(102, 117, 90, 0) 62%);
 }
 .glow-vermilion {
   background-image: radial-gradient(circle at 50% 50%,
-    rgba(181, 57, 74, 0.46) 0%, rgba(181, 57, 74, 0.26) 30%, rgba(181, 57, 74, 0) 58%);
+    rgba(181, 57, 74, 0.46) 0%, rgba(181, 57, 74, 0.26) 32%, rgba(181, 57, 74, 0) 62%);
 }
 
 /* 缩胀呼吸（蝶身在呼吸）：不涉及位移，居中已由 .butterfly-swap 的 translate 负责，
@@ -672,17 +717,25 @@ button::after {
 }
 
 .butterfly-swap-silver {
-  width: 292rpx;
-  height: 260rpx;
-  /* margin-left 只作用于这颗元素：border box 左边界右移 8rpx 后再被 translate(-50%)
-     拉回半个身位，净效果 = 中心落在 50% + 8rpx。 */
-  margin-left: 8rpx;
+  /* 2026-09-16 合章：292×260 → 131×117（×0.45，与 .butterfly-aura 同比）。
+     翼展 260 → 117rpx：放进 694×830 的轨道图后，原尺度是一只笼罩整个太阳系的巨蝶
+     （原型 V1，读起来像幽灵盖住太阳）；缩到 117 后与行星图标（60~80rpx 量级）同量级，
+     才是「在行星之间穿行」。⚠️ 与 swap-color 的尺寸必须**同比**改，否则落定换装那
+     一瞬会横向跳 + 缩一下（原因见上方注释）。 */
+  width: 131rpx;
+  height: 117rpx;
+  /* margin-left 只作用于这颗元素：border box 左边界右移后再被 translate(-50%)
+     拉回半个身位，净效果 = 中心落在 50% + 4rpx（原 8rpx × 0.45）。 */
+  margin-left: 4rpx;
   animation: butterfly-fade var(--bfly-loop) linear infinite;
 }
 
 .butterfly-swap-color {
-  width: 430rpx;
-  height: 430rpx;
+  /* 2026-09-16 合章：430×430 → 194×194（×0.45，与 silver 同比）。
+     推导照旧：color 源图 200×200、内容 bbox 121×117，可见翼展要压到 117rpx
+     → 元素宽 = 117 × 200/121 ≈ 194rpx。 */
+  width: 194rpx;
+  height: 194rpx;
   animation: butterfly-emerge var(--bfly-loop) linear infinite;
 }
 
@@ -728,48 +781,55 @@ button::after {
        所以飞到两边时视觉速度一致，不会一边赶一边拖。
 
    循环 8s：飞入 0~40% / 落定 ~49% / 悬停 ~63% / 飞离 ~94% / 空场 ~100%。
-   落定与悬停的浮沉用两端归零的正弦，保证与前后段位移连续、不跳帧。 */
+   落定与悬停的浮沉用两端归零的正弦，保证与前后段位移连续、不跳帧。
+
+   ⚠️ 2026-09-16 合章：位移整体 **×1.25**（x −145~+293，y ±425）。
+   为什么：±340 是按 420rpx 高的独立舞台定的，而蝶现在要跨越的是 830rpx 的轨道图，
+   照原值蝶只在中心小范围扑腾，读不出「穿过行星带」。放大后落定点仍在 (0,0)，
+   起点落到轨道图下方 y≈720（第 8/9 条轨道的行星带里 —— 正是「从行星之间飞进来」），
+   终点 y≈−130 已在画面之上，被 .planet-orbit-grid 的 overflow:hidden 切掉。
+   曲线形状与角度一个没改（等比缩放），所以上面那套终端轨迹数学仍然成立。 */
 @keyframes butterfly-flight {
-       0% { transform: translate(189rpx, 386rpx) rotate(-30.7deg); }
-    2.25% { transform: translate(137rpx, 322rpx) rotate(-33.2deg); }
-     4.5% { transform: translate(90rpx, 262rpx) rotate(-38.9deg); }
-    6.75% { transform: translate(47rpx, 208rpx) rotate(-46.0deg); }
-       9% { transform: translate(10rpx, 161rpx) rotate(-52.4deg); }
-   11.24% { transform: translate(-23rpx, 124rpx) rotate(-55.9deg); }
-   13.49% { transform: translate(-51rpx, 95rpx) rotate(-55.2deg); }
-   15.74% { transform: translate(-74rpx, 73rpx) rotate(-49.7deg); }
-   17.99% { transform: translate(-91rpx, 57rpx) rotate(-39.7deg); }
-   20.24% { transform: translate(-104rpx, 44rpx) rotate(-26.1deg); }
-   22.49% { transform: translate(-113rpx, 33rpx) rotate(-9.4deg); }
-   24.74% { transform: translate(-116rpx, 22rpx) rotate(10.8deg); }
-   26.99% { transform: translate(-114rpx, 11rpx) rotate(32.7deg); }
-   29.23% { transform: translate(-107rpx, 1rpx) rotate(46.2deg); }
-   31.48% { transform: translate(-96rpx, -8rpx) rotate(42.2deg); }
-   33.73% { transform: translate(-79rpx, -14rpx) rotate(28.4deg); }
-   35.98% { transform: translate(-58rpx, -16rpx) rotate(14.0deg); }
-   38.23% { transform: translate(-31rpx, -11rpx) rotate(3.8deg); }
+       0% { transform: translate(236rpx, 425rpx) rotate(-30.7deg); }
+    2.25% { transform: translate(171rpx, 355rpx) rotate(-33.2deg); }
+     4.5% { transform: translate(113rpx, 289rpx) rotate(-38.9deg); }
+    6.75% { transform: translate(59rpx, 229rpx) rotate(-46.0deg); }
+       9% { transform: translate(13rpx, 178rpx) rotate(-52.4deg); }
+   11.24% { transform: translate(-29rpx, 136rpx) rotate(-55.9deg); }
+   13.49% { transform: translate(-64rpx, 105rpx) rotate(-55.2deg); }
+   15.74% { transform: translate(-92rpx, 80rpx) rotate(-49.7deg); }
+   17.99% { transform: translate(-114rpx, 63rpx) rotate(-39.7deg); }
+   20.24% { transform: translate(-130rpx, 49rpx) rotate(-26.1deg); }
+   22.49% { transform: translate(-141rpx, 36rpx) rotate(-9.4deg); }
+   24.74% { transform: translate(-145rpx, 24rpx) rotate(10.8deg); }
+   26.99% { transform: translate(-142rpx, 13rpx) rotate(32.7deg); }
+   29.23% { transform: translate(-134rpx, 1rpx) rotate(46.2deg); }
+   31.48% { transform: translate(-120rpx, -9rpx) rotate(42.2deg); }
+   33.73% { transform: translate(-99rpx, -15rpx) rotate(28.4deg); }
+   35.98% { transform: translate(-72rpx, -17rpx) rotate(14.0deg); }
+   38.23% { transform: translate(-39rpx, -12rpx) rotate(3.8deg); }
    40.48% { transform: translate(0rpx, 0rpx) rotate(0.0deg); }
-   42.73% { transform: translate(0rpx, 2rpx) rotate(0.0deg); }
-   44.98% { transform: translate(0rpx, 3rpx) rotate(0.0deg); }
-   47.23% { transform: translate(0rpx, 2rpx) rotate(0.0deg); }
+   42.73% { transform: translate(0rpx, 3rpx) rotate(0.0deg); }
+   44.98% { transform: translate(0rpx, 4rpx) rotate(0.0deg); }
+   47.23% { transform: translate(0rpx, 3rpx) rotate(0.0deg); }
    49.48% { transform: translate(0rpx, 0rpx) rotate(0.0deg); }
    52.85% { transform: translate(0rpx, 5rpx) rotate(0.0deg); }
    56.23% { transform: translate(0rpx, 0rpx) rotate(0.0deg); }
     59.6% { transform: translate(0rpx, -5rpx) rotate(0.0deg); }
    62.98% { transform: translate(0rpx, 0rpx) rotate(0.0deg); }
-   65.54% { transform: translate(5rpx, -39rpx) rotate(16.9deg); }
-   68.11% { transform: translate(13rpx, -77rpx) rotate(25.9deg); }
-   70.67% { transform: translate(24rpx, -114rpx) rotate(31.6deg); }
-   73.24% { transform: translate(37rpx, -149rpx) rotate(34.1deg); }
-    75.8% { transform: translate(52rpx, -183rpx) rotate(34.1deg); }
-   78.36% { transform: translate(71rpx, -216rpx) rotate(32.9deg); }
-   80.93% { transform: translate(91rpx, -248rpx) rotate(32.1deg); }
-   83.49% { transform: translate(115rpx, -278rpx) rotate(32.7deg); }
-   86.06% { transform: translate(141rpx, -307rpx) rotate(35.4deg); }
-   88.62% { transform: translate(169rpx, -334rpx) rotate(40.2deg); }
-   91.19% { transform: translate(200rpx, -361rpx) rotate(46.5deg); }
-   93.75% { transform: translate(234rpx, -386rpx) rotate(53.3deg); }
-     100% { transform: translate(234rpx, -386rpx) rotate(53.3deg); }
+   65.54% { transform: translate(6rpx, -42rpx) rotate(16.9deg); }
+   68.11% { transform: translate(16rpx, -85rpx) rotate(25.9deg); }
+   70.67% { transform: translate(30rpx, -125rpx) rotate(31.6deg); }
+   73.24% { transform: translate(46rpx, -164rpx) rotate(34.1deg); }
+    75.8% { transform: translate(65rpx, -201rpx) rotate(34.1deg); }
+   78.36% { transform: translate(89rpx, -237rpx) rotate(32.9deg); }
+   80.93% { transform: translate(114rpx, -272rpx) rotate(32.1deg); }
+   83.49% { transform: translate(144rpx, -306rpx) rotate(32.7deg); }
+   86.06% { transform: translate(176rpx, -337rpx) rotate(35.4deg); }
+   88.62% { transform: translate(211rpx, -367rpx) rotate(40.2deg); }
+   91.19% { transform: translate(250rpx, -397rpx) rotate(46.5deg); }
+   93.75% { transform: translate(293rpx, -425rpx) rotate(53.3deg); }
+     100% { transform: translate(293rpx, -425rpx) rotate(53.3deg); }
 }
 
 /* ── 振翅（终端 fast_lift_slow_fall 的用法）──
@@ -842,15 +902,17 @@ button::after {
      动线才对得上（2026-09-15 用户定）。勿改回 space-between。 */
   justify-content: flex-end;
   gap: 16rpx;
-  /* 移出 02 章后，上方邻居从 .butterfly-meta 变成 01 封面（.hero-panel, margin-bottom 8rpx）。
-     取与章间距**同值** 56rpx：与 01 的 8rpx 折叠后仍为 56rpx，于是
-     01 --56--> Acquire --56--> 02 节奏均匀，Acquire 读作章界上的一个路牌，
-     而不是贴在某一侧的附属物。 */
-  margin-top: 56rpx;
-  padding: 20rpx 0 22rpx;
-  /* hairline 只留**上**边 —— 挪到下边就成了「舞台上下各一条线」 = 给标本加相框，
-     违反 Freeze §6（图不加框）。 */
-  border-top: 1rpx solid #e5ebf2;
+  /* 2026-09-16（用户定）：与上方 01 封面收近 —— 原 56rpx 章距让这行小字悬在
+     两片大空白中间（上下留白 ≈ 文字高度的 4 倍）。20rpx 后 Acquire 读作
+     02 章的「引子」，与下方轨道图之间仍保留 56rpx 的章距做呼吸。 */
+  margin-top: 20rpx;
+  /* 2026-09-16（用户定）：块内留白全部去掉 —— 这块的高度就等于「Acquire」那行文字本身
+     （28rpx × 1.4 = 39rpx，箭头 36rpx 比它矮，撑不起高度）。
+     ⚠️ 上下间距不要在这里加：与 01 封面、02 章之间各靠 56rpx 章距（margin-top），
+     相邻 margin 折叠后仍是均匀的三段节奏；在 padding 上再补一份会变成 56+22 的怪间距。 */
+  padding: 0;
+  /* 2026-09-16（用户定）：去掉 border-top hairline。原设计把这条线当「章界」，
+     但去卡片化之后页面里只剩这一条孤立的横线，读起来反而是多出来的装饰。 */
 }
 
 .acquire-entry-active {
@@ -871,7 +933,7 @@ button::after {
   font-weight: 600;
   line-height: 1.4;
   letter-spacing: 1rpx;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .acquire-arrow {
@@ -1020,7 +1082,7 @@ button::after {
   width: 416rpx;
   height: 416rpx;
   border-radius: 50%;
-  background: #e4eaf2;
+  background: var(--ink-06);
   box-shadow: inset 0 0 0 1rpx rgba(23, 32, 51, 0.08), 0 18rpx 40rpx rgba(16, 24, 32, 0.12);
 }
 
@@ -1031,7 +1093,7 @@ button::after {
   width: 332rpx;
   height: 332rpx;
   border-radius: 50%;
-  background: #f7f9fc;
+  background: var(--color-paper-raised);
   box-shadow: inset 0 0 0 1rpx rgba(23, 32, 51, 0.06);
 }
 
@@ -1052,7 +1114,7 @@ button::after {
   margin-left: -28rpx;
   margin-top: -28rpx;
   border: 4rpx solid #ffffff;
-  background: #172033;
+  background: var(--color-ink);
   box-shadow: 0 10rpx 24rpx rgba(16, 24, 32, 0.28), inset 0 0 0 1rpx rgba(255, 255, 255, 0.18);
   transition: transform 120ms ease, box-shadow 120ms ease;
 }
@@ -1128,7 +1190,7 @@ button::after {
   line-height: 1;
   font-weight: 800;
   text-align: center;
-  color: #ffffff;
+  color: var(--color-paper-raised);
   text-shadow: 0 2rpx 5rpx rgba(0, 0, 0, 0.58);
 }
 
@@ -1140,10 +1202,10 @@ button::after {
   min-height: 44rpx;
   margin-top: 16rpx;
   padding: 0 16rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 999rpx;
-  background: #ffffff;
-  color: #697386;
+  background: var(--color-paper-raised);
+  color: var(--ink-64);
   font-size: 21rpx;
   font-weight: 700;
   box-sizing: border-box;
@@ -1153,35 +1215,35 @@ button::after {
   width: 12rpx;
   height: 12rpx;
   border-radius: 50%;
-  background: #b9c2cf;
+  background: var(--ink-32);
 }
 
 .sync-pill-syncing {
   border-color: rgba(76, 154, 255, 0.34);
-  background: #eef6ff;
-  color: #2369b4;
+  background: var(--color-paper-deep);
+  color: var(--ink-64);
 }
 
 .sync-pill-syncing .sync-dot {
-  background: #4c9aff;
+  background: var(--ink-48);
   box-shadow: 0 0 0 6rpx rgba(76, 154, 255, 0.14);
 }
 
 .sync-pill-success {
   border-color: rgba(45, 205, 181, 0.34);
-  background: #e8fbf7;
-  color: #127464;
+  background: var(--color-paper-deep);
+  color: var(--color-moss);
 }
 
 .sync-pill-success .sync-dot {
-  background: #2dcdb5;
+  background: var(--color-moss);
   box-shadow: 0 0 0 6rpx rgba(45, 205, 181, 0.14);
 }
 
 .sync-pill-fail {
   border-color: rgba(255, 107, 122, 0.38);
-  background: #fff3f5;
-  color: #b43b4a;
+  background: var(--color-paper-deep);
+  color: var(--color-vermilion);
 }
 
 .sync-pill-fail .sync-dot {
@@ -1198,9 +1260,9 @@ button::after {
 
 .cal-panel {
   padding: 18rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 8rpx;
-  background: #ffffff;
+  background: var(--color-paper-raised);
   box-sizing: border-box;
 }
 
@@ -1215,7 +1277,7 @@ button::after {
 
 .cal-fields {
   margin-top: 14rpx;
-  border: 1rpx solid #e8edf4;
+  border: 1rpx solid var(--ink-06);
   border-radius: 8rpx;
   overflow: hidden;
 }
@@ -1224,7 +1286,7 @@ button::after {
   display: grid;
   grid-template-columns: 1fr 190rpx;
   gap: 0;
-  border-bottom: 1rpx solid #e8edf4;
+  border-bottom: 1rpx solid var(--ink-06);
 }
 
 .cal-row:last-child {
@@ -1235,9 +1297,9 @@ button::after {
   height: 78rpx;
   padding: 0 20rpx;
   border: 0;
-  background: #ffffff;
+  background: var(--color-paper-raised);
   font-size: 27rpx;
-  color: #172033;
+  color: var(--color-ink);
   box-sizing: border-box;
 }
 
@@ -1258,7 +1320,7 @@ button::after {
   margin-top: 14rpx;
   padding: 10rpx 12rpx 10rpx 16rpx;
   border-radius: 8rpx;
-  background: #f4f7fb;
+  background: var(--color-paper-deep);
   box-sizing: border-box;
 }
 
@@ -1269,7 +1331,7 @@ button::after {
   gap: 8rpx 18rpx;
   font-size: 21rpx;
   font-weight: 700;
-  color: #697386;
+  color: var(--ink-64);
 }
 
 .cal-sync {
@@ -1279,7 +1341,7 @@ button::after {
   white-space: nowrap;
   font-size: 20rpx;
   font-weight: 700;
-  color: #8a94a6;
+  color: var(--ink-48);
 }
 
 .cal-reset-btn {
@@ -1289,16 +1351,16 @@ button::after {
   border-radius: 8rpx;
   line-height: 56rpx;
   font-size: 22rpx;
-  color: #697386;
-  background: #e9eef5;
+  color: var(--ink-64);
+  background: var(--ink-06);
 }
 
 .log-line {
   padding: 9rpx 0;
-  border-bottom: 1rpx solid #e5ebf2;
+  border-bottom: 1rpx solid var(--ink-10);
   font-size: 21rpx;
   line-height: 1.45;
-  color: #697386;
+  color: var(--ink-64);
 }
 
 .log-line:last-child {
@@ -1309,7 +1371,7 @@ button::after {
   padding: 16rpx 0;
   font-size: 21rpx;
   line-height: 1.5;
-  color: #8a94a6;
+  color: var(--ink-48);
 }
 
 /* ============== 紧凑九宫格灯效 ============== */
@@ -1347,9 +1409,16 @@ button::after {
   border-radius: 999rpx;
   font-size: 20rpx;
   font-weight: 800;
-  color: #2369b4;
-  background: #f1f4ff;
+  color: var(--ink-64);
+  background: var(--color-paper-deep);
   box-sizing: border-box;
+}
+
+/* 2026-09-16（用户定）：合并章的上间距单独收窄（56 → 28rpx）。
+   它上方紧挨着 Acquire 小字（同属 02 的开场），下方轨道图自身体量大（830rpx）、
+   自带分隔感，不需要全档章距；56rpx 全档仍由其余章节保持。 */
+.butterfly-cosmos {
+  margin-top: 28rpx;
 }
 
 .planet-orbit-grid {
@@ -1358,12 +1427,14 @@ button::after {
   height: 830rpx;
   margin-top: 16rpx;
   padding: 0;
-  border: 1rpx solid rgba(213, 222, 234, 0.72);
+  /* 2026-09-16（用户定）：去掉外框描边。合章前它是独立图版，框是「图版」的边界；
+     合章后蝶要从行星之间飞进飞出，框反而宣告「蝶是从框外凭空出现的」。
+     圆角与 overflow:hidden 保留 —— 后者是蝶飞离画面的裁切手段，不能动。 */
   border-radius: 20rpx;
   background:
     radial-gradient(circle at 50% 50%, rgba(255, 184, 74, 0.11) 0 9%, transparent 22%),
     radial-gradient(circle at 50% 50%, rgba(28, 40, 70, 0.035) 0%, rgba(28, 40, 70, 0) 70%),
-    linear-gradient(180deg, #fbfcff 0%, #f6f8fc 100%);
+    linear-gradient(180deg, var(--color-paper-raised) 0%, var(--color-paper-raised) 100%);
   box-sizing: border-box;
   overflow: hidden;
 }
@@ -1514,10 +1585,10 @@ button::after {
   min-width: 0;
   min-height: 76rpx;
   padding: 6rpx 6rpx 20rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 12rpx;
-  background: #ffffff;
-  color: #172033;
+  background: var(--color-paper-raised);
+  color: var(--color-ink);
   line-height: 1.1;
   font-weight: 800;
   text-align: center;
@@ -1527,8 +1598,8 @@ button::after {
 }
 
 .scene-tile[disabled] {
-  color: #a2acba;
-  background: #edf1f6;
+  color: var(--ink-32);
+  background: var(--ink-06);
 }
 
 .scene-tile-basic {
@@ -1575,30 +1646,30 @@ button::after {
   text-align: center;
   font-size: 24rpx;
   font-weight: 800;
-  color: #172033;
+  color: var(--color-ink);
   box-sizing: border-box;
 }
 
 .scene-tile-active {
   border-color: #ffb5be;
-  background: #fff3f5;
+  background: var(--color-paper-deep);
   box-shadow: inset 0 -6rpx 0 rgba(255, 107, 122, 0.16);
   transform: translateY(-2rpx) scale(1.02);
 }
 
 .scene-tile-active .scene-tile-name {
-  color: #b43b4a;
+  color: var(--color-vermilion);
 }
 
 .scene-tile-pending {
-  border-color: #8fded3;
-  background: #e8fbf7;
+  border-color: var(--color-moss);
+  background: var(--color-paper-deep);
   transform: scale(0.97);
   box-shadow: inset 0 -6rpx 0 rgba(45, 205, 181, 0.18);
 }
 
 .scene-tile-pending .scene-tile-name {
-  color: #127464;
+  color: var(--color-moss);
 }
 
 /* ============== 09 · OTA 固件升级 ============== */
@@ -1608,7 +1679,7 @@ button::after {
    有可用更新：整行反白 —— 墨底 + 白字，是这个浅底页面里唯一一条强调条。
    灰/白两态由 ota.headLive 驱动，判定源是 ota.outdated（version_code 整数比）。 */
 .ota-head .section-title {
-  color: #8d99aa;
+  color: var(--ink-48);
 }
 
 .ota-head-live {
@@ -1618,11 +1689,66 @@ button::after {
 }
 
 .ota-head-live .section-title {
-  color: #ffffff;
+  color: var(--color-paper-raised);
 }
 
 .ota-head-live .device-record-toggle {
-  color: #ffffff;
+  color: var(--color-paper-raised);
+}
+
+/* OTA 章头的版本号（2026-09-16）。常驻显示 —— 面板只在「有更新」时可展开，
+   于是折叠状态（= 已是最新）下最需要核对版本号的时刻反而空白。
+   2026-09-16 二次（用户定）：只留一个裸版本号，不带「当前版本」标签 ——
+   左侧标题已经是「OTA固件升级」，语境足够，多四个字只是噪音。
+   有新版本时才出现 → 云端号。颜色跟 .ota-head .section-title 同色系，
+   反白（有更新）时整组转白。 */
+.ota-head-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+
+.ota-head-versions {
+  display: flex;
+  align-items: baseline;
+  gap: 8rpx;
+  font-size: 21rpx;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ota-head-versions-value {
+  font-weight: 600;
+  color: var(--ink-48);
+  /* 等宽数字：版本号会随升级变化，比例数字会让整行左右跳动 */
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.ota-head-versions-arrow {
+  font-weight: 400;
+  color: var(--ink-32);
+}
+
+.ota-head-versions-latest {
+  font-weight: 600;
+  color: var(--color-vermilion, #ff5545);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.ota-head-live .ota-head-versions-value {
+  color: var(--color-paper-raised);
+}
+
+.ota-head-live .ota-head-versions-arrow {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* 反白（有更新）时「→ 云端号」仍要跳出来：白底之外唯一的强调色 */
+.ota-head-live .ota-head-versions-latest {
+  color: #ff8a7a;
 }
 
 /* update 是下拉里唯一的主操作，独占整行 */
@@ -1635,21 +1761,21 @@ button::after {
 .ota-prompt {
   margin-top: 14rpx;
   padding: 14rpx 18rpx;
-  border: 1rpx dashed #d5deea;
+  border: 1rpx dashed var(--ink-18);
   border-radius: 8rpx;
-  background: #f7f9fc;
+  background: var(--color-paper-raised);
   font-size: 22rpx;
   line-height: 1.4;
-  color: #697386;
+  color: var(--ink-64);
   text-align: center;
   box-sizing: border-box;
 }
 
 .ota-panel {
   padding: 18rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 12rpx;
-  background: #ffffff;
+  background: var(--color-paper-raised);
   box-sizing: border-box;
 }
 
@@ -1659,21 +1785,21 @@ button::after {
   gap: 1rpx;
   margin-top: 12rpx;
   overflow: hidden;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 8rpx;
-  background: #e5ebf2;
+  background: var(--ink-10);
 }
 
 .ota-version-cell {
   min-height: 76rpx;
   padding: 12rpx 16rpx;
-  background: #ffffff;
+  background: var(--color-paper-raised);
   box-sizing: border-box;
 }
 
 .ota-version-label {
   font-size: 21rpx;
-  color: #7b8493;
+  color: var(--ink-48);
 }
 
 .ota-version-value {
@@ -1683,11 +1809,11 @@ button::after {
   white-space: nowrap;
   font-size: 27rpx;
   font-weight: 800;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .ota-version-value-outdated {
-  color: #b43b4a;
+  color: var(--color-vermilion);
 }
 
 /* ======== Wi-Fi 配网（2026-09-13 随配置块搬到 08 DEVICE）========
@@ -1697,9 +1823,9 @@ button::after {
 .wifi-config-status {
   margin-top: 14rpx;
   padding: 16rpx 20rpx 20rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 14rpx;
-  background: #f4f7fb;
+  background: var(--color-paper-deep);
 }
 
 .wifi-config-head {
@@ -1714,7 +1840,7 @@ button::after {
 .wifi-config-title {
   font-size: 24rpx;
   font-weight: 800;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 /* ---- Wi-Fi 指示灯（2026-09-15 用户定：「配网成功 Wi-Fi 图标由灰变白」）----
@@ -1777,11 +1903,11 @@ button::after {
    绿没有用 chip 那支 #1f9d57：它太亮托不住白纹（白 on #1f9d57 只有 2.7:1），
    改用全站 active 青绿 #127464（见 .device-fold-cell-open），两者同族、语义一致。 */
 .wifi-pilot-ok {
-  background: #127464;
+  background: var(--color-moss);
 }
 
 .wifi-pilot-err {
-  background: #c0392b;
+  background: var(--color-vermilion);
 }
 
 /* ⚠️ 这两条必须比上面的 `.wifi-pilot-mark` 单类名多一层，否则白纹换不上去
@@ -1796,18 +1922,18 @@ button::after {
   border-radius: 999rpx;
   font-size: 20rpx;
   font-weight: 700;
-  color: #6b7686;
-  background: #e6ecf3;
+  color: var(--ink-64);
+  background: var(--ink-06);
 }
 
 .wifi-config-status-ok .wifi-config-state {
-  color: #1f9d57;
-  background: #eafaf1;
+  color: var(--color-moss);
+  background: var(--color-paper-deep);
 }
 
 .wifi-config-status-err .wifi-config-state {
-  color: #c0392b;
-  background: #fdeaec;
+  color: var(--color-vermilion);
+  background: var(--color-paper-deep);
 }
 
 /* 配网状态行：手机侧「已下发」与设备侧事实**并排**（2026-09-15 用户定）。
@@ -1827,19 +1953,19 @@ button::after {
    （两个 chip 在同一个 .wifi-config-status 里，谁在后谁赢）。 */
 .wifi-config-status .wifi-config-states .wifi-config-deliver-syncing {
   /* 进行中用蓝 —— 与 06 同步条的 syncing 同源，全站「正在发送」只有这一种颜色 */
-  color: #2369b4;
-  background: #eef6ff;
+  color: var(--ink-64);
+  background: var(--color-paper-deep);
 }
 
 .wifi-config-status .wifi-config-states .wifi-config-deliver-done {
   /* 成功沿用本块 ok 绿、失败沿用本块 err 红：一个块里只有一套语义色 */
-  color: #1f9d57;
-  background: #eafaf1;
+  color: var(--color-moss);
+  background: var(--color-paper-deep);
 }
 
 .wifi-config-status .wifi-config-states .wifi-config-deliver-fail {
-  color: #c0392b;
-  background: #fdeaec;
+  color: var(--color-vermilion);
+  background: var(--color-paper-deep);
 }
 
 
@@ -1851,31 +1977,31 @@ button::after {
 }
 
 .wifi-field + .wifi-field {
-  border-top: 1rpx solid #f4f7fb;
+  border-top: 1rpx solid var(--color-paper-deep);
   padding-top: 14rpx;
 }
 
 .wifi-field-label {
   font-size: 21rpx;
   font-weight: 700;
-  color: #7b8493;
+  color: var(--ink-48);
 }
 
 .wifi-input {
   height: 78rpx;
   padding: 0 20rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 8rpx;
-  background: #f7f9fc;
+  background: var(--color-paper-raised);
   font-size: 26rpx;
   font-weight: 700;
-  color: #172033;
+  color: var(--color-ink);
   box-sizing: border-box;
 }
 
 .wifi-input[disabled] {
-  color: #a2acba;
-  background: #edf1f6;
+  color: var(--ink-32);
+  background: var(--ink-06);
 }
 
 /* Wi-Fi 密码输入框的眼睛切换按钮：input 容器定位 + 眼睛按钮绝对定位 */
@@ -1906,7 +2032,7 @@ button::after {
 .wifi-password-eye {
   width: 38rpx;
   height: 22rpx;
-  border: 2rpx solid #6b7280;
+  border: 2rpx solid var(--ink-48);
   border-radius: 50%;
   background: transparent;
   position: relative;
@@ -1918,7 +2044,7 @@ button::after {
   position: absolute;
   width: 10rpx;
   height: 10rpx;
-  background: #6b7280;
+  background: var(--ink-48);
   border-radius: 50%;
   top: 50%;
   left: 50%;
@@ -1927,11 +2053,11 @@ button::after {
 
 /* 明文态：眼睛里出现一道斜线（横杠），表示「看得见」 */
 .wifi-password-toggle-on .wifi-password-eye {
-  border-color: #2563eb;
+  border-color: var(--ink-64);
 }
 
 .wifi-password-toggle-on .wifi-password-eye::before {
-  background: #2563eb;
+  background: var(--ink-64);
 }
 
 .wifi-password-toggle-on .wifi-password-eye::after {
@@ -1939,7 +2065,7 @@ button::after {
   position: absolute;
   width: 50rpx;
   height: 2rpx;
-  background: #2563eb;
+  background: var(--ink-64);
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%) rotate(-32deg);
@@ -1963,7 +2089,7 @@ button::after {
   margin-top: 12rpx;
   font-size: 21rpx;
   line-height: 1.45;
-  color: #c0392b;
+  color: var(--color-vermilion);
 }
 
 /* 脚注：说明设备不会常驻在线（原 ota-section-hint，随配网块搬家） */
@@ -1971,7 +2097,7 @@ button::after {
   margin-top: 12rpx;
   font-size: 21rpx;
   line-height: 1.5;
-  color: #8d99aa;
+  color: var(--ink-48);
 }
 
 /* 终端配网入口（2026-09-15）。hairline 只留上边，与本章其它分隔一致；
@@ -1983,7 +2109,7 @@ button::after {
   gap: 12rpx;
   margin-top: 18rpx;
   padding-top: 18rpx;
-  border-top: 1rpx solid #e5ebf2;
+  border-top: 1rpx solid var(--ink-10);
 }
 
 .wifi-nest-entry-hover {
@@ -1995,21 +2121,21 @@ button::after {
   min-width: 0;
   font-size: 22rpx;
   font-weight: 700;
-  color: #4a5468;
+  color: var(--ink-64);
 }
 
 .wifi-nest-entry-arrow {
   flex: 0 0 auto;
   font-size: 22rpx;
-  color: #8b95a5;
+  color: var(--ink-48);
 }
 
 .ota-progress {
   margin-top: 16rpx;
   padding: 12rpx 16rpx;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 8rpx;
-  background: #f7f9fc;
+  background: var(--color-paper-raised);
   box-sizing: border-box;
 }
 
@@ -2020,13 +2146,13 @@ button::after {
   gap: 12rpx;
   font-size: 21rpx;
   font-weight: 800;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .ota-progress-step {
   font-size: 19rpx;
   font-weight: 700;
-  color: #7b8493;
+  color: var(--ink-48);
 }
 
 .ota-progress-bar {
@@ -2036,7 +2162,7 @@ button::after {
   margin-top: 10rpx;
   overflow: hidden;
   border-radius: 999rpx;
-  background: #e5ebf2;
+  background: var(--ink-10);
 }
 
 .ota-progress-bar-fill {
@@ -2044,7 +2170,7 @@ button::after {
   left: 0;
   top: 0;
   bottom: 0;
-  background: linear-gradient(90deg, #2dcdb5, #4c9aff);
+  background: linear-gradient(90deg, var(--color-moss), var(--ink-48));
   border-radius: 999rpx;
   transition: width 200ms ease;
 }
@@ -2054,7 +2180,7 @@ button::after {
 }
 
 .ota-progress-bar-fill-success {
-  background: linear-gradient(90deg, #2dcdb5, #38d66b);
+  background: linear-gradient(90deg, var(--color-moss), #38d66b);
 }
 
 .ota-progress-detail {
@@ -2064,18 +2190,18 @@ button::after {
   white-space: nowrap;
   font-size: 20rpx;
   font-weight: 700;
-  color: #697386;
+  color: var(--ink-64);
 }
 
 .ota-empty {
   margin-top: 14rpx;
   padding: 18rpx;
-  border: 1rpx dashed #d5deea;
+  border: 1rpx dashed var(--ink-18);
   border-radius: 8rpx;
-  background: #f7f9fc;
+  background: var(--color-paper-raised);
   font-size: 22rpx;
   line-height: 1.4;
-  color: #697386;
+  color: var(--ink-64);
   text-align: center;
   box-sizing: border-box;
 }
@@ -2101,25 +2227,25 @@ button::after {
   text-align: center;
   font-size: 19rpx;
   font-weight: 800;
-  color: #7b8493;
-  background: #edf1f6;
+  color: var(--ink-48);
+  background: var(--ink-06);
   box-sizing: border-box;
 }
 
 .sun-panel-badge-on {
-  color: #127464;
-  background: #e8fbf7;
+  color: var(--color-moss);
+  background: var(--color-paper-deep);
 }
 
 .sun-panel-badge-warn {
-  color: #854f0b;
-  background: #faeeda;
+  color: var(--color-ochre);
+  background: var(--color-paper-deep);
 }
 
 /* 夜间休眠徽章：冷色调，与"日出窗口"(绿) / "日落窗口"(橙) 区分开 */
 .sun-panel-badge-sleep {
-  color: #3d4a8a;
-  background: #e9ecfb;
+  color: var(--ink-64);
+  background: var(--color-paper-deep);
 }
 
 /* 夜间休眠说明行：与 .sun-locate-hint 的可点虚线样式区分，这条纯说明、不可点 */
@@ -2130,8 +2256,8 @@ button::after {
   font-size: 21rpx;
   line-height: 1.5;
   font-weight: 700;
-  color: #4a5680;
-  background: #eef1fb;
+  color: var(--ink-64);
+  background: var(--color-paper-deep);
 }
 
 .sun-hero-card {
@@ -2144,7 +2270,7 @@ button::after {
   background:
     radial-gradient(circle at 18% 12%, rgba(255, 179, 128, 0.24) 0%, transparent 34%),
     radial-gradient(circle at 86% 10%, rgba(168, 120, 255, 0.18) 0%, transparent 34%),
-    linear-gradient(160deg, #2d3557 0%, #233756 58%, #19263e 100%);
+    linear-gradient(160deg, var(--color-ink) 0%, var(--color-ink) 58%, var(--color-ink) 100%);
   box-shadow: 0 18rpx 38rpx rgba(23, 32, 51, 0.18);
   box-sizing: border-box;
 }
@@ -2153,7 +2279,7 @@ button::after {
   background:
     radial-gradient(circle at 20% 10%, rgba(255, 107, 122, 0.20) 0%, transparent 36%),
     radial-gradient(circle at 86% 8%, rgba(168, 120, 255, 0.24) 0%, transparent 36%),
-    linear-gradient(160deg, #2c3156 0%, #24304f 58%, #172033 100%);
+    linear-gradient(160deg, var(--color-ink) 0%, var(--color-ink) 58%, var(--color-ink) 100%);
 }
 
 .sun-card-top,
@@ -2216,7 +2342,7 @@ button::after {
   line-height: 1;
   font-weight: 800;
   letter-spacing: 0;
-  color: #ffffff;
+  color: var(--color-paper-raised);
 }
 
 .sun-sky {
@@ -2347,7 +2473,7 @@ button::after {
   font-size: 34rpx;
   line-height: 1.1;
   font-weight: 800;
-  color: #ffffff;
+  color: var(--color-paper-raised);
 }
 
 /* 预约明日：卡片右上角（原城市位置），点击取明日日出日落并下发给蝴蝶 */
@@ -2371,7 +2497,7 @@ button::after {
 .sun-book-pill-done {
   border-color: rgba(255, 255, 255, 0.70);
   background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  color: var(--color-paper-raised);
 }
 
 /* 未到可预约时间：整体压暗 */
@@ -2414,7 +2540,7 @@ button::after {
 
 .sun-book-next-time {
   font-weight: 800;
-  color: #ffffff;
+  color: var(--color-paper-raised);
 }
 
 .sun-book-next-sep {
@@ -2426,7 +2552,7 @@ button::after {
   font-size: 21rpx;
   line-height: 1.4;
   font-weight: 700;
-  color: #7b8493;
+  color: var(--ink-48);
   text-align: center;
 }
 
@@ -2440,11 +2566,11 @@ button::after {
   padding: 12rpx 16rpx;
   border: 1rpx solid rgba(216, 90, 48, 0.32);
   border-radius: 8rpx;
-  background: #faece7;
+  background: var(--color-paper-deep);
   font-size: 21rpx;
   line-height: 1.4;
   font-weight: 700;
-  color: #993c1d;
+  color: var(--color-vermilion);
   box-sizing: border-box;
 }
 
@@ -2456,7 +2582,7 @@ button::after {
   font-size: 21rpx;
   line-height: 1.5;
   font-weight: 700;
-  color: #8d99aa;
+  color: var(--ink-48);
   text-decoration: underline dashed rgba(141, 153, 170, 0.6);
   text-underline-offset: 6rpx;
 }
@@ -2464,18 +2590,18 @@ button::after {
 .sun-empty {
   margin-top: 12rpx;
   padding: 16rpx;
-  border: 1rpx dashed #d5deea;
+  border: 1rpx dashed var(--ink-18);
   border-radius: 8rpx;
-  background: #ffffff;
+  background: var(--color-paper-raised);
   font-size: 22rpx;
   line-height: 1.4;
-  color: #697386;
+  color: var(--ink-64);
   box-sizing: border-box;
 }
 
 .sun-empty-title {
   font-weight: 800;
-  color: #172033;
+  color: var(--color-ink);
   font-size: 23rpx;
 }
 
@@ -2484,8 +2610,8 @@ button::after {
 }
 
 .sun-effect-actions .secondary-btn {
-  background: linear-gradient(135deg, #eeedfe, #fbfaff);
-  color: #3c3489;
+  background: linear-gradient(135deg, var(--color-paper-raised), var(--color-paper-raised));
+  color: var(--ink-64);
 }
 
 .sun-results,
@@ -2523,7 +2649,7 @@ button::after {
 .hero-subtitle-name {
   font-size: 26rpx;
   font-weight: 600;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 /* .conn-state / .conn-state-dot(-on/-standby/-text) 已删除（2026-09-14）：
@@ -2544,7 +2670,7 @@ button::after {
 .eng-part + .eng-part {
   margin-top: 26rpx;
   padding-top: 22rpx;
-  border-top: 1rpx solid #e5ebf2;
+  border-top: 1rpx solid var(--ink-10);
 }
 
 .eng-part-title {
@@ -2553,7 +2679,7 @@ button::after {
   line-height: 1.2;
   font-weight: 800;
   letter-spacing: 4rpx;
-  color: #697386;
+  color: var(--ink-64);
 }
 
 /* 08 章两个折叠头并列一行（DEVICE RECORD ⇄ WI-FI，2026-09-13 用户定）：
@@ -2563,9 +2689,9 @@ button::after {
   grid-template-columns: 1fr 1fr;
   gap: 1rpx;
   overflow: hidden;
-  border: 1rpx solid #e5ebf2;
+  border: 1rpx solid var(--ink-10);
   border-radius: 8rpx;
-  background: #e5ebf2;
+  background: var(--ink-10);
 }
 
 .device-fold-cell {
@@ -2575,7 +2701,7 @@ button::after {
   gap: 10rpx;
   min-height: 78rpx;
   padding: 0 18rpx;
-  background: #ffffff;
+  background: var(--color-paper-raised);
   box-sizing: border-box;
 }
 
@@ -2587,23 +2713,23 @@ button::after {
   font-size: 20rpx;
   font-weight: 800;
   letter-spacing: 1rpx;
-  color: #172033;
+  color: var(--color-ink);
 }
 
 .device-fold-toggle {
   flex: 0 0 auto;
   font-size: 26rpx;
   font-weight: 400;
-  color: #6a7689;
+  color: var(--ink-48);
 }
 
 /* 展开中的那一列：浅底 + 青绿标签，沿用全站 active 语言 */
 .device-fold-cell-open {
-  background: #f4f7fb;
+  background: var(--color-paper-deep);
 }
 
 .device-fold-cell-open .device-fold-label {
-  color: #127464;
+  color: var(--color-moss);
 }
 
 .device-record-toggle {
@@ -2611,7 +2737,7 @@ button::after {
   font-weight: 400;
   border: none;
   background: transparent;
-  color: #6a7689;
+  color: var(--ink-48);
 }
 
 .device-record-body {
@@ -2623,8 +2749,8 @@ button::after {
   flex-direction: column;
   gap: 10rpx;
   padding: 14rpx 0 18rpx;
-  border-top: 1rpx solid #e5ebf2;
-  border-bottom: 1rpx solid #e5ebf2;
+  border-top: 1rpx solid var(--ink-10);
+  border-bottom: 1rpx solid var(--ink-10);
   margin-bottom: 18rpx;
 }
 
@@ -2640,13 +2766,19 @@ button::after {
   font-family: "SF Mono", "Roboto Mono", Menlo, Consolas, monospace;
   font-size: 19rpx;
   letter-spacing: 1rpx;
-  color: #8d99aa;
+  color: var(--ink-48);
 }
 
 .device-record-value {
   flex: 1 1 auto;
   text-align: right;
   font-size: 23rpx;
-  color: #172033;
+  color: var(--color-ink);
   word-break: break-all;
+}
+
+/* 「没拉到」的读数（云端号 / 未读到的号）要比真读数更轻：
+   同为深色会让人以为 '--' 是一个版本号。 */
+.device-record-value-muted {
+  color: var(--ink-32);
 }

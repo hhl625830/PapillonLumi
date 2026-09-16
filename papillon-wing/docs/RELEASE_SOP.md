@@ -9,13 +9,25 @@
 
 | # | 做什么 | 命令 | 可逆性 |
 |---|---|---|---|
-| 1 | 构建发布版固件 | `bash scripts/build_v6_0_2.sh --release` | 可逆（仅在**未上传**时可退号重做） |
+| 1 | 出发布件 | `bash scripts/build_v6_0_2.sh --release` | 可逆（仅在**未上传**时可退号重做） |
 | 2 | 刷进设备 | `bash scripts/flash_v6_0_2.sh <串口>` | 可逆（重刷即可） |
-| 3 | 上传云端 | `TCB_ENV=... bash scripts/upload_to_cloud.sh` | **不可逆**（一经上传，回滚只能发更高版本号） |
+| 3 | 上传云端 | `bash scripts/upload_to_cloud.sh` | **不可逆**（一经上传，回滚只能发更高版本号） |
 | 4 | 小程序触发升级 | App 内操作（见 §5） | — |
 | 5 | 验证 | 串口日志 + 小程序版本显示（见 §6） | — |
 
+### 三个脚本各管什么（别混）
+
+| 脚本 | 动作 | 它**不**做 |
+|---|---|---|
+| `build_v6_0_2.sh [--release]` | 编译出镜像；`--release` 额外占一个发布号、归档发布对、登记日志 | 不碰设备、不碰云端 |
+| `flash_v6_0_2.sh <串口>` | 把**当前** `build_v6_0_2/papillon-wing.bin` 写进设备 | 不构建、不上传 |
+| `upload_to_cloud.sh` | 把**归档发布对**推到云存储，供 OTA 分发 | 不构建、不刷机 |
+
+**只有第 3 步是"对外发布"。** 第 1 步里的 `--release` 是"占号 + 出件"，不是"已发布"——
+它的可逆性（未上传时可退号重做）正说明这一点。术语上把它读作**"出发布件"**最不容易误解。
+
 **顺序不能换。** 先刷机再上传，才能保证"你在设备上亲手验证过的字节"就是"推送给用户的字节"。
+第 2 步不做也能上传（脚本不强制），但那样你就是在发布一份没在真机上跑过的镜像。
 
 **只想本地验证、不打算推送**：跑 §3.1 的普通构建 + §4 刷机即可，跳过 §5 上传。
 普通构建不消耗发布号、也不写发版日志，随便刷。
@@ -424,6 +436,9 @@ I (485) papillon_app: firmware 1.4.0 version_code=69 build=75 release=yes git ..
 | 设备一直提示有新版本 | 固件 `version_code = 0`（裸 `idf.py build` 产出） | 用 `build_v6_0_2.sh` 构建并重刷 |
 | OTA 报 `sha256 MISMATCH` + `boot reverted to ota_0` | 云端 bin 与 manifest 不一致 | 重新上传；检查是否有人手改过云存储 |
 | OTA 无 `sha256` 相关日志 | 校验被关掉或 manifest 拉取失败 | 查 `CONFIG_PAPILLON_OTA_VERIFY_SHA256`，看是否有 `manifest fetch failed` |
+| 小程序显示「OTA 失败 · 设备未就绪」，进度条停在中途 | 固件回了 **ACK 0x05 (`NOT_READY`)**，即它自己拒绝升级。最常见原因：那台设备的固件是**没有配 OTA 端点**的老版本（`CONFIG_PAPILLON_OTA_URL` 为空，2026-09 中旬之前的构建都是） | **串口刷一次**。OTA 救不了"还没有 OTA 端点的固件"——这是自举问题 |
+| 进度条百分比看着像下载进度 | 它是小程序的**阶段估算**（`session.otaProgress`），固件**不上报** OTA 进度。想看真实进度只能看串口的 `HTTP download progress: N B` | 别用百分比判断"下载到哪一步失败了" |
+| 当前固件版本显示 `1.2.1.19` 这类老版本 | 设备跑的是旧固件（`.19` 是它的 `version_code`）。与"最新固件版本"差得远就别指望 OTA 一步到位 | 先串口刷到当前版本，之后才谈 OTA |
 | OTA 整体失败 | 网络 / Wi-Fi 凭据 / 电池 | 看串口 `papillon_ota` 的错误行；低电会被主动拒绝 |
 | 串口无任何输出 | 端口错 / 被 `idf.py monitor` 占用 / 波特率 | `ls /dev/cu.usb*`；关掉别的串口工具；115200 |
 | `task_wdt: task not found` | build 73 之前的老固件 | 升级到 build 73+ |
@@ -460,9 +475,17 @@ bash scripts/build_v6_0_2.sh --release
 ## 10. 命令速查
 
 ```sh
-# --- 构建 ---
-bash scripts/build_v6_0_2.sh                      # 验证构建，不消耗发布号
-bash scripts/build_v6_0_2.sh --release            # 发布构建，version_code +1
+# --- 完整发布流程（按顺序，就是 §3→§5 三步） ---
+bash scripts/build_v6_0_2.sh --release              # ① 出发布件：version_code +1、归档对、登记日志
+bash scripts/flash_v6_0_2.sh /dev/cu.usbmodem3101   # ② 刷进设备（刷的就是①那份，不是另编的）
+~/.espressif/python_env/idf6.0_py3.14_env/bin/python scripts/serial_log.py --reset
+                                                    #    看启动日志：version_code 对不对、release=yes
+bash scripts/upload_to_cloud.sh                     # ③ 对外发布（环境 ID 自动读 cloud_env.conf）
+
+# --- 单命令参考 ---
+# 构建
+bash scripts/build_v6_0_2.sh                        # 验证构建，不消耗发布号
+bash scripts/build_v6_0_2.sh --release              # 出发布件，version_code +1（≠ 已经发布）
 
 # --- 检查 ---
 cat firmware_version_code                         # 当前发布号

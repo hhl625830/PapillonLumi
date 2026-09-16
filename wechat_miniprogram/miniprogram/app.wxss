@@ -1,7 +1,10 @@
 page {
   min-height: 100%;
-  background: #f8fafc;
-  color: #211f20;
+  /* 2026-09-16 换皮：页面底色与正文色改用 V2 令牌。
+     ⚠️ 必须与 app.json 的 window.backgroundColor / navigationBarBackgroundColor **同批改** ——
+     只改这里会在顶部露一条冷白色缝（换皮方案 §2 坑 1）。 */
+  background: var(--color-paper);
+  color: var(--color-ink);
   font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
 }
 
@@ -13,25 +16,39 @@ page {
    注：此处只定义变量，不改动任何既有样式，对未迁移章节零影响。
    ============================================================ */
 page {
-  /* 基色（用户冻结，色值不可改） */
-  --color-paper: #EFE5D0;
-  --color-paper-raised: #F7F0E1;
-  --color-paper-deep: #E7DAC0;
-  --color-paper-tint: #E2D9C5;
-  --color-ink: #1A1612;
+  /* ── 基色（2026-09-16 依据品牌叙事重定）────────────────────────────
+     品牌：蜕变 · 新生 · 自由 · 美好 · 灵性
+          「冲破困境、脱胎换骨、走出低谷，苦难之后收获光彩」
+          「蝶启新生，光映自由」「一只会发光的蝴蝶，藏着蜕变的浪漫」
+          「心灵自由、无忧无虑、美好短暂 —— 也提醒珍惜当下」
+     逐条落到色上：
+       · 「光」是**载体**不是背景 —— 底必须通透，让辉光成为画面里唯一的彩色事件；
+       · 「新生 / 无忧无虑 / 年轻」—— 明亮清爽，不能带做旧的时间感；
+       · 「浪漫藏在里面」—— 浪漫交给朱砂与暖光去点，不摊在底色上；
+       · 「美好短暂」—— 隐喻取「**晨光**」：一个词同时装下「光」「新生」与
+         「绚烂而转瞬」。这也是本项目最贴品牌的底：晨光本身就是短暂的美好。
+     ⚠️ 旧值 #EFE5D0（做旧羊皮纸）已废 —— 饱和度 44%、明显偏黄，读起来是
+        「旧书」而不是「年轻」，与「新生 / 无忧无虑」直接冲突。
+     ⚠️ 面板一律纯白（raised = #fff），底与面板差半档 —— 靠**分层**立住，
+        不靠边框和阴影堆卡片（世界观：去卡片化）。 */
+  --color-paper: #F7F5F2;
+  --color-paper-raised: #FFFFFF;
+  --color-paper-deep: #EFECE8;
+  --color-paper-tint: #E8E4DF;
+  --color-ink: #17161A;
   --color-vermilion: #B5394A;
   --color-ochre: #C28A3B;
   --color-moss: #66755A;
 
-  /* INK 透明度阶梯（层级的主要手段，等效纸面实色） */
-  --ink-100: #1A1612;
-  --ink-80: #453F38;
-  --ink-64: #676156;
-  --ink-48: #898275;
-  --ink-32: #ABA393;
-  --ink-18: #C9C0AE;
-  --ink-10: #DAD0BD;
-  --ink-06: #E2D9C5;
+  /* INK 透明度阶梯（层级的主要手段，等效底色实色；随基色重算为中性灰） */
+  --ink-100: #17161A;
+  --ink-80: #403E42;
+  --ink-64: #646266;
+  --ink-48: #888689;
+  --ink-32: #AAA8AC;
+  --ink-18: #C8C6C9;
+  --ink-10: #DBD9DC;
+  --ink-06: #E5E3E6;
 
   /* 光效（硬边界：仅 BUTTERFLY / EXPERIENCE / LIGHT，且仅落在 INK 深底上） */
   --glow-amber: #F2B15A;

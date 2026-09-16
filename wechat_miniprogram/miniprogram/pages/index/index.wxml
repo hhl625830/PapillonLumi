@@ -76,73 +76,79 @@
     <view class="acquire-arrow"></view>
   </view>
 
-  <!-- ================= 02 · BUTTERFLY — PL. II ================= -->
-  <view id="butterfly" class="section">
-    <!-- 2026-09-15（用户定）：删除本章题头 —— 它只装了一行拉丁学名
-         `Papilio luminis · «模式»`（未连接时读作「… · 待连接」）。这行同时踩了两件事：
-         ①它是最后一条「描述性文字」，与全站去眉标/去标题/去图注同一条线；
-         ②它把**连接状态**用文字说出口了（「待连接」），而全站唯一的连接状态是 01 封面蝴蝶
-         （银=待连接 / 彩=已连接）。连 `.section-head` 整块一起删 —— 里面没有别的东西，
-         留着只会撑出 12rpx 的空 margin-bottom。
-         对应的 `section-latin` 样式与 `butterflyStage.modeLabel` 字段同步移除。 -->
-    <!-- 连接状态不在这里出字（2026-09-14 用户定调）：全站唯一的连接状态 = 01 封面那只蝴蝶 ——
-         银蝶 = 待连接，彩蝶 = 已连接。02 原有的「圆点 + 离线/可连接/连接中/发现服务/已就绪」
-         整块删除，不再用第二处文字重复同一件事。中间态仍写进 09 日志（工程记录，非状态提示）。 -->
+  <!-- ================= 02 · BUTTERFLY — PL. II =================
+       2026-09-16 合章：原 02（只有一只飞过的蝶，飞完什么都没留下）与原 04（九个世界）
+       合成一章 —— 蝶飞进九颗行星之间，落定显形，再飞离。原 04 及之后各章序号顺延，
+       全书 9 章 → 8 章。蝶在行星**后面**（DOM 在前 + pointer-events:none）。 -->
+  <view id="butterfly" class="section butterfly-cosmos">
+    <!-- 章节标题「九个世界」已删（2026-09-15）。此章不再有题头。 -->
 
     <!-- 标本编号：只在已知设备时出现。⚠️ 这是**图鉴编号**，不是连接状态提示 ——
          全站唯一的连接状态仍是 01 封面那只蝴蝶（银=待连接 / 彩=已连接），别把这条读成状态位。
          2026-09-15：去掉原先写死的「Papillon」那一行 —— 它与上方那条拉丁学名几乎同名且
-         紧挨着，读成重复（那条拉丁学名后来也一并删了）。整块挂 wx:if，
-         未知时不渲染，不留 18rpx 空档。 -->
+         紧挨着，读成重复（那条拉丁学名后来也一并删了）。整块挂 wx:if，未知时不渲染。
+         2026-09-16：02 与 04 合章后，这一行留在轨道图之上（原 02 章唯一的内容）。 -->
     <view wx:if="{{butterflyStage.specimenNo}}" class="butterfly-meta">
       <text class="butterfly-no">Specimen No. {{butterflyStage.specimenNo}}</text>
     </view>
 
+    <view wx:if="{{status.mode >= 6 && status.mode <= 14}}" class="planet-label-row">
+      <view class="orbit-current-chip" style="color: {{currentPlanetColor}};">当前 · {{status.modeText}}</view>
+    </view>
 
-    <!-- 2026-09-15（用户定）：删除本章图注（原 `FIG. 2 — NINE-STAR RESPIRATION`
-         + 「九颗星在蝶翼上缓缓明灭，如一次无声的吐纳。」）。理由与全站去眉标/去标题同一条：
-         蝶本身已经把这件事说完，文字只是复述；图注连它那条 `border-top` hairline 一起删，
-         避免留一条没有内容的孤立横线。`.figcap*` 样式与 JS 的 BUTTERFLY_FIG_* 常量同步移除。 -->
-
-    <!-- 图不加框（Freeze §6「图文穿插 · 图不加框 · 靠留白分隔」）：
-         ⚠️ 下面这组分层注释 2026-09-15 已按 V2 时间轴校正（8s / 落定 40.5%）——
-            旧稿写的是 V1 的 11s / 32%，别再照旧稿读。
-         我们不画边框，舞台的裁切边界只是「画面边界」——
-         蝴蝶从这个看不见的框里飞进、落定、再飞出去（见 index.wxss 的 .butterfly-scene）。
-         ⚠️ 各层 transform / opacity 套在不同元素上，天然相乘、互不覆盖：
-             .butterfly-flight      管「飞行轨迹 + 转向」（8s 循环 = --bfly-loop）
-             .butterfly-stage       管「振翅」（同一根 8s 轴：飞时快振、落定停振）
-             .butterfly-swap-*      管「银→彩显形」（同一根 8s 轴：落定 40.5% 交叉淡化）
-             .butterfly-aura/-rise  管「辉光亮度 × 何时起光」  .butterfly-lit 管「辉光呼吸」
-             .butterfly-swell       管「胀缩呼吸」 -->
-    <view class="butterfly-scene">
-      <view class="butterfly-flight">
-        <view class="butterfly-stage">
-          <!-- 辉光垫在蝶身**之下**（DOM 在前）：飞入段的剪影是不透明的，光整个被挡住，
-               正好等于「还没通电」。用径向渐变而非贴图 —— 见 index.wxss 的层说明。 -->
-          <view class="butterfly-aura" style="opacity:{{butterflyStage.lightBase}}">
-            <view class="butterfly-aura-rise">
-              <view class="butterfly-lit {{butterflyStage.glowClass}}"></view>
+    <view class="planet-orbit-grid">
+      <!-- 蝶层（2026-09-16 合章）：DOM 排在所有行星**之前**，所以行星天然压在蝶上 ——
+           蝶从九颗行星**后面**穿行，而不是盖住它们。
+           ⚠️ .butterfly-scene 现在是 .planet-orbit-grid 的绝对定位子层（见 index.wxss）：
+              top:-120rpx / bottom:120rpx 把落定点从轨道图中心（= 太阳）上移 120rpx，
+              否则蝶一落定就被整个挡住。三层动画同轴照旧（--bfly-loop 8s）。
+           ⚠️ pointer-events: none 必带 —— 九颗行星是 button，蝶层不能吃掉点击。 -->
+      <view class="butterfly-scene">
+        <view class="butterfly-flight">
+          <view class="butterfly-stage">
+            <!-- 辉光垫在蝶身**之下**（DOM 在前）：飞入段的剪影是不透明的，光整个被挡住，
+                 正好等于「还没通电」。用径向渐变而非贴图 —— 见 index.wxss 的层说明。 -->
+            <view class="butterfly-aura" style="opacity:{{butterflyStage.lightBase}}">
+              <view class="butterfly-aura-rise">
+                <view class="butterfly-lit {{butterflyStage.glowClass}}"></view>
+              </view>
             </view>
-          </view>
-          <!-- 银蝶剪影：飞入段（0~40.5%）＝ 还没通电的空蝶。
-               ⚠️ 贴图路径写死在 WXML，不走 view model —— 显形是纯 CSS 关键帧、不进 data，
-               这样它与飞行/振翅同轴，绝不会因为 setData 时机不同步而漂。 -->
-          <view class="butterfly-swap butterfly-swap-silver">
-            <view class="butterfly-swell">
-              <image src="/assets/butterfly-silver.png" mode="aspectFit"></image>
+            <!-- 银蝶剪影：飞入段（0~40.5%）＝ 还没通电的空蝶。
+                 ⚠️ 贴图路径写死在 WXML，不走 view model —— 显形是纯 CSS 关键帧、不进 data，
+                 这样它与飞行/振翅同轴，绝不会因为 setData 时机不同步而漂。 -->
+            <view class="butterfly-swap butterfly-swap-silver">
+              <view class="butterfly-swell">
+                <image src="/assets/butterfly-silver.png" mode="aspectFit"></image>
+              </view>
             </view>
-          </view>
-          <!-- 彩蝶实体：落定那一刻（40.5%）显形，此后一直亮着直到飞离 -->
-          <view class="butterfly-swap butterfly-swap-color">
-            <view class="butterfly-swell">
-              <image src="/assets/butterfly-color.png" mode="aspectFit"></image>
+            <!-- 彩蝶实体：落定那一刻（40.5%）显形，此后一直亮着直到飞离 -->
+            <view class="butterfly-swap butterfly-swap-color">
+              <view class="butterfly-swell">
+                <image src="/assets/butterfly-color.png" mode="aspectFit"></image>
+              </view>
             </view>
           </view>
         </view>
       </view>
+      <view class="orbit-wing orbit-wing-left"></view>
+      <view class="orbit-wing orbit-wing-right"></view>
+      <view class="orbit-ring orbit-ring-1"></view>
+      <view class="orbit-ring orbit-ring-2"></view>
+      <view class="orbit-ring orbit-ring-3"></view>
+      <view class="orbit-ring orbit-ring-4"></view>
+      <view class="orbit-ring orbit-ring-5"></view>
+      <view class="orbit-ring orbit-ring-6"></view>
+      <view class="orbit-ring orbit-ring-7"></view>
+      <view class="orbit-ring orbit-ring-8"></view>
+      <view class="orbit-ring orbit-ring-9"></view>
+      <view class="orbit-sun">
+        <view class="orbit-sun-glow"></view>
+        <view class="orbit-sun-core"></view>
+      </view>
+      <button wx:for="{{planetEffectOptions}}" wx:key="command" class="orbit-planet {{status.mode == item.mode ? 'orbit-planet-active' : ''}} {{pendingCommand == item.command ? 'orbit-planet-pending' : ''}}" style="{{item.orbitStyle}}" aria-label="{{item.name}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
+        <image class="orbit-planet-icon" src="{{item.icon}}" mode="aspectFit" style="{{item.iconStyle}}"></image>
+      </button>
     </view>
-
   </view>
 
   <!-- ================= 03 · EXPERIENCE — PL. III ================= -->
@@ -167,37 +173,7 @@
     </view>
   </view>
 
-  <!-- ================= 04 · COSMOS — PL. IV ================= -->
-  <view id="cosmos" class="section">
-    <!-- 章节标题「九个世界」已删（2026-09-15）。此章不再有题头。 -->
-
-    <view wx:if="{{status.mode >= 6 && status.mode <= 14}}" class="planet-label-row">
-      <view class="orbit-current-chip" style="color: {{currentPlanetColor}};">当前 · {{status.modeText}}</view>
-    </view>
-
-    <view class="planet-orbit-grid">
-      <view class="orbit-wing orbit-wing-left"></view>
-      <view class="orbit-wing orbit-wing-right"></view>
-      <view class="orbit-ring orbit-ring-1"></view>
-      <view class="orbit-ring orbit-ring-2"></view>
-      <view class="orbit-ring orbit-ring-3"></view>
-      <view class="orbit-ring orbit-ring-4"></view>
-      <view class="orbit-ring orbit-ring-5"></view>
-      <view class="orbit-ring orbit-ring-6"></view>
-      <view class="orbit-ring orbit-ring-7"></view>
-      <view class="orbit-ring orbit-ring-8"></view>
-      <view class="orbit-ring orbit-ring-9"></view>
-      <view class="orbit-sun">
-        <view class="orbit-sun-glow"></view>
-        <view class="orbit-sun-core"></view>
-      </view>
-      <button wx:for="{{planetEffectOptions}}" wx:key="command" class="orbit-planet {{status.mode == item.mode ? 'orbit-planet-active' : ''}} {{pendingCommand == item.command ? 'orbit-planet-pending' : ''}}" style="{{item.orbitStyle}}" aria-label="{{item.name}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
-        <image class="orbit-planet-icon" src="{{item.icon}}" mode="aspectFit" style="{{item.iconStyle}}"></image>
-      </button>
-    </view>
-  </view>
-
-  <!-- ================= 05 · ENVIRONMENT — PL. V ================= -->
+  <!-- ================= 04 · ENVIRONMENT — PL. IV ================= -->
   <view id="environment" class="section">
     <!-- 章节标题「它的感知」已删（2026-09-15）。此章不再有题头。 -->
 
@@ -239,7 +215,7 @@
     </view>
   </view>
 
-  <!-- ================= 06 · LIGHT — PL. VI ================= -->
+  <!-- ================= 05 · LIGHT — PL. V ================= -->
   <view id="light" class="section">
     <!-- 章节标题「调它的光」已删（2026-09-15）。此章不再有题头。 -->
 
@@ -267,7 +243,7 @@
     </view>
   </view>
 
-  <!-- ================= 07 · NATURE — PL. VII ================= -->
+  <!-- ================= 06 · NATURE — PL. VI ================= -->
   <view id="nature" class="section">
     <view class="section-head">
       <view>
@@ -342,10 +318,10 @@
     </view>
   </view>
 
-  <!-- ================= 08 · DEVICE — PL. VIII ================= -->
+  <!-- ================= 07 · DEVICE — PL. VII ================= -->
   <view id="device" class="section">
     <!-- 章头已移除（2026-09-15 全站去眉标）：这里原本只有一个章节眉标
-         （SECTION 08 · DEVICE — PL. VIII），没有标题位，眉标去掉后整块就是空的，故一并删。
+         （SECTION 07 · DEVICE — PL. VII），没有标题位，眉标去掉后整块就是空的，故一并删。
          原标题位（DEVICE RECORD）早在 2026-09-13 就下移到并列行了 ——
          两个折叠头在同一行各占一列，避免两个头叠着白占两栏。 -->
 
@@ -375,6 +351,13 @@
         <view class="device-record-row">
           <text class="device-record-label">FIRMWARE</text>
           <text class="device-record-value">{{deviceRecord.firmware}}</text>
+        </view>
+        <!-- 云端最新固件号（2026-09-16 用户定）：与上面那台机器的实际版本并排，
+             一眼看出"落后几个发布号"。云函数不可达时上面是 '--'，
+             这里同步留 '--'，不用本地 fallback 冒充云端值。 -->
+        <view class="device-record-row">
+          <text class="device-record-label">CLOUD</text>
+          <text class="device-record-value {{deviceRecord.cloudFirmware === '--' ? 'device-record-value-muted' : ''}}">{{deviceRecord.cloudFirmware}}</text>
         </view>
         <view class="device-record-row">
           <text class="device-record-label">SENSOR</text>
@@ -460,16 +443,32 @@
 
   </view>
 
-  <!-- ================= 09 · MAINTENANCE — PL. IX ================= -->
+  <!-- ================= 08 · MAINTENANCE — PL. VIII ================= -->
   <view id="maintenance" class="section">
     <!-- 章头 = OTA 下拉头（2026-09-13）：有可用更新时整行反白 —— 浅底页面里唯一一条
          墨底白字的强调条，把「有新固件」从安静的编辑式版面里顶出来；
-         无可用更新时标题退为灰字，并连 +/− 一起收起（不可展开）。 -->
+         无可用更新时标题退为灰字，并连 +/− 一起收起（不可展开）。
+         2026-09-16：右侧加一行常驻的版本对照 —— 收起时（= 已是最新）恰恰是
+         最需要核对「设备号 vs 云端号」的时刻，原来那种状态下什么号都看不到。 -->
     <view class="section-head ota-head {{ota.headLive ? 'ota-head-live' : ''}}" bindtap="toggleOtaPanel">
       <view>
         <view class="section-title">OTA固件升级</view>
       </view>
-      <view wx:if="{{ota.canExpand}}" class="section-count device-record-toggle">{{otaExpanded ? '↑' : '↓'}}</view>
+      <!-- 章头右侧：常驻一个设备固件版本号（2026-09-16 用户定）。
+           只给数字、不再带「当前版本」标签 —— 章头左侧已经写着「OTA固件升级」，
+           语境足够，多四个字只是噪音。
+           折叠态（= 已是最新）恰恰是最需要看到版本号的时刻，而面板那时是收起的；
+           有新版本时才在后面补一个 → 云端号，同号并排只会让人以为没同步上。 -->
+      <view class="ota-head-right">
+        <view wx:if="{{ota.headVersionText}}" class="ota-head-versions">
+          <text class="ota-head-versions-value">{{ota.headVersionText}}</text>
+          <block wx:if="{{ota.headLatestText}}">
+            <text class="ota-head-versions-arrow">→</text>
+            <text class="ota-head-versions-latest">{{ota.headLatestText}}</text>
+          </block>
+        </view>
+        <view wx:if="{{ota.canExpand}}" class="section-count device-record-toggle">{{otaExpanded ? '↑' : '↓'}}</view>
+      </view>
     </view>
 
     <!-- 下拉列表只承载「版本对照 + update」。配网不在这一层：

@@ -2,14 +2,13 @@
   "pages": [
     "pages/index/index",
     "pages/purchase/purchase",
-    "pages/nest-provision/index",
-    "pages/canvas-probe/canvas-probe"
+    "pages/nest-provision/index"
   ],
   "window": {
     "navigationBarTitleText": "PAPILLON",
-    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarBackgroundColor": "#F7F5F2",
     "navigationBarTextStyle": "black",
-    "backgroundColor": "#f8fafc"
+    "backgroundColor": "#F7F5F2"
   },
   "requiredPrivateInfos": [
     "getFuzzyLocation"

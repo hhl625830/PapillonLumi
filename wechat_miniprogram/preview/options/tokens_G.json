@@ -1,0 +1,15 @@
+{
+  "--color-paper": "#F3F6F2",
+  "--color-paper-raised": "#FFFFFF",
+  "--color-paper-deep": "#E8EDE6",
+  "--color-paper-tint": "#E0E7DE",
+  "--color-ink": "#151A15",
+  "--ink-100": "#151A15",
+  "--ink-80": "#3F4640",
+  "--ink-64": "#636B64",
+  "--ink-48": "#878F88",
+  "--ink-32": "#A9B1AA",
+  "--ink-18": "#C7CEC8",
+  "--ink-10": "#DAE0DA",
+  "--ink-06": "#E4EAE4"
+}
