@@ -1,6 +1,9 @@
 {
   "pages": [
-    "pages/index/index"
+    "pages/index/index",
+    "pages/purchase/purchase",
+    "pages/nest-provision/index",
+    "pages/canvas-probe/canvas-probe"
   ],
   "window": {
     "navigationBarTitleText": "PAPILLON",
@@ -9,11 +12,11 @@
     "backgroundColor": "#f8fafc"
   },
   "requiredPrivateInfos": [
-    "getLocation"
+    "getFuzzyLocation"
   ],
   "permission": {
     "scope.userLocation": {
-      "desc": "用于获取所在城市并计算当地日出日落时间"
+      "desc": "读取手机当前连接的 Wi-Fi 名称，用于设备配网"
     }
   },
   "lazyCodeLoading": "requiredComponents",

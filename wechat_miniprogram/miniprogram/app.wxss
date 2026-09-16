@@ -5,6 +5,96 @@ page {
   font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
 }
 
+/* ============================================================
+   V2.0 设计令牌（唯一真相源：V2.0_design_tokens.md / V2.0_tokens.css）
+   2026-09-13 起逐章换皮，本块为全站共享变量。迁移期令牌与旧 v1 字面值并存：
+   新代码一律 var()，旧字面值逐章回收。
+   冻结纪律：圆角 0–2px · 无卡片 · 无彩色状态灯 · 光效仅 --glow-* 且仅落 INK 深底。
+   注：此处只定义变量，不改动任何既有样式，对未迁移章节零影响。
+   ============================================================ */
+page {
+  /* 基色（用户冻结，色值不可改） */
+  --color-paper: #EFE5D0;
+  --color-paper-raised: #F7F0E1;
+  --color-paper-deep: #E7DAC0;
+  --color-paper-tint: #E2D9C5;
+  --color-ink: #1A1612;
+  --color-vermilion: #B5394A;
+  --color-ochre: #C28A3B;
+  --color-moss: #66755A;
+
+  /* INK 透明度阶梯（层级的主要手段，等效纸面实色） */
+  --ink-100: #1A1612;
+  --ink-80: #453F38;
+  --ink-64: #676156;
+  --ink-48: #898275;
+  --ink-32: #ABA393;
+  --ink-18: #C9C0AE;
+  --ink-10: #DAD0BD;
+  --ink-06: #E2D9C5;
+
+  /* 光效（硬边界：仅 BUTTERFLY / EXPERIENCE / LIGHT，且仅落在 INK 深底上） */
+  --glow-amber: #F2B15A;
+  --glow-vermilion: #D9586A;
+  --glow-moss: #8FA478;
+  --glow-core: #FCEFD2;
+
+  /* 状态（无彩色状态语言：圆点 + 大写标签） */
+  --state-live: var(--color-moss);
+  --state-standby: var(--color-ochre);
+  --state-offline: var(--ink-48);
+  --state-error: var(--color-vermilion);
+
+  /* 字体栈 */
+  --font-serif-display: "Playfair Display", "Cormorant Garamond", Georgia, serif;
+  --font-serif-text: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+  --font-sans-label: -apple-system, "Inter", "Helvetica Neue", "PingFang SC", sans-serif;
+  --font-mono-data: "SF Mono", "IBM Plex Mono", Menlo, Consolas, monospace;
+
+  /* 字号阶梯（rpx；可读文字下限 --fs-caption 24rpx） */
+  --fs-display: 88rpx;
+  --fs-h1: 64rpx;
+  --fs-h2: 48rpx;
+  --fs-h3: 38rpx;
+  --fs-lead: 34rpx;
+  --fs-body: 30rpx;
+  --fs-body-sm: 28rpx;
+  --fs-caption: 24rpx;
+  --fs-micro: 22rpx;
+  --fs-nano: 20rpx;
+
+  /* 间距（基线 4px / 8rpx） */
+  --space-4: 8rpx;
+  --space-8: 16rpx;
+  --space-12: 24rpx;
+  --space-16: 32rpx;
+  --space-24: 48rpx;
+  --space-32: 64rpx;
+  --space-48: 96rpx;
+  --space-64: 128rpx;
+
+  /* 编辑式呼吸（章节之间不等距，连续三章不得同档） */
+  --breath-tight: 144rpx;
+  --breath-base: 208rpx;
+  --breath-loose: 304rpx;
+
+  --page-margin: 48rpx;
+  --radius-hair: 1px;
+
+  /* 动效（只用 opacity / transform，禁 spring / bounce / overshoot） */
+  --dur-fast: 180ms;
+  --dur-base: 320ms;
+  --dur-slow: 560ms;
+  --dur-breath: 3200ms;
+  --ease-editorial: cubic-bezier(.4, 0, .2, 1);
+  --ease-breath: cubic-bezier(.45, 0, .55, 1);
+
+  /* 深度（纸是平的：默认零阴影，仅图版/浮层例外） */
+  --shadow-none: none;
+  --shadow-plate: 0 1px 0 rgba(26, 22, 18, .05), 0 18px 40px -28px rgba(26, 22, 18, .22);
+  --shadow-pop: 0 2px 0 rgba(26, 22, 18, .06), 0 24px 56px -30px rgba(26, 22, 18, .26);
+}
+
 button {
   margin: 0;
 }

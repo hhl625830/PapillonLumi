@@ -11,7 +11,15 @@ extern "C" {
 #endif
 
 #define PAPILLON_BLE_DEVICE_NAME "PAPILLON"
-#define PAPILLON_BLE_STATUS_VERSION 3
+/* Status protocol version. The mini program gates features on this byte, so
+ * bumping it is a protocol change, not a cosmetic one:
+ *   v3 - env_alert_flags (byte 14) added
+ *   v4 - flags BIT7 = NIGHT_ASLEEP (day/night schedule), and 0x23 accepts
+ *        00:00/00:00 as "sun times omitted, clock sync only". The phone must
+ *        NOT send that frame to v3 or older: those firmwares read it as a real
+ *        midnight/midnight schedule and fire a spurious SUNRISE at 00:00.
+ */
+#define PAPILLON_BLE_STATUS_VERSION 4
 /* Status packet layout (20 bytes):
  *   [0]     status protocol version
  *   [1]     mode
@@ -45,12 +53,18 @@ extern "C" {
 #define PAPILLON_BLE_WIFI_STATUS_ERROR         0x08  /* last Wi-Fi attempt failed (bad creds / wrong password) */
 
 /* Read-only firmware version for OTA decisions. Layout (12 bytes):
- *   [0..3]  version_code  uint32 LE  (monotonic build counter)
+ *   [0..3]  version_code  uint32 LE  (RELEASE number, PAPILLON_FW_VERSION_CODE)
  *   [4]     major         uint8
  *   [5]     minor         uint8
  *   [6]     patch         uint8
- *   [7..8]  build         uint16 LE  (low 16 bits of version_code)
+ *   [7..8]  build         uint16 LE  (per-build counter, diagnostic only)
  *   [9..11] reserved
+ *
+ * version_code and build are deliberately different counters. version_code
+ * advances only on `build_v6_0_2.sh --release` — it is the single input to the
+ * mini program's "is there a newer firmware" test and must not be spent by
+ * verification builds. build increments on every build and identifies one
+ * exact artifact; the mini program shows it but never compares it.
  * The mini program compares version_code against the OTA-server manifest. */
 #define PAPILLON_BLE_FW_VERSION_PACKET_LEN 12
 
@@ -115,6 +129,12 @@ typedef enum {
     PAPILLON_BLE_CMD_JELLYFISH = 0x20,
     PAPILLON_BLE_CMD_AURORA = 0x21,
     PAPILLON_BLE_CMD_METEOR = 0x22,
+    /* Pushed by the mini program on first connect: carries the day's sunrise/
+     * sunset local times plus the current Unix epoch so the butterfly can keep
+     * its own clock and trigger the effects autonomously. Frame (9 bytes):
+     *   [0]=0x23 [1]=sr_h [2]=sr_m [3]=ss_h [4]=ss_m
+     *   [5..6]=epoch low 16-bit LE  [7..8]=epoch high 16-bit LE */
+    PAPILLON_BLE_CMD_SET_SUN_TIMES = 0x23,
 } papillon_ble_command_id_t;
 
 typedef struct {

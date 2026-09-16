@@ -69,11 +69,42 @@ void papillon_effects_current_leds(uint8_t *led_a, uint8_t *led_b)
 #define SUN_WING_PHASE_MS 180
 /* Sun effects use a local perceptual brightness range. With the existing
  * Gamma + user-brightness + WS2812 power-cap chain, this keeps the visible
- * peak comfortable while leaving the center ember visible at the tail. */
-#define SUN_EFFECT_MIN_VALUE 64
-#define SUN_EFFECT_MAX_VALUE 190
-#define SUNRISE_MIN_OUTPUT_START 64
-#define SUNRISE_MIN_OUTPUT_END 128
+ * peak comfortable while leaving the center ember visible at the tail.
+ *
+ * 这两个值的选取必须对着**最终 PWM** 算，不能对着 v 本身（同一类错误我们在
+ * DEFAULT 呼吸里已经犯过一次）。链路是四连乘：
+ *   final_max = color_max × γ[v] / 255 × user / 255 × BOARD_WS2812_MAX_BRIGHTNESS / 255
+ * user=255、cap=180 时后两项合起来是 0.706，而 γ 是 2.2 次幂编码，
+ * γ[64]=12（≈5% 输出）。旧值 MIN=64 意味着日出刚开始时 scene_value 的
+ * 整段落在 gamma 的死区里：
+ *
+ *   progress  wallclock  最亮 LED（现状 64/190）      最亮 LED（150/235）
+ *        0       0s        7/255 =  2.7% PWM          33/255 = 12.9% PWM
+ *      200      3min      20/255 =  7.8% PWM          44/255 = 17.3% PWM
+ *      500    7.5min      60/255 = 23.5% PWM          88/255 = 34.5% PWM
+ *     1000     15min      96/255 = 37.6% PWM         153/255 = 60.0% PWM
+ *
+ * 也就是日出前 3 分钟在实际观感上与"没亮"无法区分——这就是"日出灯效不显示"
+ * 的直接原因。抬到 150/235 后：起步即可见，峰值 60% PWM 仍低于 DEFAULT 呼吸
+ * 峰（70.6%），不会因为叫醒用户而刺眼；日落共用同一区间，收尾仍会落到
+ * 3.5% PWM 的近黑（因为日落的下缘是 scene 走到 MIN，且它不套下面的 FLOOR）。 */
+#define SUN_EFFECT_MIN_VALUE 150
+#define SUN_EFFECT_MAX_VALUE 235
+/* 日出期间每颗 LED 的**输出下限**（作用在 gamma 之后），以及"未波及区"的
+ * 最低覆盖率。
+ *
+ * 下限必须低于有效 γ[v]，否则它会**抹平整条空间梯度**：旧的 64→128 全程高于
+ * γ[v]，导致 12 颗 LED 被抬到同一个亮度，"从翼根向外扩散"完全不存在——实测
+ * progress 0..700 期间最亮与最暗 LED 数值完全相同。降到 26→72 之后，
+ * 前缘与未波及区的对比恢复到 11x~32x，扩散感回来了，下限只负责"不全黑"。
+ *
+ * 覆盖率下限同理：旧值 40 让未被扫到的 LED 直接进黑名单，配合上面的强下限
+ * 反而是全翼同亮；90 给出一层极淡的底噪，读起来是"暗夜里有微光"而不是
+ * "一半灯没工作"。 */
+#define SUNRISE_MIN_OUTPUT_START 26
+#define SUNRISE_MIN_OUTPUT_END 72
+#define SUN_COVERAGE_FLOOR 90
+#define SUN_FRAME_MS 100
 #define DEFAULT_BREATH_FRAMES 96
 #define DEFAULT_BREATH_HALF_FRAMES (DEFAULT_BREATH_FRAMES / 2)
 /* 呼吸谷底：旧值 32 在 cap=180 下仅 2/255 ≈ 0.8% PWM，肉眼完全看不见；
@@ -204,11 +235,135 @@ static void clear_groups(void)
     s_current_led_b = INVALID_LED_INDEX;
 }
 
+/* ---------------------------------------------------------------------------
+ * 分模式「最小有效亮度」
+ * ---------------------------------------------------------------------------
+ * 亮度链自上而下单向：
+ *   effect 包络 v ─gamma 2.2─▶ 用户亮度 ─▶ 全局电流上限 ─▶ PWM
+ *   final_pwm = s_gamma_table[v] * brightness * BOARD_WS2812_MAX_BRIGHTNESS
+ *               / 255 / 255
+ *
+ * 用户亮度是这条链上的**硬衰减器**：它排在 cap 之前，所以用户把亮度拉低之后，
+ * 任何局部常量（呼吸下限、BAND_MIN、WASH_NUM）都会被它乘没。实测算例
+ * （cap=180，DEFAULT 呼吸谷 v=160 → γ=91，峰 v=255 → γ=255）：
+ *
+ *   brightness  γ[v]×b×180/255/255      谷 PWM    峰 PWM   呼吸振幅
+ *   ─────────────────────────────────────────────────────────────────
+ *        20      谷 91×20×180/65025=5      2.0%      5.5%    2.8×
+ *        60      谷 15                     5.9%     16.6%    2.8×
+ *       128      谷 32                    12.6%     35.4%    2.8×
+ *       255      谷 64                    25.2%     70.6%    2.8×
+ *
+ * 也就是 user=20 时默认呼吸整段落在 2%~5.5% PWM——用户看到的是"坏了"，
+ * 不是"调暗了"。注意振幅恒为 2.8×：用户亮度是**线性**乘子，它只缩放绝对
+ * 电平，不改变呼吸对比度，所以抬它不会把呼吸抬成"常亮"。
+ *
+ * 下限的选取依据（不是拍脑袋）：呼吸谷不低于约 1/5 满量程 PWM（51/255），
+ * 峰不高于约 60%，这样"肉眼可见"成立、又不至于让夜间待机灯变得刺眼：
+ *   谷 ≥ 51  →  91 × B × 180 / 255 / 255 ≥ 51  →  B ≥ 203
+ *   峰 ≤ 153 → 255 × B × 180 / 255 / 255 ≤ 153  →  B ≤ 213
+ * 取区间中值 208：谷 = 52/255 = 20.4% PWM，峰 = 146/255 = 57.3% PWM，
+ * 振幅仍是 2.8×，与 user=255 时的观感一致，只是整体电平更低更收敛。
+ *
+ * DEFAULT 是本机的休眠/回退灯效，进入路径有三条，且用户都不在滑杆前：
+ *   1. BLE DEFAULT 命令 (0x09)
+ *   2. 手机断开后 5 分钟 idle 超时 (app_main.c::update_idle_mode)
+ *   3. 日出/日落时长走完后的收尾 (app_main.c::check_sun_effect_timeout)
+ * 三条路径都不该把设备带进"看起来是坏的"黑暗状态，所以 DEFAULT 需要一个
+ * **有效亮度下限**。
+ *
+ * 为什么是渲染期下限而不是写回 runtime：
+ *   - runtime 的 brightness 是用户意图，也是状态包 [2] 上报给小程序的滑杆值。
+ *     写回去会让滑杆自己跳动，并在用户切回手控模式时留下一个假值。
+ *   - V43.2 划定的边界是 "cmd_task 是 mode/color/brightness 的唯一写入者"；
+ *     呈现策略留在渲染器里，不反向污染状态域。
+ *   - 同文件的 env_alert 用 alert_brightness()（下限 96）早就是这个模式，
+ *     这里只是把它从特例提升为按模式查表的通用规则。
+ *
+ * 代价（必须知道）：DEFAULT 是设备**停留时间最长**的状态，所以抬下限等于抬
+ * 待机功耗。cap=180 下最亮的 DEFAULT 配色（Saturn 238/206/142）在 B=208 时
+ * 单颗仍是 44% 满量程，24 颗约 210 mA——USB 供电无压力；电池供电请用 Kconfig
+ * 把它降到 128~160，或设 0 关闭本策略。
+ *
+ * 边界：brightness == 0 是用户显式关灯，绝不下限——那才是 bug。
+ * ------------------------------------------------------------------------ */
+#ifndef CONFIG_PAPILLON_DEFAULT_MIN_BRIGHTNESS
+#define CONFIG_PAPILLON_DEFAULT_MIN_BRIGHTNESS 208
+#endif
+
+/* 每帧缓存一次的有效亮度。apply_app_brightness() 在渲染路径里是逐颗 LED 调用的
+ * （rainbow / demo / jellyfish / meteor 各 12 次，aurora 24 次），每次都进
+ * papillon_runtime 的互斥锁既没必要，也在实时路径上白白增加抖动与优先级反转
+ * 窗口。改为 render_current_mode() 入口快照一次，帧内不再取锁。
+ * 初值 255：render 之前若有人误用也只是"全亮"，不会出现意外的黑帧。 */
+static uint8_t s_frame_brightness = 255;
+
+/* 渲染期的**上限**（0 = 不限制）。由昼夜作息调度器在日出前窗口打开时设置，
+ * 目的是让设备"醒着但很暗"，而不是全黑也不是正常的 DEFAULT 呼吸。
+ *
+ * 为什么是渲染器持有这个状态而不是写回 runtime：它和 DEFAULT 下限一样是
+ * **呈现策略**，不是用户意图。runtime.brightness 要原样上报给小程序的滑杆
+ * （状态包 [2]），被策略改写会让滑杆自己跳动。
+ *
+ * uint8_t 的写入在 RISC-V 上是单条 store，且只有一个低优先级写入者
+ * （idle_task 里的 daynight tick）和一个读取者（render_task），不需要加锁。
+ * 最坏情况是渲染器晚一帧看到新的上限，40 fps 下不可感知。 */
+static uint8_t s_brightness_cap;
+
+void papillon_effects_set_brightness_cap(uint8_t cap)
+{
+    s_brightness_cap = cap;
+}
+
+static uint8_t brightness_floor_for_mode(papillon_ble_mode_t mode)
+{
+    /* 日出同样适用：它是"用户不在滑杆前"的第三条路径（另外两条是显式 DEFAULT
+     * 命令和手机断开后的 idle 回退）。用户睡前把亮度拉到 20、指望闹钟式的日出
+     * 叫醒自己，结果日出在 20 上跑 = 什么都看不见——这比 DEFAULT 看不见更糟，
+     * 因为它是一次性的、当天不会再重播。下限抬到与 DEFAULT 同一个值。
+     * 日落不受此约束：它是"按下天黑"的方向，用户调暗它才是意图一致。 */
+    switch (mode) {
+    case PAPILLON_BLE_MODE_DEFAULT:
+    case PAPILLON_BLE_MODE_SUNRISE:
+        return CONFIG_PAPILLON_DEFAULT_MIN_BRIGHTNESS;
+    default:
+        return 0;
+    }
+}
+
+/* 计算本帧有效亮度。mode 由调用方传入而不是内部再读一次 runtime，保证
+ * 「下限用的模式」与「实际渲染的模式」是同一个快照，不会在两次取锁之间
+ * 被 cmd_task 改模式而错配一帧。
+ *
+ * 上限与下限**互斥**：上限生效时不再套用按模式的下限。二者语义相反——
+ * 下限是"用户要亮但会看不见，我替他抬起来"，上限是"该暗的时候别亮"——
+ * 同时套用必然是下限赢（DEFAULT 下限 208 > 日出前上限 96），日出前窗口
+ * 就会亮成正常的 DEFAULT 呼吸，这个功能也就白做了。 */
+static void refresh_frame_brightness(papillon_ble_mode_t mode)
+{
+    uint8_t user = papillon_runtime_get_brightness();
+
+    if (user != 0) {
+        if (s_brightness_cap != 0) {
+            if (user > s_brightness_cap) {
+                user = s_brightness_cap;
+            }
+        } else {
+            uint8_t floor = brightness_floor_for_mode(mode);
+            if (user < floor) {
+                user = floor;
+            }
+        }
+    }
+    s_frame_brightness = user;
+}
+
 static rgb_t apply_app_brightness(rgb_t color)
 {
-    color.r = (uint16_t)color.r * papillon_runtime_get_brightness() / 255;
-    color.g = (uint16_t)color.g * papillon_runtime_get_brightness() / 255;
-    color.b = (uint16_t)color.b * papillon_runtime_get_brightness() / 255;
+    const uint8_t b = s_frame_brightness;
+    color.r = (uint16_t)color.r * b / 255;
+    color.g = (uint16_t)color.g * b / 255;
+    color.b = (uint16_t)color.b * b / 255;
     return color;
 }
 
@@ -844,9 +999,14 @@ static uint16_t sun_s_curve(uint16_t progress)
 static rgb_t sun_color_for_progress(bool sunrise, uint16_t progress)
 {
     static const uint16_t sunrise_t[] = { 0, 200, 400, 667, 867, 1000 };
+    /* 前两帧是"天光刚起"的调色。原值 (8,12,42) 的最大通道只有 42，即使把
+     * 这颗 LED 的输出拉到 255，最终也只有 42×0.706 = 30/255 = 11.6% PWM，
+     * 再乘上任何衰减就彻底看不见了——它是日出前几分钟看不见的第二个原因
+     * （第一个是上面的 SUN_EFFECT_MIN_VALUE 落在 gamma 死区）。
+     * 抬到深蓝白 (58,74,152) 保留色相，只抬绝对电平。 */
     static const rgb_t sunrise_colors[] = {
-        { .r = 8, .g = 12, .b = 42 },
-        { .r = 42, .g = 30, .b = 100 },
+        { .r = 58, .g = 74, .b = 152 },
+        { .r = 92, .g = 86, .b = 178 },
         { .r = 220, .g = 76, .b = 112 },
         { .r = 255, .g = 128, .b = 48 },
         { .r = 255, .g = 202, .b = 76 },
@@ -910,11 +1070,12 @@ static uint16_t sun_spatial_coverage(bool sunrise, uint8_t radius, uint16_t fron
 
     uint16_t distance = (uint16_t)radius - front;
     if (distance >= spread) {
-        return 40;
+        return SUN_COVERAGE_FLOOR;
     }
 
     uint16_t local = (uint16_t)((spread - distance) * 1000U / spread);
-    return (uint16_t)(40U + (uint32_t)sun_s_curve(local) * 960U / 1000U);
+    return (uint16_t)(SUN_COVERAGE_FLOOR +
+                      (uint32_t)sun_s_curve(local) * (1000U - SUN_COVERAGE_FLOOR) / 1000U);
 }
 
 static uint32_t sun_elapsed_ms(bool sunrise, int64_t now_us)
@@ -1307,6 +1468,13 @@ static uint32_t base_frame_interval_ms(void)
         return PLANET_FRAME_MS;
     case PAPILLON_BLE_MODE_DEFAULT:
         return DEFAULT_FRAME_MS;
+    case PAPILLON_BLE_MODE_SUNRISE:
+    case PAPILLON_BLE_MODE_SUNSET:
+        /* 15/20 分钟的极慢渐变，50 ms 刷新毫无意义，还给 RMT 和 PM 添负担。
+         * 显式列出来而不是掉进 default 分支，是因为 default 分支是
+         * LOOP_TICK_MS —— 将来改 LOOP_TICK_MS 时日出会跟着变，而这种慢特效
+         * 的节奏不该被任务节拍隐式决定。 */
+        return SUN_FRAME_MS;
     case PAPILLON_BLE_MODE_MUSIC:
         return MUSIC_FRAME_MS;
     case PAPILLON_BLE_MODE_WAVE:
@@ -1374,6 +1542,12 @@ static void render_show(void)
 
 void render_current_mode(void)
 {
+    /* 每帧只读一次 mode：下面 refresh_frame_brightness() 用的亮度下限和 switch
+     * 的分发必须来自同一个快照，否则 cmd_task 若在两次取锁之间改模式，这一帧
+     * 会用另一个模式的下限去渲染。顺带把整帧对 runtime 的取锁压到 1 次。 */
+    const papillon_ble_mode_t mode = papillon_runtime_get_mode();
+    refresh_frame_brightness(mode);
+
     if (env_alert_output_active()) {
         render_env_alert_frame();
         render_show();
@@ -1381,7 +1555,7 @@ void render_current_mode(void)
         return;
     }
 
-    switch (papillon_runtime_get_mode()) {
+    switch (mode) {
     case PAPILLON_BLE_MODE_OFF:
         /* Strips latch the last frame, so a single black push is enough to
          * keep them dark. Skip the RMT transfer on every subsequent tick. */

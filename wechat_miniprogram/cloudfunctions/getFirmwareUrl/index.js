@@ -23,8 +23,10 @@ const cloud = require('wx-server-sdk')
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 
 // 路径约定 (与 papillon/scripts/upload_to_cloud.sh 强绑定,改这里必须同步更新):
-//   cloud://<env>/ota-firmware/papillon.bin      固件,发版时同名覆盖
-//   cloud://<env>/ota-firmware/manifest.json     版本元数据,发版时同名覆盖
+//   cloud://<env>/ota-firmware/papillon-wing.bin  固件,发版时同名覆盖
+//   cloud://<env>/ota-firmware/manifest.json      版本元数据,发版时同名覆盖
+//   注意 upload_to_cloud.sh 里 BINARY_FILE=build_v6_0_2/papillon-wing.bin,
+//   BIN_REMOTE_PATH="${TCB_PATH}papillon-wing.bin" —— 是 papillon-wing 不是 papillon。
 const MANIFEST_PATH = 'ota-firmware/manifest.json'
 const DEFAULT_ENV_ID = 'cloud1-d1g96ux6d1f8ebd63'
 const DEFAULT_STORAGE_TENANT_ID = '636c-cloud1-d1g96ux6d1f8ebd63-1481101232'

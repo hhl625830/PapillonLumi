@@ -60,6 +60,16 @@ uint32_t papillon_sun_effect_duration_ms(papillon_ble_mode_t mode);
  * renderer decays energy to the floor when the stream stops. */
 void papillon_effects_set_music_energy(uint8_t energy);
 
+/* Ceiling on the effective brightness used while rendering, 0 = no ceiling.
+ *
+ * Set by the day/night scheduler for the pre-dawn window ("awake but very
+ * dim"). It is mutually exclusive with the per-mode visibility floor — see
+ * refresh_frame_brightness() in papillon_effects.c — because a floor and a
+ * ceiling express opposite intents and applying both would let the floor win
+ * every time. Not persisted, not reported to the phone: it is presentation
+ * policy, not user state. */
+void papillon_effects_set_brightness_cap(uint8_t cap);
+
 /* Drive the environment-alert state machine from the latest sensor reading.
  * Called by the idle task. */
 void update_env_alert_state(void);

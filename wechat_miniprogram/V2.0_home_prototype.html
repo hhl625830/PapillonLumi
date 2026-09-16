@@ -1,0 +1,1496 @@
+<!DOCTYPE html>
+<!-- ============================================================================
+     PAPILLON Lumi · 微信小程序 V2.0 — 首页高保真原型 (Home / Editorial Long-scroll)
+     ----------------------------------------------------------------------------
+     设计系统：THE LIVING SPECIMEN —— 一份正在呼吸的自然史图鉴
+     底座：Warm Editorial × Editorial Monocle (+ Natural History 编号原语)
+     令牌来源：V2.0_design_tokens.md §2–§10 / V2.0_tokens.css（:root 已完整内联）
+     概念锚点：会呼吸的标本 · Butterfly = 第一主角 · Experience = 第二主角
+     纪律：五色 PAPER≈60% / INK≈30–35% / Accent≤5% · 光效仅在 BUTTERFLY/EXPERIENCE/LIGHT
+           且必须落在 INK 深底图版上 · 去卡片化 · 圆角 ≤2px · 衬线字重 ≤500 · 无 emoji
+     依赖：零外部资源（系统字体回退 + 内联 SVG + 内联 CSS + 原生 JS）
+     ============================================================================ -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1D1C1A">
+<title>PAPILLON · THE LIVING SPECIMEN — V2.0 首页原型</title>
+<style>
+/* ============================================================================
+   A. DESIGN TOKENS — 与 V2.0_tokens.css 完全一致（内联，无外部依赖）
+   ============================================================================ */
+:root{
+  /* 1. 基色（用户冻结） */
+  --color-paper:#EFE5D0;
+  --color-ink:#1A1612;
+  --color-vermilion:#B5394A;
+  --color-ochre:#C28A3B;
+  --color-moss:#66755A;
+
+  /* 2. PAPER 派生 */
+  --color-paper-raised:#F7F0E1;
+  --color-paper-deep:#E7DAC0;
+  --color-paper-tint:#E2D9C5;
+  /* 页外反衬深色，非设计系统用色，仅用于桌面浏览器反衬纸面 */
+  --surface-outside:#1D1C1A;
+
+  /* 3. INK 透明度阶梯 */
+  --ink-100:#1A1612;
+  --ink-80:rgba(26,22,18,.80);
+  --ink-64:rgba(26,22,18,.64);
+  --ink-48:rgba(26,22,18,.48);
+  --ink-32:rgba(26,22,18,.32);
+  --ink-18:rgba(26,22,18,.18);
+  --ink-10:rgba(26,22,18,.10);
+  --ink-06:rgba(26,22,18,.06);
+
+  /* 4. 光效色（稀缺 · 仅三章深底图版） */
+  --glow-amber:#F2B15A;
+  --glow-vermilion:#D9586A;
+  --glow-moss:#8FA478;
+  --glow-core:#FCEFD2;
+  --glow-halo:rgba(242,177,90,.28);
+
+  /* 5. 语义状态（无彩色状态语言） */
+  --state-live:var(--color-moss);
+  --state-standby:var(--color-ochre);
+  --state-offline:var(--ink-48);
+  --state-progress:var(--ink-100);
+  --state-error:var(--color-vermilion);
+  --tier-cold:var(--ink-48);
+  --tier-comfort:var(--color-moss);
+  --tier-warm:var(--color-ochre);
+  --tier-hot:var(--color-vermilion);
+  --tier-dry:var(--color-ochre);
+  --tier-humid:var(--ink-80);
+
+  /* 6. 字体族 */
+  --font-serif-display:"Playfair Display","Cormorant Garamond","EB Garamond",Georgia,"Times New Roman",serif;
+  --font-serif-text:"Songti SC","STSong","Noto Serif SC","Source Han Serif SC","Source Han Serif CN",Georgia,serif;
+  --font-sans-label:"Inter","Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --font-mono-data:"IBM Plex Mono","JetBrains Mono","SFMono-Regular","Menlo","Consolas",monospace;
+
+  /* 7. 字号阶梯 */
+  --fs-display:44px;
+  --fs-h1:32px;
+  --fs-h2:24px;
+  --fs-h3:19px;
+  --fs-lead:17px;
+  --fs-body:15px;
+  --fs-body-sm:14px;
+  --fs-caption:12px;
+  --fs-micro:11px;
+  --fs-nano:10px;
+
+  /* 8. 字重 */
+  --fw-serif:400;
+  --fw-serif-mid:500;
+  --fw-label:500;
+  --fw-label-strong:600;
+  --fw-mono:400;
+
+  /* 9. 字距 */
+  --ls-display:-0.005em;
+  --ls-title-cn:0.04em;
+  --ls-body:0.01em;
+  --ls-label-caps:0.20em;
+  --ls-label-wide:0.22em;
+  --ls-mono:0.02em;
+
+  /* 10. 行高 */
+  --lh-display:1.06;
+  --lh-h1:1.22;
+  --lh-h2:1.28;
+  --lh-h3:1.35;
+  --lh-lead:1.70;
+  --lh-body:1.78;
+  --lh-caption:1.55;
+  --lh-micro:1.40;
+
+  /* 11. 栅格 */
+  --page-margin:24px;
+  --content-w:327px;
+  --measure:327px;
+  --baseline:4px;
+
+  /* 12. 间距 */
+  --space-2:2px;  --space-4:4px;  --space-8:8px;   --space-12:12px;
+  --space-16:16px; --space-24:24px; --space-32:32px; --space-48:48px;
+  --space-64:64px; --space-80:80px;
+  --breath-tight:72px;
+  --breath-base:104px;
+  --breath-loose:152px;
+
+  /* 13. 圆角 */
+  --radius-0:0;
+  --radius-hair:1px;
+  --radius-round:2px;
+  --radius-dot:999px;
+
+  /* 14. 分隔线 */
+  --rule-hair:1px;
+  --rule-strong:1px;
+  --rule-tick:2px;
+  --rule-tick-w:48px;
+  --dash-gap:6px;
+  --rule-double-gap:4px;
+  --rule-color-hair:var(--ink-18);
+  --rule-color-strong:var(--ink-32);
+  --rule-color-faint:var(--ink-10);
+  --rule-color-tick:var(--ink-80);
+
+  /* 15. 纸感与深度 */
+  --paper-grain-opacity:0.025;
+  --shadow-none:none;
+  --shadow-plate:0 1px 0 rgba(26,22,18,.05), 0 18px 40px -28px rgba(26,22,18,.22);
+  --shadow-pop:0 2px 0 rgba(26,22,18,.06), 0 24px 56px -30px rgba(26,22,18,.26);
+
+  /* 16. Z-index */
+  --z-base:0; --z-pagenum:10; --z-sticky:100; --z-disclosure:150; --z-overlay:300; --z-toast:400;
+
+  /* 17. 动效 */
+  --dur-fast:180ms;
+  --dur-base:320ms;
+  --dur-slow:560ms;
+  --dur-breath:3200ms;
+  --ease-editorial:cubic-bezier(.4,0,.2,1);
+  --ease-breath:cubic-bezier(.45,0,.55,1);
+
+  /* 安全区 */
+  --safe-top:44px;
+}
+
+/* ============================================================================
+   B. BASE / RESET
+   ============================================================================ */
+*,*::before,*::after{ box-sizing:border-box; }
+html{ -webkit-text-size-adjust:100%; scroll-behavior:smooth; }
+body{
+  margin:0;
+  background:var(--surface-outside);   /* 页外：中性深色，反衬纸面（非五色系统内的花哨色） */
+  font-family:var(--font-serif-text);
+  color:var(--ink-100);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+img,svg{ display:block; max-width:100%; }
+button{ font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
+em{ font-style:italic; }
+
+/* 纸页（手机屏）：桌面居中，移动铺满 */
+.page{
+  position:relative;
+  max-width:390px;
+  margin:0 auto;
+  min-height:100vh;
+  background-color:var(--color-paper);
+  color:var(--ink-100);
+  font-size:var(--fs-body);
+  line-height:var(--lh-body);
+  letter-spacing:var(--ls-body);
+  box-shadow:0 0 0 1px rgba(255,255,255,.06), 0 40px 100px -30px rgba(0,0,0,.7);
+}
+@media (min-width:480px){ .page{ margin:24px auto; min-height:auto; } }
+
+/* 极细纸纹（≤2.5%，不做旧、不棕斑） */
+.page::after{
+  content:""; position:absolute; inset:0; z-index:0; pointer-events:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity:var(--paper-grain-opacity);
+  mix-blend-mode:multiply;
+}
+.page > *{ position:relative; z-index:1; }
+
+/* ============================================================================
+   C. EDITORIAL UTILITIES
+   ============================================================================ */
+.label-caps{
+  font-family:var(--font-mono-data);
+  font-size:var(--fs-micro);
+  font-weight:var(--fw-label);
+  letter-spacing:var(--ls-label-caps);
+  text-transform:uppercase;
+  color:var(--ink-48);
+}
+.readout{
+  font-family:var(--font-mono-data);
+  font-variant-numeric:tabular-nums;
+  letter-spacing:var(--ls-mono);
+}
+.rule{ border:0; border-top:var(--rule-hair) solid var(--rule-color-hair); margin:0; }
+.rule--strong{ border-top-color:var(--rule-color-strong); }
+.rule--faint{ border-top-color:var(--rule-color-faint); }
+.rule--dashed{
+  border:0; height:var(--rule-hair);
+  background-image:repeating-linear-gradient(to right,var(--ink-32) 0,var(--ink-32) 1px,transparent 1px,transparent var(--dash-gap));
+}
+.rule--tick{ border:0; width:var(--rule-tick-w); height:var(--rule-tick); background:var(--rule-color-tick); }
+.rule--double{
+  border:0; height:1px; background:var(--ink-18);
+  box-shadow:0 calc(var(--rule-double-gap) + 1px) 0 0 var(--ink-18);
+  margin-bottom:calc(var(--rule-double-gap) + 1px);
+}
+.annotation-bar{
+  font-family:var(--font-mono-data);
+  font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-wide);
+  text-transform:uppercase;
+  color:var(--ink-48);
+  text-align:center;
+  border-top:var(--rule-hair) solid var(--rule-color-faint);
+  padding-block:var(--space-8);
+}
+/* 拉丁注释条（上下双 hairline） */
+.annot-strip{
+  display:flex; align-items:center; gap:var(--space-12);
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-wide); text-transform:uppercase; color:var(--ink-48);
+}
+.annot-strip::before,.annot-strip::after{ content:""; flex:1; height:1px; background:var(--ink-10); }
+
+/* ============================================================================
+   D. RUNNING HEAD（极细页眉 · 仅页码 · 无背景条）
+   ============================================================================ */
+.running-head{
+  position:sticky; top:0; z-index:var(--z-sticky);
+  display:flex; align-items:baseline; justify-content:space-between;
+  padding:calc(var(--safe-top) / 2) var(--page-margin);
+  background-color:var(--color-paper);
+  border-bottom:1px solid var(--ink-10);
+}
+.running-head__brand{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48);
+}
+.running-head__pl{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-64);
+}
+
+/* ============================================================================
+   E. SECTION SHELL + 不规则留白节奏
+   ============================================================================ */
+.sec{ padding:0 var(--page-margin); }
+.sec--cover{ padding-top:var(--space-48); }
+.sec--loose{ margin-top:var(--breath-loose); }
+.sec--base{ margin-top:var(--breath-base); }
+.sec--tight{ margin-top:var(--breath-tight); }
+.sec--last{ padding-bottom:var(--space-48); }
+
+/* Section Header 三联：eyebrow + 中文衬线标题 + 拉丁斜体注；右上角页码 */
+.sec-head{ margin-bottom:var(--space-24); }
+.sec-head__top{
+  display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-16);
+  border-top:var(--rule-hair) solid var(--rule-color-hair);
+  padding-top:var(--space-8);
+}
+.sec-head__eyebrow{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48);
+}
+.sec-head__pagenum{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-64);
+  white-space:nowrap;
+}
+.sec-head__title{
+  margin:var(--space-16) 0 0;
+  font-family:var(--font-serif-text);
+  font-weight:var(--fw-serif-mid);
+  font-size:var(--fs-h1); line-height:var(--lh-h1);
+  letter-spacing:var(--ls-title-cn);
+  color:var(--ink-100);
+}
+.sec-head__latin{
+  margin:var(--space-8) 0 0;
+  font-family:var(--font-serif-text); font-style:italic;
+  font-size:var(--fs-caption); letter-spacing:var(--ls-body); color:var(--ink-64);
+}
+.sec-head__lead{
+  margin:var(--space-16) 0 0;
+  font-family:var(--font-serif-text);
+  font-size:var(--fs-lead); line-height:var(--lh-lead); color:var(--ink-80);
+}
+
+/* ============================================================================
+   F. SPECIMEN PLATE（唯一允许深底的容器 · 光效台）
+   ============================================================================ */
+.plate{
+  position:relative;
+  background:var(--color-ink);
+  border-radius:var(--radius-hair);
+  box-shadow:var(--shadow-plate);
+  color:rgba(239,229,208,.72);
+  --plate-fg:rgba(239,229,208,.72);
+  --plate-fg-dim:rgba(239,229,208,.48);
+  --plate-line:rgba(239,229,208,.16);
+  overflow:hidden;
+}
+.plate__corners{ position:absolute; inset:0; pointer-events:none; }
+.plate__corners::before,.plate__corners::after{
+  content:""; position:absolute; width:10px; height:10px;
+  border-color:rgba(239,229,208,.28); border-style:solid; border-width:0;
+}
+.plate__corners::before{ top:10px; left:10px; border-top-width:1px; border-left-width:1px; }
+.plate__corners::after{ bottom:10px; right:10px; border-bottom-width:1px; border-right-width:1px; }
+.plate__label{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase;
+  color:var(--plate-fg-dim);
+}
+/* Figure caption */
+.figcap{ margin-top:var(--space-12); }
+.figcap__no{
+  font-family:var(--font-mono-data); font-size:var(--fs-nano);
+  letter-spacing:0.16em; text-transform:uppercase; color:var(--ink-48);
+}
+.figcap__desc{
+  margin:var(--space-4) 0 0;
+  font-family:var(--font-serif-text); font-style:italic;
+  font-size:var(--fs-caption); letter-spacing:var(--ls-body); color:var(--ink-64);
+}
+
+/* ============================================================================
+   G. 状态点（无彩色状态语言 · 6px 圆点 + 大写标签）
+   ============================================================================ */
+.status{ display:inline-flex; align-items:center; gap:var(--space-8); }
+.dot{ width:6px; height:6px; border-radius:var(--radius-dot); flex:0 0 auto; }
+.dot--live{ background:var(--state-live); }
+.dot--standby{ background:var(--state-standby); animation:breath var(--dur-breath) var(--ease-breath) infinite alternate; }
+.dot--offline{ background:transparent; border:1px solid var(--state-offline); }
+.status__label{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48);
+}
+/* 中文标签：禁用 uppercase（中文无大写概念 · 令牌 NEVER DO #11） */
+.status__label--cn{ text-transform:none; letter-spacing:0.10em; }
+
+/* ============================================================================
+   H. 封面（PL. I）
+   ============================================================================ */
+.cover__wordmark{
+  font-family:var(--font-serif-display); font-weight:var(--fw-serif);
+  font-size:var(--fs-display); line-height:var(--lh-display);
+  letter-spacing:var(--ls-display); color:var(--ink-100);
+  margin:var(--space-32) 0 0;
+}
+.cover__tick{ margin:var(--space-16) 0 0; }
+.cover__concept{
+  margin:var(--space-24) 0 0;
+  font-family:var(--font-serif-display); font-weight:var(--fw-serif);
+  font-size:var(--fs-h2); line-height:1.28; letter-spacing:var(--ls-label-caps);
+  color:var(--ink-100);
+}
+.cover__latin{
+  margin:var(--space-12) 0 0;
+  font-family:var(--font-serif-text); font-style:italic;
+  font-size:var(--fs-lead); line-height:var(--lh-lead); color:var(--ink-64);
+}
+.cover__cn{
+  margin:var(--space-8) 0 0;
+  font-family:var(--font-serif-text);
+  font-size:var(--fs-body); line-height:var(--lh-body); color:var(--ink-64);
+}
+.cover__figure{ margin:var(--space-48) 0 0; }
+.cover__figure svg{ width:132px; height:auto; margin:0 auto; }
+.cover__figure .figcap{ text-align:center; }
+.cover__strip{ margin-top:var(--space-48); }
+.cover__specimen{
+  margin-top:var(--space-12);
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-wide); text-transform:uppercase; color:var(--ink-32);
+  text-align:center;
+}
+
+/* ============================================================================
+   I. BUTTERFLY（第一主角 · Specimen Plate）
+   ============================================================================ */
+.butterfly__meta{
+  display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-16);
+  margin-bottom:var(--space-16);
+}
+.butterfly__name{
+  font-family:var(--font-serif-text); font-size:var(--fs-h3);
+  font-weight:var(--fw-serif-mid); letter-spacing:var(--ls-title-cn); color:var(--ink-100);
+}
+.butterfly__id{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-mono); color:var(--ink-48); margin-top:var(--space-4);
+}
+.butterfly__plate{ padding:var(--space-24) 0; }
+.butterfly__plate svg{ width:100%; height:auto; }
+.butterfly__cap{
+  display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-16);
+  margin-top:var(--space-12);
+}
+.butterfly__status{ margin-left:auto; }
+
+/* 光点呼吸：每颗相位错开 */
+.dotNode{
+  transform-box:fill-box; transform-origin:center;
+  animation:breathNode var(--dur-breath) var(--ease-breath) infinite alternate;
+}
+@keyframes breathNode{
+  from{ opacity:.40; transform:scale(.82); }
+  to  { opacity:1;   transform:scale(1.07); }
+}
+.auraNode{ animation:auraPulse var(--dur-breath) var(--ease-breath) infinite alternate; transform-box:fill-box; transform-origin:center; }
+@keyframes auraPulse{ from{ opacity:.72; } to{ opacity:1; } }
+
+/* ============================================================================
+   J. EXPERIENCE（第二主角 · 编辑式列表）
+   ============================================================================ */
+.exp__list{ margin-top:var(--space-24); border-top:var(--rule-hair) solid var(--rule-color-hair); }
+.exp__row{
+  position:relative;
+  display:grid; grid-template-columns:30px 1fr auto; align-items:center;
+  gap:var(--space-16);
+  padding:var(--space-16) 0;
+  border-bottom:var(--rule-hair) solid var(--rule-color-hair);
+  cursor:pointer;
+  transition:opacity var(--dur-fast) var(--ease-editorial);
+}
+.exp__row::before{
+  content:""; position:absolute; left:calc(-1 * var(--space-12)); top:50%;
+  width:2px; height:0; background:var(--color-vermilion);
+  transform:translateY(-50%);
+  transition:height var(--dur-base) var(--ease-editorial);
+}
+.exp__chip{
+  width:30px; height:30px; border-radius:var(--radius-hair);
+  background:var(--color-ink); display:grid; place-items:center;
+}
+.exp__chipDot{ width:5px; height:5px; border-radius:var(--radius-dot); }
+.exp__cn{
+  display:block;
+  font-family:var(--font-serif-text); font-size:var(--fs-h3); font-weight:var(--fw-serif-mid);
+  letter-spacing:var(--ls-title-cn); color:var(--ink-100); line-height:1.2;
+}
+.exp__lat{
+  display:block;
+  font-family:var(--font-mono-data); font-size:var(--fs-nano);
+  letter-spacing:0.18em; text-transform:uppercase; color:var(--ink-48);
+  margin-top:var(--space-4);
+}
+.exp__mark{
+  font-family:var(--font-serif-text); font-size:var(--fs-caption);
+  letter-spacing:0.10em; color:var(--color-vermilion);
+  opacity:0; transition:opacity var(--dur-fast) var(--ease-editorial);
+}
+.exp__row.is-active::before{ height:26px; }
+.exp__row.is-active .exp__mark{ opacity:1; }
+.exp__row:not(.is-active){ opacity:.62; }
+.exp__row:not(.is-active):hover{ opacity:.9; }
+
+/* ============================================================================
+   K. COSMOS（星图 · 九宫格 → 「世界」）
+   ============================================================================ */
+.cosmos__map{ margin-top:var(--space-24); }
+.cosmos__map svg{ width:100%; height:auto; }
+.planetShape{ cursor:pointer; transition:opacity var(--dur-fast) var(--ease-editorial); }
+.planetShape .pBody{ fill:var(--color-paper); stroke:var(--ink-32); stroke-width:1; }
+.planetShape .pDot{ fill:var(--ink-48); }
+.planetShape .pHit{ fill:transparent; }
+.planetShape .pRing{ fill:none; stroke:var(--ink-32); stroke-width:1; }
+.planetShape .pLabel{
+  font-family:var(--font-mono-data); font-size:8px; letter-spacing:.16em;
+  text-transform:uppercase; fill:var(--ink-48);
+}
+.planetShape:hover .pBody{ stroke:var(--ink-80); }
+.planetShape.is-active .pBody{ stroke:var(--color-vermilion); stroke-width:1.2; }
+.planetShape.is-active .pDot{ fill:var(--color-vermilion); }
+.planetShape.is-active .pLabel{ fill:var(--ink-80); }
+.cosmos__readout{
+  margin-top:var(--space-24); padding-top:var(--space-16);
+  border-top:var(--rule-hair) solid var(--rule-color-strong);
+}
+.cosmos__world{
+  font-family:var(--font-serif-display); font-weight:var(--fw-serif);
+  font-size:var(--fs-h2); line-height:1.2; letter-spacing:var(--ls-label-caps);
+  color:var(--ink-100); margin-top:var(--space-8);
+}
+.cosmos__cn{
+  font-family:var(--font-serif-text); font-size:var(--fs-lead);
+  letter-spacing:var(--ls-title-cn); color:var(--ink-80); margin-top:var(--space-4);
+}
+.cosmos__note{
+  font-family:var(--font-serif-text); font-style:italic;
+  font-size:var(--fs-caption); color:var(--ink-64); margin-top:var(--space-8);
+}
+
+/* ============================================================================
+   L. ENVIRONMENT（读图式 · 非仪表盘）
+   ============================================================================ */
+.env{
+  display:grid; grid-template-columns:1fr 1px 1fr;
+  align-items:start; gap:var(--space-24);
+  margin-top:var(--space-24);
+}
+.env__divider{ width:1px; align-self:stretch; background:var(--ink-18); }
+.env__icon{ width:22px; height:22px; }
+.env__num{
+  margin-top:var(--space-12);
+  font-family:var(--font-mono-data); font-variant-numeric:tabular-nums;
+  font-size:var(--fs-h1); line-height:1; letter-spacing:var(--ls-mono); color:var(--ink-100);
+}
+.env__num .unit{
+  font-size:var(--fs-caption); color:var(--ink-48); margin-left:2px; vertical-align:super;
+}
+.env__name{
+  font-family:var(--font-mono-data); font-size:var(--fs-nano);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48);
+  margin-top:var(--space-8);
+}
+.env__tiers{ margin-top:var(--space-24); }
+.env__note{
+  margin:var(--space-16) 0 0;
+  font-family:var(--font-serif-text); font-style:italic;
+  font-size:var(--fs-lead); line-height:var(--lh-lead); color:var(--ink-64);
+}
+.tier--cold{ color:var(--tier-cold); }
+.tier--comfort{ color:var(--tier-comfort); }
+.tier--warm{ color:var(--tier-warm); }
+.tier--hot{ color:var(--tier-hot); }
+.tier--dry{ color:var(--tier-dry); }
+.tier--humid{ color:var(--tier-humid); }
+
+/* ============================================================================
+   M. LIGHT（第三章 · Color + Brightness · 深底光学台）
+   ============================================================================ */
+.light__plate{ position:relative; padding:var(--space-32) var(--space-24) var(--space-24); margin-top:var(--space-24); }
+.light__aura{
+  position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(70% 90% at 24% 8%, var(--sel,rgba(242,177,90,.30)), transparent 68%);
+  transition:background var(--dur-slow) var(--ease-editorial);
+}
+.light__row{ position:relative; }
+.light__rowHead{
+  display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-12);
+  margin-bottom:var(--space-16);
+}
+.light__value{ color:var(--plate-fg); }
+.light__spectrum{
+  height:3px; border-radius:var(--radius-hair);
+  background:linear-gradient(90deg,var(--glow-moss) 0%,var(--glow-amber) 42%,var(--glow-core) 64%,var(--glow-vermilion) 100%);
+}
+.light__swatches{ display:flex; gap:var(--space-16); margin-top:var(--space-16); }
+.light__swatch{
+  width:13px; height:13px; border-radius:var(--radius-dot);
+  background:var(--sw); cursor:pointer;
+  box-shadow:0 0 0 0 rgba(239,229,208,0);
+  transition:box-shadow var(--dur-fast) var(--ease-editorial), transform var(--dur-fast) var(--ease-editorial);
+}
+.light__swatch:hover{ transform:scale(1.12); }
+.light__swatch.is-active{ box-shadow:0 0 0 1.5px rgba(239,229,208,.8), 0 0 10px 1px var(--sw); }
+.light__sep{ position:relative; height:1px; background:var(--plate-line); margin:var(--space-32) 0; }
+/* 细线式滑杆 */
+.slider{ position:relative; height:16px; flex:1; touch-action:none; cursor:pointer; }
+.slider__track{ position:absolute; left:0; right:0; top:50%; height:1px; transform:translateY(-50%); background:rgba(239,229,208,.24); }
+.slider__fill{ position:absolute; left:0; top:50%; height:1px; transform:translateY(-50%); width:72%; background:var(--glow-amber); }
+.slider__handle{
+  position:absolute; top:50%; left:72%; width:5px; height:13px;
+  transform:translate(-50%,-50%); background:var(--glow-core);
+  box-shadow:0 0 10px 1px rgba(252,239,210,.5);
+}
+.light__sliderRow{ display:flex; align-items:center; gap:var(--space-16); }
+.light__sliderVal{ min-width:44px; text-align:right; }
+
+/* ============================================================================
+   N. NATURE（CLOCK · 天象弧线）
+   ============================================================================ */
+.nature__city{
+  display:flex; align-items:baseline; gap:var(--space-12);
+  margin-top:var(--space-8);
+}
+.nature__cityName{
+  font-family:var(--font-mono-data); font-size:var(--fs-body-sm);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-80);
+}
+.nature__arc{ margin-top:var(--space-24); }
+.nature__arc svg{ width:100%; height:auto; }
+.nature__times{
+  display:flex; justify-content:space-between; align-items:baseline;
+  margin-top:var(--space-8);
+}
+.nature__time__val{
+  font-family:var(--font-mono-data); font-variant-numeric:tabular-nums;
+  font-size:var(--fs-h3); letter-spacing:var(--ls-mono); color:var(--ink-100);
+}
+.nature__time__lab{ font-family:var(--font-mono-data); font-size:var(--fs-nano); letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48); }
+.nature__time--right{ text-align:right; }
+.nature__standing{
+  display:flex; align-items:center; justify-content:space-between;
+  margin-top:var(--space-24); padding-top:var(--space-16);
+  border-top:var(--rule-hair) solid var(--rule-color-hair);
+}
+.nature__phrase{
+  margin:var(--space-16) 0 0;
+  font-family:var(--font-serif-text); font-size:var(--fs-lead);
+  line-height:var(--lh-lead); color:var(--ink-64);
+}
+
+/* ============================================================================
+   O. DEVICE / MAINTENANCE（编辑式披露 · 非卡片）
+   ============================================================================ */
+.device__row,.maint__sw{
+  display:flex; align-items:flex-end; justify-content:space-between; gap:var(--space-16);
+}
+.device__name{
+  font-family:var(--font-serif-text); font-size:var(--fs-h2);
+  font-weight:var(--fw-serif-mid); letter-spacing:var(--ls-title-cn); color:var(--ink-100); line-height:1.1;
+}
+.device__id{ font-family:var(--font-mono-data); font-size:var(--fs-micro); letter-spacing:var(--ls-mono); color:var(--ink-48); margin-top:var(--space-4); }
+.device__readout{
+  font-family:var(--font-mono-data); font-variant-numeric:tabular-nums;
+  font-size:var(--fs-body-sm); letter-spacing:var(--ls-mono); color:var(--ink-64);
+  margin-top:var(--space-16); padding-top:var(--space-16);
+  border-top:var(--rule-hair) solid var(--rule-color-hair);
+}
+.maint__ver{
+  font-family:var(--font-mono-data); font-variant-numeric:tabular-nums;
+  font-size:var(--fs-h2); letter-spacing:var(--ls-mono); color:var(--ink-100);
+}
+.maint__swLeft{ display:flex; align-items:baseline; gap:var(--space-12); }
+.tag{
+  font-family:var(--font-mono-data); font-size:var(--fs-nano);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase;
+  color:var(--ink-100); border:1px solid var(--ink-32); border-radius:var(--radius-round);
+  padding:2px 7px;
+}
+.maint__prev{
+  margin-top:var(--space-8);
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48);
+}
+.maint__prev s{ color:var(--ink-32); }
+
+/* Disclosure（折叠区） */
+.disclosure{ border-top:var(--rule-hair) solid var(--rule-color-hair); }
+.disclosure__head{
+  display:flex; align-items:center; justify-content:space-between; gap:var(--space-16);
+  width:100%; text-align:left; padding:var(--space-16) 0;
+}
+.disclosure__label{
+  font-family:var(--font-serif-text); font-size:var(--fs-h3);
+  font-weight:var(--fw-serif-mid); letter-spacing:var(--ls-title-cn); color:var(--ink-100);
+}
+.disclosure__label .en{
+  font-family:var(--font-mono-data); font-size:var(--fs-nano);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48);
+  margin-left:var(--space-8);
+}
+.plus{ position:relative; width:14px; height:14px; flex:0 0 auto; }
+.plus::before,.plus::after{
+  content:""; position:absolute; background:var(--ink-80);
+  transition:transform var(--dur-base) var(--ease-editorial);
+}
+.plus::before{ left:0; right:0; top:50%; height:1px; transform:translateY(-50%); }
+.plus::after{ top:0; bottom:0; left:50%; width:1px; transform:translateX(-50%) rotate(0deg); }
+.disclosure.is-open .plus::after{ transform:translateX(-50%) rotate(90deg); }
+
+.disclosure__body{
+  overflow:hidden;
+  max-height:0; opacity:0;
+  transition:max-height var(--dur-base) var(--ease-editorial), opacity var(--dur-base) var(--ease-editorial);
+}
+.disclosure__body > .disclosure__inner{
+  border-left:1px solid var(--ink-18);
+  padding:0 0 var(--space-16) var(--space-16);
+}
+.disclosure.is-open > .disclosure__body{ max-height:640px; opacity:1; }
+/* 更内层折叠 */
+.disclosure--nested{ border-top:0; }
+.disclosure--nested .disclosure__body > .disclosure__inner{ border-left-color:var(--ink-10); }
+.disclosure--nested .disclosure__label{ font-size:var(--fs-body); font-family:var(--font-mono-data); letter-spacing:var(--ls-label-caps); color:var(--ink-64); font-weight:var(--fw-label); }
+.disclosure--nested.is-open > .disclosure__body{ max-height:400px; }
+
+/* key ⋯ value 两端对齐（点线 leader） */
+.kv{ display:flex; align-items:baseline; gap:var(--space-8); padding:var(--space-8) 0; }
+.kv__k{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48); white-space:nowrap;
+}
+.kv__leader{ flex:1 1 auto; border-bottom:1px dashed var(--ink-18); transform:translateY(-3px); }
+.kv__v{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-mono); color:var(--ink-80); white-space:nowrap;
+}
+
+/* 克制动作：方框细线按钮 + 方括号文字 */
+.actions{ display:flex; flex-wrap:wrap; gap:var(--space-12); margin-top:var(--space-16); }
+.btn-box{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-100);
+  border:1px solid var(--ink-32); border-radius:var(--radius-round);
+  padding:10px 20px;
+  transition:border-color var(--dur-fast) var(--ease-editorial), background-color var(--dur-fast) var(--ease-editorial);
+}
+.btn-box:hover{ border-color:var(--ink-100); }
+.btn-box:active{ background:var(--ink-06); }
+.btn-bracket{
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-100);
+  transition:opacity var(--dur-fast) var(--ease-editorial);
+}
+.btn-bracket:hover{ opacity:.6; }
+
+/* ============================================================================
+   P. COLOPHON（卷末）
+   ============================================================================ */
+.colophon{ padding:0 var(--page-margin) calc(var(--safe-top) + var(--space-24)); margin-top:var(--breath-base); }
+.colophon__brand{
+  margin-top:var(--space-32);
+  font-family:var(--font-serif-display); font-weight:var(--fw-serif);
+  font-size:var(--fs-h2); letter-spacing:var(--ls-label-caps); color:var(--ink-100);
+}
+.colophon__meta{
+  margin-top:var(--space-8);
+  font-family:var(--font-mono-data); font-size:var(--fs-micro);
+  letter-spacing:var(--ls-label-caps); text-transform:uppercase; color:var(--ink-48);
+}
+.colophon__tail{ margin-top:var(--space-24); text-align:center; }
+
+/* ============================================================================
+   Q. ENTRANCE ANIMATION（入场 fade + 上移 12px · 仅一次）
+   ============================================================================ */
+.js .reveal{ opacity:0; transform:translateY(12px); }
+.js .reveal.is-in{
+  opacity:1; transform:none;
+  transition:opacity var(--dur-slow) var(--ease-editorial), transform var(--dur-slow) var(--ease-editorial);
+}
+
+/* ============================================================================
+   R. 无障碍：减弱动效
+   ============================================================================ */
+@media (prefers-reduced-motion:reduce){
+  html{ scroll-behavior:auto; }
+  .dotNode,.auraNode,.dot--standby{ animation:none !important; opacity:1 !important; transform:none !important; }
+  .js .reveal{ opacity:1 !important; transform:none !important; }
+  *{ transition-duration:.01ms !important; animation-duration:.01ms !important; }
+}
+@media (max-width:360px){
+  :root{ --page-margin:20px; }
+  .cover__wordmark{ font-size:38px; }
+}
+</style>
+</head>
+<body>
+
+<div class="page">
+
+  <!-- ======================= RUNNING HEAD（极细页眉 · 仅页码） ======================= -->
+  <div class="running-head" aria-hidden="true">
+    <span class="running-head__brand">PAPILLON · LUMI</span>
+    <span class="running-head__pl" id="runningPl">— PL. I</span>
+  </div>
+
+  <main>
+
+  <!-- =========================== 1 · PAPILLON / PL. I =========================== -->
+  <section class="sec sec--cover reveal" id="cover" data-pl="— PL. I" data-title="PAPILLON">
+    <div class="sec-head__top">
+      <span class="sec-head__eyebrow">SECTION 01 · PAPILLON</span>
+      <span class="sec-head__pagenum">— PL. I</span>
+    </div>
+
+    <h1 class="cover__wordmark">PAPILLON</h1>
+    <hr class="rule--tick cover__tick">
+    <p class="cover__concept">THE LIVING SPECIMEN</p>
+    <p class="cover__latin"><em>A living specimen of light, still breathing.</em></p>
+    <p class="cover__cn">一份正在呼吸的自然史图鉴。你带回家的，不是一盏灯。</p>
+
+    <!-- 极小的一只蝴蝶标本式线稿（墨线 · 无光效） -->
+    <figure class="cover__figure">
+      <svg viewBox="0 0 120 108" role="img" aria-label="蝴蝶线稿标本图">
+        <g fill="none" stroke="rgba(26,22,18,.52)" stroke-width="1" stroke-linejoin="round" stroke-linecap="round">
+          <!-- 触角 -->
+          <path d="M60,46 C55,36 50,32 45,28"/>
+          <path d="M60,46 C65,36 70,32 75,28"/>
+          <!-- 上翅 -->
+          <path d="M60,50 C44,26 16,20 12,38 C9,52 34,58 60,56 Z"/>
+          <path d="M60,50 C76,26 104,20 108,38 C111,52 86,58 60,56 Z"/>
+          <!-- 下翅 -->
+          <path d="M60,58 C46,64 26,72 30,86 C33,96 50,82 60,68 Z"/>
+          <path d="M60,58 C74,64 94,72 90,86 C87,96 70,82 60,68 Z"/>
+          <!-- 体 -->
+          <path d="M60,46 C57,58 57,72 60,80 C63,72 63,58 60,46 Z"/>
+        </g>
+        <circle cx="45" cy="28" r="1.2" fill="rgba(26,22,18,.52)"/>
+        <circle cx="75" cy="28" r="1.2" fill="rgba(26,22,18,.52)"/>
+      </svg>
+      <figcaption class="figcap" style="text-align:center">
+        <div class="figcap__no">FIG. 1 — PAPILIO LUMINIS</div>
+      </figcaption>
+    </figure>
+
+    <div class="annot-strip cover__strip">THE LIVING SPECIMEN · FASCICLE I</div>
+    <div class="cover__specimen">SPECIMEN NO. 4319-A6</div>
+  </section>
+
+  <!-- =========================== 2 · BUTTERFLY / PL. IV =========================== -->
+  <section class="sec sec--loose reveal" id="butterfly" data-pl="— PL. IV" data-title="BUTTERFLY">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 02 · BUTTERFLY</span>
+        <span class="sec-head__pagenum">— PL. IV</span>
+      </div>
+      <h2 class="sec-head__title">它正在呼吸</h2>
+      <p class="sec-head__latin"><em>Papilio luminis</em> · 九星呼吸</p>
+      <p class="sec-head__lead">这是你带回家的那只蝶。它的光，正随呼吸缓缓起伏。</p>
+    </header>
+
+    <div class="butterfly__meta">
+      <div>
+        <div class="butterfly__name">Papillon</div>
+        <div class="butterfly__id">Papillon-4319A6</div>
+      </div>
+      <span class="status"><span class="dot dot--live"></span><span class="status__label">Connected</span></span>
+    </div>
+
+    <!-- Specimen Plate · INK 深底 · 24 颗光点组成的蝶形九星 -->
+    <div class="plate butterfly__plate">
+      <div class="plate__corners" aria-hidden="true"></div>
+      <svg viewBox="0 0 220 172" preserveAspectRatio="xMidYMid meet" role="img" aria-label="蝴蝶光点图版：二十四颗光点组成的蝶形，正在呼吸">
+        <defs>
+          <radialGradient id="aura" cx="50%" cy="54%" r="52%">
+            <stop offset="0%"  stop-color="#F2B15A" stop-opacity="0.30"/>
+            <stop offset="45%" stop-color="#F2B15A" stop-opacity="0.10"/>
+            <stop offset="100%" stop-color="#F2B15A" stop-opacity="0"/>
+          </radialGradient>
+          <filter id="soft" x="-80%" y="-80%" width="260%" height="260%">
+            <feGaussianBlur stdDeviation="2.8"/>
+          </filter>
+        </defs>
+
+        <!-- 光晕底 -->
+        <ellipse class="auraNode" cx="110" cy="86" rx="104" ry="82" fill="url(#aura)"/>
+
+        <!-- 蝶心的柔光（仅四颗核心点） -->
+        <g filter="url(#soft)" opacity="0.55">
+          <circle cx="110" cy="58"  r="5" fill="#FCEFD2"/>
+          <circle cx="110" cy="78"  r="5" fill="#FCEFD2"/>
+          <circle cx="110" cy="98"  r="5" fill="#FCEFD2"/>
+          <circle cx="110" cy="114" r="5" fill="#FCEFD2"/>
+        </g>
+
+        <!-- 24 颗光点 · 每颗相位错开（负延迟 = 错峰呼吸） -->
+        <g>
+          <!-- 体 · 蝶心（glow-core） -->
+          <circle class="dotNode" cx="110" cy="58"  r="2.6" fill="#FCEFD2" style="animation-delay:-0.00s"/>
+          <circle class="dotNode" cx="110" cy="78"  r="2.6" fill="#FCEFD2" style="animation-delay:-1.07s"/>
+          <circle class="dotNode" cx="110" cy="98"  r="2.6" fill="#FCEFD2" style="animation-delay:-2.13s"/>
+          <circle class="dotNode" cx="110" cy="114" r="2.4" fill="#FCEFD2" style="animation-delay:-3.00s"/>
+          <!-- 触角（glow-moss） -->
+          <circle class="dotNode" cx="100" cy="42" r="1.8" fill="#8FA478" style="animation-delay:-1.60s"/>
+          <circle class="dotNode" cx="120" cy="42" r="1.8" fill="#8FA478" style="animation-delay:-2.67s"/>
+          <!-- 左上翅（glow-amber） -->
+          <circle class="dotNode" cx="92" cy="58" r="2.6" fill="#F2B15A" style="animation-delay:-0.27s"/>
+          <circle class="dotNode" cx="74" cy="52" r="2.2" fill="#F2B15A" style="animation-delay:-0.53s"/>
+          <circle class="dotNode" cx="56" cy="56" r="2.2" fill="#F2B15A" style="animation-delay:-0.80s"/>
+          <circle class="dotNode" cx="44" cy="68" r="2.9" fill="#F2B15A" style="animation-delay:-1.33s"/>
+          <circle class="dotNode" cx="58" cy="74" r="2.0" fill="#F2B15A" style="animation-delay:-1.87s"/>
+          <circle class="dotNode" cx="78" cy="70" r="1.9" fill="#F2B15A" style="animation-delay:-2.40s"/>
+          <!-- 左下翅 -->
+          <circle class="dotNode" cx="88" cy="94"  r="2.2" fill="#F2B15A" style="animation-delay:-2.00s"/>
+          <circle class="dotNode" cx="72" cy="102" r="2.6" fill="#F2B15A" style="animation-delay:-2.53s"/>
+          <circle class="dotNode" cx="58" cy="106" r="2.0" fill="#F2B15A" style="animation-delay:-2.93s"/>
+          <!-- 右上翅（镜像） -->
+          <circle class="dotNode" cx="128" cy="58"  r="2.6" fill="#F2B15A" style="animation-delay:-0.40s"/>
+          <circle class="dotNode" cx="146" cy="52"  r="2.2" fill="#F2B15A" style="animation-delay:-0.67s"/>
+          <circle class="dotNode" cx="164" cy="56"  r="2.2" fill="#F2B15A" style="animation-delay:-0.93s"/>
+          <circle class="dotNode" cx="176" cy="68"  r="2.9" fill="#F2B15A" style="animation-delay:-1.47s"/>
+          <circle class="dotNode" cx="162" cy="74"  r="2.0" fill="#F2B15A" style="animation-delay:-2.27s"/>
+          <circle class="dotNode" cx="142" cy="70"  r="1.9" fill="#F2B15A" style="animation-delay:-2.80s"/>
+          <!-- 右下翅（镜像） -->
+          <circle class="dotNode" cx="132" cy="94"  r="2.2" fill="#F2B15A" style="animation-delay:-1.73s"/>
+          <circle class="dotNode" cx="148" cy="102" r="2.6" fill="#F2B15A" style="animation-delay:-2.20s"/>
+          <circle class="dotNode" cx="162" cy="106" r="2.0" fill="#F2B15A" style="animation-delay:-3.07s"/>
+        </g>
+      </svg>
+    </div>
+
+    <div class="butterfly__cap">
+      <div class="figcap" style="margin-top:0">
+        <div class="figcap__no">FIG. 2 — NINE-STAR RESPIRATION</div>
+        <p class="figcap__desc">九颗星在蝶翼上缓缓明灭，如一次无声的吐纳。</p>
+      </div>
+      <span class="status butterfly__status"><span class="dot dot--live"></span><span class="status__label">Connected</span></span>
+    </div>
+  </section>
+
+  <!-- =========================== 3 · EXPERIENCE / PL. V =========================== -->
+  <section class="sec sec--loose reveal" id="experience" data-pl="— PL. V" data-title="EXPERIENCE">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 03 · EXPERIENCE</span>
+        <span class="sec-head__pagenum">— PL. V</span>
+      </div>
+      <h2 class="sec-head__title">光有几种活法</h2>
+      <p class="sec-head__latin"><em>Five tempers of light.</em></p>
+      <p class="sec-head__lead">每一种体验，都是它用另一种方式，陪着你。</p>
+    </header>
+
+    <div class="exp__list" id="expList">
+      <div class="exp__row is-active" data-exp>
+        <span class="exp__chip"><span class="exp__chipDot" style="background:#FCEFD2;box-shadow:0 0 7px 1px rgba(252,239,210,.55)"></span></span>
+        <span>
+          <span class="exp__cn">九星呼吸</span>
+          <span class="exp__lat">Nine-Star Respiration</span>
+        </span>
+        <span class="exp__mark">此刻</span>
+      </div>
+      <div class="exp__row" data-exp>
+        <span class="exp__chip"><span class="exp__chipDot" style="background:#8FA478;box-shadow:0 0 7px 1px rgba(143,164,120,.5)"></span></span>
+        <span>
+          <span class="exp__cn">极光漫游</span>
+          <span class="exp__lat">Aurora Drift</span>
+        </span>
+        <span class="exp__mark">此刻</span>
+      </div>
+      <div class="exp__row" data-exp>
+        <span class="exp__chip"><span class="exp__chipDot" style="background:#8FA478;box-shadow:0 0 7px 1px rgba(143,164,120,.5)"></span></span>
+        <span>
+          <span class="exp__cn">星河</span>
+          <span class="exp__lat">Starfield</span>
+        </span>
+        <span class="exp__mark">此刻</span>
+      </div>
+      <div class="exp__row" data-exp>
+        <span class="exp__chip"><span class="exp__chipDot" style="background:#F2B15A;box-shadow:0 0 7px 1px rgba(242,177,90,.5)"></span></span>
+        <span>
+          <span class="exp__cn">日出</span>
+          <span class="exp__lat">Sunrise</span>
+        </span>
+        <span class="exp__mark">此刻</span>
+      </div>
+      <div class="exp__row" data-exp>
+        <span class="exp__chip"><span class="exp__chipDot" style="background:#F2B15A;box-shadow:0 0 7px 1px rgba(242,177,90,.5)"></span></span>
+        <span>
+          <span class="exp__cn">日落</span>
+          <span class="exp__lat">Sunset</span>
+        </span>
+        <span class="exp__mark">此刻</span>
+      </div>
+    </div>
+    <p class="figcap" style="margin-top:var(--space-16)">
+      <span class="figcap__desc">轻触任一体验，让 Butterfly 换一种呼吸。（示意稿 · 选中态以朱砂细线标记）</span>
+    </p>
+  </section>
+
+  <!-- =========================== 4 · COSMOS / PL. VI =========================== -->
+  <section class="sec sec--base reveal" id="cosmos" data-pl="— PL. VI" data-title="COSMOS">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 04 · COSMOS</span>
+        <span class="sec-head__pagenum">— PL. VI</span>
+      </div>
+      <h2 class="sec-head__title">九个世界</h2>
+      <p class="sec-head__latin"><em>Worlds to wander.</em></p>
+      <p class="sec-head__lead">点一颗星，看它的名字。</p>
+    </header>
+
+    <div class="cosmos__map">
+      <svg viewBox="0 0 300 300" role="img" aria-label="星图：中央为恒光，环绕八个可点击的世界">
+        <!-- 轨道与十字基准线 -->
+        <circle cx="150" cy="150" r="112" fill="none" stroke="rgba(26,22,18,.10)" stroke-width="1"/>
+        <line x1="150" y1="24" x2="150" y2="276" stroke="rgba(26,22,18,.10)" stroke-width="1"/>
+        <line x1="24" y1="150" x2="276" y2="150" stroke="rgba(26,22,18,.10)" stroke-width="1"/>
+
+        <!-- 中央 · 恒光 -->
+        <g class="planetShape is-center" data-name="SUN" data-cn="中心之光" data-note="The still centre of every orbit.">
+          <circle class="pHit" cx="150" cy="150" r="20"/>
+          <circle cx="150" cy="150" r="14" fill="none" stroke="rgba(26,22,18,.32)" stroke-width="1"/>
+          <circle cx="150" cy="150" r="8" fill="none" stroke="rgba(26,22,18,.48)" stroke-width="1"/>
+          <circle cx="150" cy="150" r="2.4" fill="rgba(26,22,18,.64)"/>
+          <text class="pLabel" x="150" y="182" text-anchor="middle">SOL</text>
+        </g>
+
+        <!-- 八个世界（环绕） -->
+        <g class="planetShape" data-name="MERCURY" data-cn="信使之星" data-note="A swift messenger, never still.">
+          <circle class="pHit" cx="150" cy="38" r="18"/>
+          <circle class="pBody" cx="150" cy="38" r="8"/>
+          <circle class="pDot" cx="150" cy="38" r="2.6"/>
+          <text class="pLabel" x="150" y="22" text-anchor="middle">Mercury</text>
+        </g>
+        <g class="planetShape" data-name="VENUS" data-cn="启明之晨" data-note="The morning star, veiled in gold.">
+          <circle class="pHit" cx="229" cy="71" r="18"/>
+          <circle class="pBody" cx="229" cy="71" r="9"/>
+          <circle class="pDot" cx="229" cy="71" r="3"/>
+          <text class="pLabel" x="246" y="62" text-anchor="start">Venus</text>
+        </g>
+        <g class="planetShape" data-name="EARTH" data-cn="故土" data-note="The only home we know by heart.">
+          <circle class="pHit" cx="262" cy="150" r="18"/>
+          <circle class="pBody" cx="262" cy="150" r="9"/>
+          <circle class="pDot" cx="262" cy="150" r="3"/>
+          <text class="pLabel" x="246" y="138" text-anchor="end">Earth</text>
+        </g>
+        <g class="planetShape is-active" data-name="MARS" data-cn="赤色世界" data-note="A world of rust and stillness.">
+          <circle class="pHit" cx="229" cy="229" r="18"/>
+          <circle class="pBody" cx="229" cy="229" r="8"/>
+          <circle class="pDot" cx="229" cy="229" r="2.6"/>
+          <text class="pLabel" x="246" y="246" text-anchor="start">Mars</text>
+        </g>
+        <g class="planetShape" data-name="JUPITER" data-cn="风暴之巨" data-note="A giant turning in slow storms.">
+          <circle class="pHit" cx="150" cy="262" r="18"/>
+          <circle class="pBody" cx="150" cy="262" r="11"/>
+          <circle class="pDot" cx="150" cy="262" r="3.4"/>
+          <text class="pLabel" x="150" y="286" text-anchor="middle">Jupiter</text>
+        </g>
+        <g class="planetShape" data-name="SATURN" data-cn="环冕之域" data-note="A crown of dust, worn forever.">
+          <circle class="pHit" cx="71" cy="229" r="18"/>
+          <ellipse class="pRing" cx="71" cy="229" rx="12" ry="4.6" transform="rotate(-18 71 229)"/>
+          <circle class="pBody" cx="71" cy="229" r="7.6"/>
+          <circle class="pDot" cx="71" cy="229" r="2.6"/>
+          <text class="pLabel" x="54" y="246" text-anchor="end">Saturn</text>
+        </g>
+        <g class="planetShape" data-name="URANUS" data-cn="苍寒之疆" data-note="A cold realm, tilted and quiet.">
+          <circle class="pHit" cx="38" cy="150" r="18"/>
+          <circle class="pBody" cx="38" cy="150" r="8"/>
+          <circle class="pDot" cx="38" cy="150" r="2.6"/>
+          <text class="pLabel" x="54" y="138" text-anchor="start">Uranus</text>
+        </g>
+        <g class="planetShape" data-name="NEPTUNE" data-cn="远海之寂" data-note="A far sea, breathing in the dark.">
+          <circle class="pHit" cx="71" cy="71" r="18"/>
+          <circle class="pBody" cx="71" cy="71" r="8.6"/>
+          <circle class="pDot" cx="71" cy="71" r="2.8"/>
+          <text class="pLabel" x="54" y="62" text-anchor="end">Neptune</text>
+        </g>
+      </svg>
+    </div>
+
+    <div class="cosmos__readout">
+      <span class="label-caps">World</span>
+      <div class="cosmos__world" id="worldName">MARS</div>
+      <div class="cosmos__cn" id="worldCn">赤色世界</div>
+      <p class="cosmos__note" id="worldNote"><em>A world of rust and stillness.</em></p>
+      <div class="actions">
+        <button class="btn-box" id="enterButterfly">BUTTERFLY</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================== 5 · ENVIRONMENT / PL. VII =========================== -->
+  <section class="sec sec--tight reveal" id="environment" data-pl="— PL. VII" data-title="ENVIRONMENT">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 05 · ENVIRONMENT</span>
+        <span class="sec-head__pagenum">— PL. VII</span>
+      </div>
+      <h2 class="sec-head__title">它的感知</h2>
+      <p class="sec-head__latin"><em>What the butterfly feels.</em></p>
+    </header>
+
+    <div class="env">
+      <div class="env__item">
+        <svg class="env__icon tier--comfort" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 14.5V5a2 2 0 1 1 4 0v9.5a4 4 0 1 1-4 0Z"/>
+          <circle cx="12" cy="18" r="1.7" fill="currentColor" stroke="none"/>
+        </svg>
+        <div class="env__num readout">23.6<span class="unit">°C</span></div>
+        <div class="env__name">Temperature</div>
+      </div>
+      <div class="env__divider" aria-hidden="true"></div>
+      <div class="env__item">
+        <svg class="env__icon tier--dry" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3.2c4.2 5.2 6.2 7.8 6.2 10.7a6.2 6.2 0 1 1-12.4 0C5.8 11 7.8 8.4 12 3.2Z"/>
+        </svg>
+        <div class="env__num readout">36<span class="unit">%</span></div>
+        <div class="env__name">Humidity</div>
+      </div>
+    </div>
+
+    <div class="env__tiers">
+      <span class="label-caps">Comfort · Dry</span>
+    </div>
+
+    <p class="env__note"><em>"The butterfly is sensing the room."</em></p>
+  </section>
+
+  <!-- =========================== 6 · LIGHT / PL. VIII =========================== -->
+  <section class="sec sec--base reveal" id="light" data-pl="— PL. VIII" data-title="LIGHT">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 06 · LIGHT</span>
+        <span class="sec-head__pagenum">— PL. VIII</span>
+      </div>
+      <h2 class="sec-head__title">调它的光</h2>
+      <p class="sec-head__latin"><em>Colour and brightness, tuned by hand.</em></p>
+    </header>
+
+    <div class="plate light__plate" id="lightPlate">
+      <div class="plate__corners" aria-hidden="true"></div>
+      <div class="light__aura" aria-hidden="true"></div>
+
+      <!-- Colour -->
+      <div class="light__row">
+        <div class="light__rowHead">
+          <span class="plate__label">Colour</span>
+          <span class="plate__label light__value" id="colourValue">Amber · 琥珀</span>
+        </div>
+        <div class="light__spectrum" role="img" aria-label="光谱色带"></div>
+        <div class="light__swatches" id="swatches">
+          <button class="light__swatch" data-colour="Moss" data-cn="苔" data-name="moss" style="--sw:#8FA478" aria-label="苔绿"></button>
+          <button class="light__swatch is-active" data-colour="Amber" data-cn="琥珀" data-name="amber" style="--sw:#F2B15A" aria-label="琥珀"></button>
+          <button class="light__swatch" data-colour="Core" data-cn="蝶心" data-name="core" style="--sw:#FCEFD2" aria-label="蝶心"></button>
+          <button class="light__swatch" data-colour="Vermilion" data-cn="朱砂" data-name="vermilion" style="--sw:#D9586A" aria-label="朱砂"></button>
+        </div>
+      </div>
+
+      <div class="light__sep" aria-hidden="true"></div>
+
+      <!-- Brightness -->
+      <div class="light__row">
+        <div class="light__rowHead">
+          <span class="plate__label">Brightness</span>
+        </div>
+        <div class="light__sliderRow">
+          <div class="slider" id="slider" role="slider" aria-label="亮度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="72" tabindex="0">
+            <div class="slider__track"></div>
+            <div class="slider__fill" id="sliderFill"></div>
+            <div class="slider__handle" id="sliderHandle"></div>
+          </div>
+          <span class="plate__label light__sliderVal light__value readout" id="brightValue">72%</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================== 7 · NATURE (CLOCK) / PL. IX =========================== -->
+  <section class="sec sec--tight reveal" id="nature" data-pl="— PL. IX" data-title="NATURE">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 07 · NATURE</span>
+        <span class="sec-head__pagenum">— PL. IX</span>
+      </div>
+      <h2 class="sec-head__title">与日光同息</h2>
+      <p class="sec-head__latin"><em>Keeping time with the sun.</em></p>
+    </header>
+
+    <div class="nature__city">
+      <span class="nature__cityName">Shanghai</span>
+      <span class="label-caps">31.2°N · 121.5°E</span>
+    </div>
+
+    <div class="nature__arc">
+      <svg viewBox="0 0 300 172" role="img" aria-label="天象弧线：日出至日落，太阳位于午后位置">
+        <!-- 地平线 -->
+        <line x1="8" y1="150" x2="292" y2="150" stroke="rgba(26,22,18,.18)" stroke-width="1"/>
+        <!-- 基准弧（虚线） -->
+        <path d="M20,150 A130,130 0 0 1 280,150" fill="none" stroke="rgba(26,22,18,.32)" stroke-width="1" stroke-dasharray="1 6"/>
+        <!-- 已行经的弧（赭石 · 装饰大图形，非文字） -->
+        <path d="M20,150 A130,130 0 0 1 198,30" fill="none" stroke="#C28A3B" stroke-width="1.4"/>
+        <!-- 太阳位置点 -->
+        <circle cx="198" cy="30" r="7" fill="none" stroke="#C28A3B" stroke-width="1"/>
+        <circle cx="198" cy="30" r="3" fill="#C28A3B"/>
+        <!-- 起讫端点 -->
+        <circle cx="20" cy="150" r="2" fill="rgba(26,22,18,.48)"/>
+        <circle cx="280" cy="150" r="2" fill="rgba(26,22,18,.48)"/>
+      </svg>
+    </div>
+
+    <div class="nature__times">
+      <div class="nature__time">
+        <div class="nature__time__lab">Sunrise</div>
+        <div class="nature__time__val">06:12</div>
+      </div>
+      <div class="nature__time nature__time--right">
+        <div class="nature__time__lab">Sunset</div>
+        <div class="nature__time__val">18:04</div>
+      </div>
+    </div>
+
+    <div class="nature__standing">
+      <span class="status"><span class="dot dot--standby"></span><span class="status__label status__label--cn">守候中</span></span>
+      <span class="status__label">Standing By</span>
+    </div>
+    <p class="nature__phrase">此刻，蝶与日光同息。</p>
+  </section>
+
+  <!-- =========================== 8 · DEVICE / PL. X =========================== -->
+  <section class="sec sec--base reveal" id="device" data-pl="— PL. X" data-title="DEVICE">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 08 · DEVICE</span>
+        <span class="sec-head__pagenum">— PL. X</span>
+      </div>
+      <h2 class="sec-head__title">这件标本</h2>
+      <p class="sec-head__latin"><em>The instrument itself.</em></p>
+    </header>
+
+    <div class="device__row">
+      <div>
+        <div class="device__name">Papillon</div>
+        <div class="device__id">Papillon-4319A6</div>
+      </div>
+      <span class="status"><span class="dot dot--live"></span><span class="status__label">Connected</span></span>
+    </div>
+    <div class="device__readout">23.6°C · 36%</div>
+
+    <!-- 披露 · 默认折叠（工程信息仅展开后可见） -->
+    <div class="disclosure" data-disclosure style="margin-top:var(--space-16)">
+      <button class="disclosure__head" aria-expanded="false">
+        <span class="disclosure__label">工程信息<span class="en">Device Record</span></span>
+        <span class="plus" aria-hidden="true"></span>
+      </button>
+      <div class="disclosure__body">
+        <div class="disclosure__inner">
+          <div class="kv"><span class="kv__k">Device ID</span><span class="kv__leader"></span><span class="kv__v">Papillon-4319A6</span></div>
+          <div class="kv"><span class="kv__k">RSSI</span><span class="kv__leader"></span><span class="kv__v">−58 dBm</span></div>
+          <div class="kv"><span class="kv__k">BLE</span><span class="kv__leader"></span><span class="kv__v">5.0 · Connected</span></div>
+          <div class="kv"><span class="kv__k">Firmware</span><span class="kv__leader"></span><span class="kv__v">v1.2.1.37</span></div>
+          <div class="kv"><span class="kv__k">Sensor</span><span class="kv__leader"></span><span class="kv__v">SHT40 · Temp / Humidity</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================== 9 · MAINTENANCE / PL. XI =========================== -->
+  <section class="sec sec--tight reveal" id="maintenance" data-pl="— PL. XI" data-title="MAINTENANCE">
+    <header class="sec-head">
+      <div class="sec-head__top">
+        <span class="sec-head__eyebrow">SECTION 09 · MAINTENANCE</span>
+        <span class="sec-head__pagenum">— PL. XI</span>
+      </div>
+      <h2 class="sec-head__title">保养与更新</h2>
+      <p class="sec-head__latin"><em>Upkeep, kept quiet.</em></p>
+    </header>
+
+    <div class="maint__sw">
+      <div class="maint__swLeft">
+        <span class="label-caps">Software</span>
+        <span class="maint__ver">v1.2.1.37</span>
+      </div>
+      <span class="tag">Latest</span>
+    </div>
+    <div class="maint__prev">Previous build · <s>v1.2.1.35</s></div>
+    <div class="actions">
+      <button class="btn-box" id="updateBtn">Update</button>
+    </div>
+
+    <!-- 披露 1 · Calibration -->
+    <div class="disclosure" data-disclosure style="margin-top:var(--space-24)">
+      <button class="disclosure__head" aria-expanded="false">
+        <span class="disclosure__label">校准<span class="en">Calibration</span></span>
+        <span class="plus" aria-hidden="true"></span>
+      </button>
+      <div class="disclosure__body">
+        <div class="disclosure__inner">
+          <div class="kv"><span class="kv__k">Last Calibrated</span><span class="kv__leader"></span><span class="kv__v">— 2026-03-04</span></div>
+          <div class="kv"><span class="kv__k">Status</span><span class="kv__leader"></span><span class="kv__v">Nominal</span></div>
+          <p class="figcap"><span class="figcap__desc">将蝶置于稳定室温下，约两分钟完成一次光学校准。</span></p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 披露 2 · Diagnostics（内含更内层 Network 折叠） -->
+    <div class="disclosure" data-disclosure>
+      <button class="disclosure__head" aria-expanded="false">
+        <span class="disclosure__label">诊断<span class="en">Diagnostics</span></span>
+        <span class="plus" aria-hidden="true"></span>
+      </button>
+      <div class="disclosure__body">
+        <div class="disclosure__inner">
+          <div class="kv"><span class="kv__k">Uptime</span><span class="kv__leader"></span><span class="kv__v">41 d 06 h</span></div>
+          <div class="kv"><span class="kv__k">Last Error</span><span class="kv__leader"></span><span class="kv__v">None</span></div>
+
+          <!-- 更内层折叠：网络状态 -->
+          <div class="disclosure disclosure--nested" data-disclosure style="margin-top:var(--space-8)">
+            <button class="disclosure__head" aria-expanded="false" style="padding:var(--space-12) 0">
+              <span class="disclosure__label">网络状态<span class="en">Network</span></span>
+              <span class="plus" aria-hidden="true"></span>
+            </button>
+            <div class="disclosure__body">
+              <div class="disclosure__inner">
+                <div class="kv"><span class="kv__k">SSID</span><span class="kv__leader"></span><span class="kv__v">Papillon_Home</span></div>
+                <div class="kv"><span class="kv__k">UUID</span><span class="kv__leader"></span><span class="kv__v">a6f1-4319-…-0c7e</span></div>
+                <div class="kv"><span class="kv__k">Wi-Fi</span><span class="kv__leader"></span><span class="kv__v">Connected · 2.4 GHz</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 披露 3 · Logs -->
+    <div class="disclosure" data-disclosure>
+      <button class="disclosure__head" aria-expanded="false">
+        <span class="disclosure__label">日志<span class="en">Logs</span></span>
+        <span class="plus" aria-hidden="true"></span>
+      </button>
+      <div class="disclosure__body">
+        <div class="disclosure__inner">
+          <div class="kv"><span class="kv__k">Entries</span><span class="kv__leader"></span><span class="kv__v">128</span></div>
+          <div class="kv"><span class="kv__k">Oldest</span><span class="kv__leader"></span><span class="kv__v">2026-01-18</span></div>
+          <p class="figcap"><span class="figcap__desc">如需导出诊断日志，请在诊断内选择「请求支持」。</span></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  </main>
+
+  <!-- =========================== COLOPHON（卷末） =========================== -->
+  <footer class="colophon reveal" data-pl="— PL. XI" data-title="COLOPHON">
+    <div class="rule--double" aria-hidden="true"></div>
+    <div class="annotation-bar" style="border-top:0;padding-top:0">THE LIVING SPECIMEN · FASCICLE I · FIN</div>
+    <div class="colophon__brand">PAPILLON</div>
+    <div class="colophon__meta">Lumi · V2.0 — The Living Specimen</div>
+    <div class="colophon__tail label-caps" style="color:var(--ink-32)">SPECIMEN NO. 4319-A6 · PL. XI</div>
+  </footer>
+
+</div>
+
+<script>
+(function(){
+  "use strict";
+  document.documentElement.classList.add("js");
+
+  /* ---------- 1. 折叠披露（+ → − · 高度 + opacity） ---------- */
+  document.querySelectorAll("[data-disclosure]").forEach(function(d){
+    var head = d.querySelector(".disclosure__head");
+    if(!head) return;
+    head.addEventListener("click", function(e){
+      e.stopPropagation();
+      var open = d.classList.toggle("is-open");
+      head.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  });
+
+  /* ---------- 2. EXPERIENCE：切换体验（朱砂细线标记） ---------- */
+  var expRows = document.querySelectorAll("#expList [data-exp]");
+  expRows.forEach(function(row){
+    row.addEventListener("click", function(){
+      expRows.forEach(function(r){ r.classList.remove("is-active"); });
+      row.classList.add("is-active");
+    });
+  });
+
+  /* ---------- 3. COSMOS：点行星 → 显示世界名 + Butterfly ---------- */
+  var worldName = document.getElementById("worldName");
+  var worldCn   = document.getElementById("worldCn");
+  var worldNote = document.getElementById("worldNote");
+  var planets   = document.querySelectorAll(".planetShape");
+
+  function selectWorld(el){
+    planets.forEach(function(p){ p.classList.remove("is-active"); });
+    el.classList.add("is-active");
+    worldName.textContent = el.getAttribute("data-name");
+    worldCn.textContent   = el.getAttribute("data-cn");
+    worldNote.innerHTML   = '<em>' + el.getAttribute("data-note") + '</em>';
+  }
+  planets.forEach(function(p){
+    p.addEventListener("click", function(){ selectWorld(p); });
+    p.setAttribute("tabindex","0");
+    p.addEventListener("keydown", function(e){
+      if(e.key === "Enter" || e.key === " "){ e.preventDefault(); selectWorld(p); }
+    });
+  });
+
+  var enterBtn = document.getElementById("enterButterfly");
+  if(enterBtn){
+    enterBtn.addEventListener("click", function(){
+      var t = document.getElementById("butterfly");
+      if(t) t.scrollIntoView({behavior:"smooth", block:"start"});
+    });
+  }
+
+  /* ---------- 4. LIGHT：色盘选择 + 细线亮度滑杆 ---------- */
+  var COLOURS = {
+    moss:      { rgba:"rgba(143,164,120,.34)" },
+    amber:     { rgba:"rgba(242,177,90,.34)"  },
+    core:      { rgba:"rgba(252,239,210,.30)" },
+    vermilion: { rgba:"rgba(217,88,106,.32)"  }
+  };
+  var plate = document.getElementById("lightPlate");
+  var colourValue = document.getElementById("colourValue");
+  var swatches = document.querySelectorAll("#swatches .light__swatch");
+
+  function applyColour(btn){
+    swatches.forEach(function(s){ s.classList.remove("is-active"); });
+    btn.classList.add("is-active");
+    var key = btn.getAttribute("data-name");
+    if(plate) plate.style.setProperty("--sel", COLOURS[key].rgba);
+    colourValue.textContent = btn.getAttribute("data-colour") + " · " + btn.getAttribute("data-cn");
+  }
+  swatches.forEach(function(btn){
+    btn.addEventListener("click", function(){ applyColour(btn); });
+  });
+
+  var slider = document.getElementById("slider");
+  var fill   = document.getElementById("sliderFill");
+  var handle = document.getElementById("sliderHandle");
+  var brightValue = document.getElementById("brightValue");
+  var brightness = 72;
+
+  function renderBrightness(){
+    var pct = Math.max(0, Math.min(100, Math.round(brightness)));
+    fill.style.width = pct + "%";
+    handle.style.left = pct + "%";
+    brightValue.textContent = pct + "%";
+    if(slider) slider.setAttribute("aria-valuenow", pct);
+  }
+  function setFromEvent(clientX){
+    var rect = slider.getBoundingClientRect();
+    if(rect.width === 0) return;
+    brightness = (clientX - rect.left) / rect.width * 100;
+    renderBrightness();
+  }
+  if(slider){
+    var dragging = false;
+    slider.addEventListener("pointerdown", function(e){
+      dragging = true; slider.setPointerCapture(e.pointerId); setFromEvent(e.clientX);
+    });
+    slider.addEventListener("pointermove", function(e){ if(dragging) setFromEvent(e.clientX); });
+    slider.addEventListener("pointerup",   function(e){ dragging = false; try{ slider.releasePointerCapture(e.pointerId); }catch(_){} });
+    slider.addEventListener("pointercancel", function(){ dragging = false; });
+    slider.addEventListener("keydown", function(e){
+      if(e.key === "ArrowRight" || e.key === "ArrowUp"){ brightness = Math.min(100, brightness + 2); renderBrightness(); e.preventDefault(); }
+      if(e.key === "ArrowLeft"  || e.key === "ArrowDown"){ brightness = Math.max(0, brightness - 2); renderBrightness(); e.preventDefault(); }
+    });
+    renderBrightness();
+  }
+
+  /* ---------- 5. UPDATE 按钮：输入态示意 ---------- */
+  var updateBtn = document.getElementById("updateBtn");
+  if(updateBtn){
+    updateBtn.addEventListener("click", function(){
+      var t = updateBtn.textContent;
+      updateBtn.textContent = "Checking…";
+      updateBtn.disabled = true;
+      setTimeout(function(){ updateBtn.textContent = t; updateBtn.disabled = false; }, 1200);
+    });
+  }
+
+  /* ---------- 6. 页眉页码：随章节更新 ---------- */
+  var runningPl = document.getElementById("runningPl");
+  var sections = Array.prototype.slice.call(document.querySelectorAll("[data-pl]"));
+  if("IntersectionObserver" in window && runningPl){
+    var currentPl = runningPl.textContent;
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(en){
+        if(en.isIntersecting){
+          var pl = en.target.getAttribute("data-pl");
+          if(pl && pl !== currentPl){ currentPl = pl; runningPl.textContent = pl; }
+        }
+      });
+    }, { rootMargin:"-45% 0px -50% 0px", threshold:0 });
+    sections.forEach(function(s){ io.observe(s); });
+  }
+
+  /* ---------- 7. 入场：fade + 上移 12px（仅一次） ---------- */
+  var reveals = document.querySelectorAll(".reveal");
+  if("IntersectionObserver" in window){
+    var rio = new IntersectionObserver(function(entries, obs){
+      entries.forEach(function(en){
+        if(en.isIntersecting){ en.target.classList.add("is-in"); obs.unobserve(en.target); }
+      });
+    }, { rootMargin:"0px 0px -8% 0px", threshold:0.08 });
+    reveals.forEach(function(el){ rio.observe(el); });
+  } else {
+    reveals.forEach(function(el){ el.classList.add("is-in"); });
+  }
+})();
+</script>
+</body>
+</html>

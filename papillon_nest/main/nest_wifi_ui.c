@@ -11,6 +11,7 @@
 #include "nest_lcd.h"
 #include "nest_ui.h"
 #include "nest_wifi.h"
+#include "nest_wifi_prov.h"
 
 static const char *TAG = "nest_wifi_ui";
 
@@ -1001,6 +1002,12 @@ void nest_wifi_ui_open(void)
     }
 
     nest_lcd_unlock();
+
+    /* Opening the overlay IS entering provisioning mode: the BLE advertisement
+     * that lets the mini program find the terminal follows this flag. Sharing
+     * one entry point is what keeps the phone and the screen from calling
+     * nest_wifi_connect() at the same time (docs/phase4_ble_provisioning.md §5). */
+    nest_wifi_prov_set_mode(true);
 }
 
 void nest_wifi_ui_close(void)
@@ -1010,8 +1017,12 @@ void nest_wifi_ui_close(void)
     }
     if (!nest_lcd_lock(1000)) {
         s_wf.open = false;
-        return;
+    } else {
+        close_overlay_locked();
+        nest_lcd_unlock();
     }
-    close_overlay_locked();
-    nest_lcd_unlock();
+
+    /* Both exit paths must leave provisioning mode, otherwise a failed lock
+     * would leave the terminal advertising indefinitely. */
+    nest_wifi_prov_set_mode(false);
 }

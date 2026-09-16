@@ -85,17 +85,23 @@
 | 1 | 仿真蝴蝶灯效 | `simulation-section`（板载 LED 仿真） | 板载 WS2812 灯珠随灯效实时点亮 |
 | 2 | 电子蝴蝶同步 | 顶部 `lightSync` 同步胶囊 | 蓝牙连接后"可同步到光翼/全部" |
 | 3 | 温湿度同步 | `status-section` 旗标 + `env-card` | 连接设备后温湿度卡片出值 |
-| 4 | 温湿度区间→图标变色 | `env-card-icon-humidity-{{tier}}` | 偏干/舒适/高湿三档图标颜色不同 |
+| 4 | 温湿度区间→图标变色 | `env-card-icon` 的 `src` 取 `status.*StateTone` | 偏冷/舒适/高温、偏干/舒适/高湿 **只由图标颜色承载**（tone 直通切图，与告警同源）|
 | 5 | 灯效切换 + 色盘颜色同步 | `palette-panel` / `scope-toggle` | 拖动色环/亮度环即时下发 |
 | 6 | 九大行星灯效 | `planet-orbit-grid` | 点水星…冥王星切对应色 |
-| 7 | OTA 升级 | `ota-section` | 填 Wi-Fi → 下发并升级 |
+| 7 | OTA 升级 | 09 章头 `ota-head` + `ota-panel`；配网在 08 `wifi-*` | **两段式**：08 Wi-Fi 配置「下发 Wi-Fi 凭据」→ 09 点 `update` 只发 0x19。有可用更新时 09 章头整行反白，无更新则灰字且无下拉 |
 | 8 | 日出日落体验 | `sun-section` | 获取今日时间 → 开启守候 |
 | 9 | 温湿度调节 | `calibration-section` | 输入实测值校准偏移 |
 | 10 | 日志区 | `log-section` | 实时滚动运行日志 |
 
 ## 5.3 审核提交三件套（后台操作，逐字可用）
 
-**① 隐私保护指引**（口径见上表"用户隐私保护指引"行）——蓝牙 / 位置信息(getLocation) / Wi-Fi 信息(getConnectedWifi) 三接口必齐。**注意**：`getConnectedWifi`（Wi-Fi）**不写进 `app.json` 的 `requiredPrivateInfos`**（该字段微信仅接受 8 个定位类接口，写 Wi-Fi 会直接编译报错）；Wi-Fi 在「用户隐私保护指引」后台声明即可，运行时依赖 `app.json` 已声明的 `permission.scope.userLocation` 授权。位置接口 `getLocation` 则必须同时写 `requiredPrivateInfos` 与后台指引，否则提审报 61040。
+**① 隐私保护指引**（口径见上表"用户隐私保护指引"行）——蓝牙 / 位置信息(`getFuzzyLocation`) / Wi-Fi 信息(`getConnectedWifi`) 三接口必齐。**注意**：`getConnectedWifi`（Wi-Fi）**不写进 `app.json` 的 `requiredPrivateInfos`**（该字段微信仅接受 8 个定位类接口，写 Wi-Fi 会直接编译报错）；Wi-Fi 在「用户隐私保护指引」后台声明即可，运行时依赖 `app.json` 已声明的 `permission.scope.userLocation` 授权。位置接口则必须同时写 `requiredPrivateInfos` 与后台指引，否则提审报 61040。
+
+> **2026-09-14 变更：位置接口由 `getLocation`（精确）改为 `getFuzzyLocation`（模糊）**，用途 = 按用户所在地计算日出日落。
+> - 理由：灯具/智能硬件类目申请「精确位置」基本批不下来；模糊定位精度城市级（数 km），对日出日落（同城市差 <1 分钟）完全够用。
+> - `app.json` 现为 `requiredPrivateInfos: ["getFuzzyLocation"]`，授权 scope 是 `scope.userFuzzyLocation`（注意：**不是** `scope.userLocation`——后者仍保留给 Wi-Fi 取 SSID 用，desc 已改写为配网用途）。
+> - 后台还需在「开发管理 → 接口设置」自助开通「获取模糊的地理位置」，申请时的使用场景就写「按用户所在城市计算当地日出日落时间，用于灯具的日出日落自动灯效」。
+> - **必须在用户主动触发下申请**：代码把定位申请挂在「扫描 PAPILLON」按钮（用户手势）内，启动即弹会被审核拦。
 
 **② 服务类目**：个人主体选「工具」；企业主体选「物联网 / 智能硬件」。**切勿**选与功能无关的资讯/游戏类目。
 
@@ -111,7 +117,7 @@
 5. 点九大行星按钮逐个切色（模块 6）。
 6. 温湿度卡片出值，图标随区间变色（模块 3、4）。
 7. 日出日落区点"获取今日时间"，开启守候（模块 8）。
-8. OTA 区填 Wi-Fi 名称/密码，点"下发并升级"（模块 7）。
+8. 08 DEVICE → Wi-Fi 配置 → 填（或一键带入）Wi-Fi 名称/密码 → 点「下发 Wi-Fi 凭据」；再滚到 09 OTA 固件升级 → 点 update（模块 7）。
 9. 温湿度调节区输入实测值校准（模块 9）。
 10. 底部日志区实时滚动（模块 10）。
 > 无真机时可用"占位 06:00/18:30"演示守候交互；视频需能看清每一步结果。
@@ -144,3 +150,48 @@
 4. 切后台再回前台，确认动画/日出日落面板恢复；守候按钮在连接后可点。
 5. 断开连接后状态文案与图标正常（无崩溃、无 setData 越界告警）。
 6. 上传代码 → 按 5.3 填写提审信息 → 附 5.4 演示视频。
+
+---
+
+# 六、05 ENVIRONMENT 按 V2.0 冻结稿落色（2026-09-13）
+
+## 6.1 背景
+
+用户裁决：**「现在就按冻结稿改成 4 档 + V2 令牌」**。此前的实现是 v1 深蓝卡片皮肤（`#223355` 渐变 + 白字 + 14rpx 圆角 + 投影），温湿图标用为深蓝底挑的饱和色（`#82b8ff` / `#ff5847` / `#4c8dff`），档位也只有 3 档（18/30、40/60）。本轮按 `V2.0_design_tokens.md` §2.6 + §5.7 一次性落到位。
+
+## 6.2 改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `miniprogram/app.wxss` | **新增 60 个 V2.0 令牌变量**（基色 / INK 阶梯 / glow / 状态 / 字体栈 / 字号 / 间距 / breath / 动效 / 阴影）。只定义不改值，对未迁移章节零影响 |
+| `pages/index/index.js` | 档位常量收敛为 5 个（`TEMPERATURE_COLD_C=16` / `TEMPERATURE_WARM_C=26` / `TEMPERATURE_WARNING_C=30` / `HUMIDITY_DRY_PERCENT=40` / `HUMIDITY_WARNING_PERCENT=65`）；`temperatureStateTone` 增 `warm/hot` 分档、`humidityStateTone` 的 `wet` 改 `humid`；新增 `READING_TIER_TEXT` + `readingTierText()`（tier 拉丁标签由 tone 派生）；新增 `status.temperatureReading/humidityReading/StateTier` 字段（含默认值、状态解析、ACK 兜底三条路径） |
+| `pages/index/index.wxml` | 05 章 `.metrics-console`/`.env-card*` → `.env-readout*`：图标 + mono 大数（数值与单位分离，单位上标）+ tier 小注（方点 + 大字标签）；告警由卡片描边改为该列顶规线 `env-readout-alert` |
+| `pages/index/index.wxss` | 删 `.metrics-console` / `.env-card*` / `::before` 角光共 13 个规则（含深蓝渐变、投影、14rpx 圆角）；新增 `.env-readout*` 10 个 + `.env-tier-*` 7 个，全部走 `var(--*)` |
+| `assets/icons/` | 9 个 tone 图标按令牌重着色（新增 `temperature-hot.svg`；`humidity-wet.svg` → `humidity-humid.svg`）；旧色 8 个备份至 `/tmp/pap_icons_retired/v1_deepblue_tone/` |
+| `V2.0_design_tokens.md` | §2.6 表格标注为**已落地**，补两条落地裁决 |
+| `V2.0_design_brief_summary.md` | §机制注记补「已按 V2 令牌落地」 |
+
+## 6.3 两条落地裁决（需知悉）
+
+1. **湿度仍为 3 档**（DRY / COMFORT / HUMID）；「4 档」指温度（COLD / COMFORT / WARM / HOT）。冻结稿本身即此口径。
+2. **tier 字样统一 `--ink-64`，语义色只落图形**（图标 fill + tier 方点）。若按原表把 11px 字样的 tier 直接染成 OCHRE / MOSS，会同时违反 §2.7（OCHRE 2.4:1 永不作小号文字；MOSS 3.9:1 仅限大字号/图标/圆点）与 §8-12。故色留在图标与方点上，同时满足色彩语义与小字可读性。
+
+## 6.4 与冻结稿的一致性自检（§8 NEVER DO）
+
+深蓝卡片 chrome ✅移除 · 彩色状态灯 ✅无 · SaaS 卡片语言 ✅无（圆角/描边/投影/底块全去） · Dashboard 语言 ✅无 · 蓝色任何东西 ✅清零（含 `#4c8dff`） · 圆角 >2px ✅无 · 彩色渐变 ✅无 · 粗黑字重 ✅无（数值 500） · OCHRE 小号文字 ✅未用 · 对中文用 text-transform ✅未用（仅拉丁 tier）。
+
+## 6.5 验证结果
+
+- `node --check index.js` 通过。
+- WXML 标签平衡 218/218（view）、64/64（text）、11/11（button）；WXSS 花括号 287/287；`app.wxss` 3/3。
+- 类名双向核对：05 区块 WXML 用到的类**缺失定义 0**、WXSS 侧**孤儿类 0**。
+- 旧类/旧素材残留：`env-card*` / `metrics-console` / `humidity-wet` / `'wet'` / `temperatureIconTier` 全部 **0 处**。
+- tone 集合 ←→ SVG 素材一一对应（温度 5 个、湿度 4 个），无多余素材。
+- 令牌变量：index.wxss 引用的 20 个 `var(--*)` 在 app.wxss 均有定义，未定义 0。
+- **行为断言 27/27 全绿**：温度 4 档边界（15.9/16/16.1/26/26.1/29.9/30/35、未就绪、null）、湿度 3 档边界（36/39.9/40/65/65.1/70、未就绪）、7 个 tier 映射 + 兜底、brief 自洽性（`23.6°C → COMFORT` 且 `36% → DRY` 同时成立）。
+
+## 6.6 待真机核对
+
+- tier 方点 12rpx 与图标 44rpx 的视觉配重（无真机时按冻结稿比例推定）。
+- `--font-mono-data` 在 iOS/Android 分别回落到 `SF Mono` / 无等宽字体时的数字宽度，确认 `23.6` + `°C` 不会换行（列宽约 279rpx 可用）。
+- 告警态下顶规线变色是否足够醒目（朱砂 1rpx 线）——若偏弱，备选改为该列数值下加 4rpx 朱砂短线。

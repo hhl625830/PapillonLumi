@@ -95,7 +95,7 @@
 | I2S_LRCK | GPIO38 | 帧时钟 |
 | I2S_DIN | GPIO47 | 数据输入（codec/MIC→ESP32） |
 | MIC_SD | GPIO39 | 麦克风关断 |
-| PA_CTRL | GPIO17 | 功放使能 |
+| PA_CTRL | GPIO15 | 功放使能（⚠ 非 GPIO17，见 §10 纠正说明） |
 
 ---
 
@@ -154,9 +154,9 @@
 | IO12 | – | – | – | – | – | – | – | GPIO12 |
 | IO13 | – | – | – | – | – | – | – | GPIO13 |
 | IO14 | – | SD_SCK | – | – | – | – | – | – |
-| IO15 | – | SD_D0 | – | – | – | – | – | – |
-| IO16 | – | SD_CMD | – | – | – | – | – | – |
-| IO17 | – | – | – | – | – | PA_CTRL | – | – |
+| IO15 | – | – | – | – | – | PA_CTRL | – | – |
+| IO16 | – | SD_D0 | – | – | – | – | – | – |
+| IO17 | – | SD_CMD | – | – | – | – | – | SD0CMD ⚠ 原表误标为 PA_CTRL |
 | IO18 | LCD_TE | – | – | – | – | – | – | – |
 | IO19 | – | – | – | – | – | – | D_N | ⚠ 每次烧录需进下载模式 |
 | IO20 | – | – | – | – | – | – | D_P | ⚠ 每次烧录需进下载模式 |
@@ -186,6 +186,19 @@
 2. **IO10 / IO11**：`只能用于 I2C，不可用于其他功能`（SCL/SDA 与 TP、RTC 复用）
 3. **IO19 / IO20**：`若使用这两个 IO，每次烧录都需要进入下载模式`（兼作 USB D_N/D_P）
 
+### ✅ 已勘误（2026-09-11 逐网络标签复核）
+
+早期版本的 GPIO 映射表把 **SD_D0 / SD_CMD / PA_CTRL 三者整体错位一格**，经原理图网络标签 `NL(IOxx) NL(信号名)` 逐条复核后修正：
+
+| GPIO | 旧版（错）| **原理图实际** | 网络标签原文 |
+|------|-----------|----------------|--------------|
+| IO15 | ~~SD_D0~~ | **PA_CTRL**（功放使能）| `NLIO15 NLPA0CTRL` |
+| IO16 | ~~SD_CMD~~ | **SD_D0** | `NLIO16 NLSD0D0` |
+| IO17 | ~~PA_CTRL~~ | **SD_CMD** | `NLIO17 NLSD0CMD` |
+
+> 固件 `nest_audio.h` 注释「ES8311 DAC -> PA (GPIO15)」与原理图一致，佐证本次勘误正确。
+> 完整复核结果（IO4/10/11/14–18/21/39–42/45/46）已同步至 `AI/Design/PapillonNestV0_DesignSpec-2026-09-10.md` §0.4b。
+
 ---
 
 ## 11. 总线与地址速查
@@ -193,7 +206,7 @@
 | 总线 | 器件 | 地址/说明 |
 |------|------|-----------|
 | I2C0（GPIO10/11） | TP 触摸、PCF85063A RTC、ES8311、ES7210、TCA9554 | ES8311 I2C 地址 = **0x18** |
-| I2S | ES8311 + ES7210 + NS4150B | MCLK=IO2、BCK=IO48、LRCK=IO38、DIN=IO47、MIC_SD=IO39、PA_CTRL=IO17 |
+| I2S | ES8311 + ES7210 + NS4150B | MCLK=IO2、BCK=IO48、LRCK=IO38、DIN=IO47、MIC_SD=IO39、PA_CTRL=**IO15** |
 | SPI/QSPI | W25Q128 Flash | 与 ESP32 内置 Flash 控制器复用 |
 | SDIO | TF-07 microSD | D0–D3 + SCK + CMD，10K 上拉 |
 | ADC | BAT_ADC | 分压 200K/100K，接 GPIO8 |

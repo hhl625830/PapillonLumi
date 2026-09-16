@@ -1,0 +1,25 @@
+<!-- 购买页（02 章末 ACQUIRE 入口的落地页）。
+     当前为占位：商品详情 / 库存 / 支付接入待后续版本。
+     视觉沿用 02 章节的 v1 字面值（#172033 / #8a94a6 / #6a7689 / #e5ebf2），
+     02 尚未迁移 V2 令牌，本页跟随它，避免同一入口链路里出现两套语言。 -->
+<view class="acquire-page">
+  <view class="section-head">
+    <view>
+      <view class="section-title">获取你的电子蝴蝶</view>
+      <view class="section-latin">Papilio luminis · 手工制作的标本灯</view>
+    </view>
+  </view>
+
+  <view class="acquire-body">
+    <view class="acquire-lead">购买通道正在建设中</view>
+    <view class="acquire-sub">
+      商品规格、库存与支付将由后续版本接入。在此之前，
+      你可以先用小程序连接手中已有的电子蝴蝶。
+    </view>
+  </view>
+
+  <view class="acquire-back" hover-class="acquire-back-active" hover-stay-time="80" bindtap="goBack">
+    <text class="acquire-back-arrow">←</text>
+    <text class="acquire-back-text">返回</text>
+  </view>
+</view>

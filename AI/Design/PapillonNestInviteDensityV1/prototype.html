@@ -1,0 +1,1912 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PAPILLON Nest · 第 5 页「单蝶—多蝶密度自适应」交互原型</title>
+<!--
+  ============================================================================
+  设计系统来源：PAPILLON Nest 第 5 页「单蝶—多蝶密度自适应」设计令牌与组件状态规范
+               (design-tokens.md · V1 · 2026-09-10)
+  视觉体系：Tech Utility（暗场 + 数据感 + 圆形仪表骨架）
+            × Soft Warm（圆润、呼吸、家族色柔和）
+  载体：1.85" 圆形触控屏 360×360px（圆心 180,180）· 单文件 · 零 CDN · 零网络请求
+  手势裁决：以「手势裁决」节为准 —— 按下瞬间读起手状态 S，整次按住只判定一个阈值，
+            触发后立即锁定，不再升级、不产生第二个动作。
+  ============================================================================
+-->
+<style>
+/* ==========================================================================
+   0. 设计令牌（全部取自 design-tokens.md 附录 A，不新增色值）
+   ========================================================================== */
+:root{
+  /* L0 底色层 */
+  --nest-bg-base:#080b10;
+  --nest-bg-rise:#0b0f16;
+
+  /* L1 家族色层（默认·春·桃粉，运行时写入） */
+  --nest-family:#FFC8DD;
+  --nest-family-rgb:255,200,221;
+
+  /* 中性雪白档位 */
+  --snow-100:rgba(241,250,238,1);
+  --snow-62:rgba(241,250,238,.62);
+  --snow-40:rgba(241,250,238,.40);
+  --snow-30:rgba(241,250,238,.30);
+  --snow-28:rgba(241,250,238,.28);
+  --snow-26:rgba(241,250,238,.26);
+  --snow-12:rgba(241,250,238,.12);
+  --snow-10:rgba(241,250,238,.10);
+  --snow-08:rgba(241,250,238,.08);
+
+  /* 状态语义层 */
+  --s-fail:#FF5D6C;
+  --s-caution:rgba(255,93,108,.70);
+  --s-offline-text:rgba(241,250,238,.30);
+
+  /* 缓动 */
+  --ease-ceremony:cubic-bezier(.22,1,.36,1);
+  --ease-space:cubic-bezier(.65,0,.35,1);
+  --ease-soft:cubic-bezier(.4,0,.2,1);
+  --ease-flick:cubic-bezier(.34,1.56,.64,1);
+  --ease-linear:linear;
+
+  /* 节奏 */
+  --dur-slide:400ms;
+  --dur-invite:3000ms;
+  --dur-dissolve:5000ms;
+}
+
+/* ==========================================================================
+   1. 基础与页面骨架（评审宿主为浅色主题）
+   ========================================================================== */
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  background:#eef0f3;
+  color:#1b1e24;
+  -webkit-font-smoothing:antialiased;
+  display:flex;
+  align-items:flex-start;
+  justify-content:center;
+  padding:36px 28px 48px;
+  gap:40px;
+  flex-wrap:wrap;
+}
+
+/* 评审底：中性浅色，不给圆屏加外发光/投影 */
+.stage{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:16px;
+  padding-top:6px;
+}
+.stage-cap{
+  font-size:12px;
+  letter-spacing:.3px;
+  color:#6b7079;
+  text-align:center;
+  line-height:1.7;
+}
+.stage-cap b{color:#2b2f36;font-weight:600;}
+.stage-cap .tag{
+  display:inline-block;
+  font-size:11px;
+  padding:2px 8px;
+  border-radius:999px;
+  background:#e2e6ec;
+  color:#565c66;
+  margin:0 2px;
+}
+
+/* ==========================================================================
+   2. 圆屏 360×360 · 圆形硬裁切
+   ========================================================================== */
+.screen{
+  position:relative;
+  width:360px;
+  height:360px;
+  border-radius:50%;
+  overflow:hidden;
+  background:radial-gradient(circle at 50% 50%,#0b0f16 0%,#080b10 68%);
+  flex:none;
+  touch-action:none;
+  user-select:none;
+}
+/* 可滑动内容层（左滑整屏滑出） */
+.inflow{
+  position:absolute;
+  inset:0;
+  transition:transform var(--dur-slide) var(--ease-soft),opacity var(--dur-slide) var(--ease-soft);
+  will-change:transform,opacity;
+}
+.inflow.swiped{transform:translateX(-104%);opacity:.15;}
+
+/* 层叠顺序 */
+.layer{position:absolute;inset:0;}
+.z-ring{z-index:2;}
+.z-wave{z-index:3;}
+.z-dots{z-index:4;}
+.z-card{z-index:5;}
+.z-bfly{z-index:6;}
+.z-top{z-index:7;}
+.z-page{z-index:8;}
+.z-gesture{z-index:9;}
+.z-hit{z-index:10;}
+
+/* ==========================================================================
+   3. 顶栏计数 N/9（仅密度 ≥2 创建节点）
+   ========================================================================== */
+.topbar{
+  position:absolute;
+  left:180px; top:42px;
+  transform:translate(-50%,-50%);
+  font-size:10px; line-height:12px;
+  font-weight:500;
+  letter-spacing:.2px;
+  font-variant-numeric:tabular-nums;
+  color:var(--snow-62);
+  white-space:nowrap;
+  opacity:0;
+  transition:opacity 240ms var(--ease-soft),color 960ms var(--ease-soft),text-shadow 600ms var(--ease-soft);
+}
+.topbar.show{opacity:1;}
+.topbar.full{color:var(--nest-family);text-shadow:0 0 6px rgba(var(--nest-family-rgb),.0);}
+.topbar.full.halo{text-shadow:0 0 6px rgba(var(--nest-family-rgb),.85);}
+
+/* ==========================================================================
+   4. 蝶况卡（仅密度 1）· 四槽信息层，只做 opacity，不做位移/缩放
+   ========================================================================== */
+.card{
+  position:absolute; inset:0;
+  opacity:0;
+  transition:opacity 360ms var(--ease-soft);
+  pointer-events:none;   /* 四槽不参与触摸 */
+}
+.card.show{opacity:1;}
+.card .cushion{transition:opacity 240ms var(--ease-soft);}
+.card .cushion.dim{opacity:.32;}
+
+/* 陪伴蝶点挂名（12 点槽右侧，左对齐自 x=194，限宽 64px） */
+.card-name{
+  position:absolute;
+  left:194px; top:134px;
+  width:64px;
+  margin-top:-7px;
+  font-size:11px; line-height:14px;
+  font-weight:500;
+  color:var(--snow-100);
+  text-align:left;
+}
+/* 电量（右对齐至 x=146，限宽 60px） */
+.card-batt{
+  position:absolute;
+  left:86px; top:180px;
+  width:60px; height:13px;
+  margin-top:-6.5px;
+  font-size:11px; line-height:13px;
+  font-weight:400;
+  font-variant-numeric:tabular-nums;
+  color:var(--snow-62);
+  text-align:right;
+}
+/* 信号（左对齐自 x=214，限宽 60px）—— 3 个 3px 实心圆 + 3px 间距 = 总宽 15px */
+.card-sig{
+  position:absolute;
+  left:214px; top:180px;
+  width:60px; height:13px;
+  margin-top:-6.5px;
+  display:flex; align-items:center; gap:3px;
+}
+.card-sig i{
+  width:3px; height:3px; border-radius:50%;
+  background:var(--snow-62);
+  display:block; flex:none;
+}
+.card-sig i.dim{background:rgba(241,250,238,.20);}
+/* 温湿度（6 点槽居中，限宽 130px） */
+.card-env{
+  position:absolute;
+  left:115px; top:226px;
+  width:130px; height:13px;
+  margin-top:-6.5px;
+  font-size:11px; line-height:13px;
+  font-weight:400;
+  font-variant-numeric:tabular-nums;
+  color:var(--snow-62);
+  text-align:center;
+}
+
+/* ==========================================================================
+   5. 中心彩蝶（不变量：三密度位置/尺寸/形态/交互语义一致）
+   ========================================================================== */
+.bfly{
+  position:absolute;
+  left:180px; top:180px;
+  width:60px; height:60px;
+  margin-left:-30px; margin-top:-30px;
+  display:flex; align-items:center; justify-content:center;
+  transform:scale(1);
+  will-change:transform,filter,opacity;
+}
+.bfly .cai{
+  width:44px; height:36px;
+  display:block;
+  transform-origin:50% 50%;
+  animation:bflyIdle 2000ms var(--ease-soft) infinite;
+  will-change:transform,opacity;
+}
+@keyframes bflyIdle{
+  0%{transform:scale(1);opacity:.88;}
+  50%{transform:scale(1.04);opacity:1;}
+  100%{transform:scale(1);opacity:.88;}
+}
+.bfly .cai svg{display:block;width:44px;height:36px;overflow:visible;}
+
+/* 手势热区：r=32（直径 64px） */
+.hit{
+  position:absolute;
+  left:180px; top:180px;
+  width:64px; height:64px;
+  margin-left:-32px; margin-top:-32px;
+  border-radius:50%;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+
+/* ==========================================================================
+   6. 蝶位环基线 / 空位圈 / 实体蝶位点
+   ========================================================================== */
+.orbit-base{
+  position:absolute;
+  left:180px; top:180px;
+  width:168px; height:168px;           /* r=84 */
+  margin-left:-84px; margin-top:-84px;
+  border-radius:50%;
+  border:1px solid var(--snow-08);
+  opacity:0;
+  transition:opacity 280ms var(--ease-soft);
+  pointer-events:none;
+}
+.orbit-base.show{opacity:1;}
+
+.vacancy, .entity{
+  position:absolute;
+  border-radius:50%;
+  transform:translate(-50%,-50%);
+  left:0; top:0;
+}
+/* 邀请空位（0 蝶）d=14，1.5px 雪白 .26，dash 3 3 */
+.vacancy.invite{
+  width:14px; height:14px;
+  border:1.5px dashed var(--snow-26);
+  background:transparent;
+}
+/* 淡空位（≥2 蝶）d=12，1px 雪白 .12，dash 2 2 */
+.vacancy.dim{
+  width:12px; height:12px;
+  border:1px dashed var(--snow-12);
+  background:transparent;
+}
+/* 实体蝶位点 d=14，外 2px #080b10 垫底 + 内 1px 雪白 .40 */
+.entity{
+  width:14px; height:14px;
+  box-shadow:0 0 0 2px #080b10;
+}
+.entity .fill{
+  position:absolute; inset:0;
+  border-radius:50%;
+  border:1px solid var(--snow-40);
+  background:var(--dot-color,var(--nest-family));
+  animation:dotBreath 2000ms var(--ease-soft) infinite;
+  will-change:opacity;
+}
+@keyframes dotBreath{0%{opacity:.88;}50%{opacity:1;}100%{opacity:.88;}}
+.entity .fill.offline,
+.entity.offline .fill{
+  animation:none !important;
+  opacity:.22;
+  filter:grayscale(1) brightness(.5);
+  border:1px dashed var(--snow-30);
+}
+.entity .fill.identify{
+  animation:dotIdentify 2000ms var(--ease-soft) 2;
+}
+@keyframes dotIdentify{0%{opacity:.88;}25%{opacity:1;}50%{opacity:.88;}75%{opacity:1;}100%{opacity:.88;}}
+
+/* ==========================================================================
+   7. 节拍波形带（r=84 → 110，静默不可见）
+   ========================================================================== */
+.wavebar{
+  position:absolute;
+  left:180px; top:180px;
+  width:2px; height:2px;
+  border-radius:1px;
+  background:var(--nest-family);
+  transform:translate(-50%,-50%);
+  opacity:0;
+  will-change:transform,opacity;
+  pointer-events:none;
+}
+.wave-base{
+  position:absolute;
+  left:180px; top:180px;
+  width:168px; height:168px;
+  margin-left:-84px; margin-top:-84px;
+  border-radius:50%;
+  border:1px solid var(--snow-08);
+  opacity:0;
+  transition:opacity 240ms var(--ease-soft);
+  pointer-events:none;
+}
+.wave-base.show{opacity:1;}
+
+/* ==========================================================================
+   8. 5 个小白点（页面指示器，r=174，6 点方向 ±20°）
+   ========================================================================== */
+.pdot{
+  position:absolute;
+  border-radius:50%;
+  transform:translate(-50%,-50%);
+  background:var(--snow-28);
+  width:4px; height:4px;
+  transition:width 240ms var(--ease-soft),height 240ms var(--ease-soft),
+             background 240ms var(--ease-soft),opacity 240ms var(--ease-soft),
+             box-shadow 240ms var(--ease-soft);
+  cursor:pointer;
+}
+.pdot.cur{
+  width:6px; height:6px;
+  background:var(--snow-100);
+  box-shadow:0 0 6px 1px rgba(var(--nest-family-rgb),.35);
+}
+.pdot.breathe{animation:pdotBreath 2000ms ease-in-out infinite;}
+@keyframes pdotBreath{
+  0%{opacity:.28;box-shadow:0 0 6px 1px rgba(var(--nest-family-rgb),.10);}
+  50%{opacity:1;box-shadow:0 0 6px 1px rgba(var(--nest-family-rgb),.35);}
+  100%{opacity:.28;box-shadow:0 0 6px 1px rgba(var(--nest-family-rgb),.10);}
+}
+
+/* ==========================================================================
+   9. 手势反馈环（邀请 r=40 / 解散 r=48 / 扩散 / 白光强帧）
+   ========================================================================== */
+.ring{
+  position:absolute;
+  left:180px; top:180px;
+  border-radius:50%;
+  transform:translate(-50%,-50%);
+  pointer-events:none;
+  opacity:0;
+}
+/* 邀请进度环 r=40（直径 80） */
+.ring-invite-track,
+.ring-invite{
+  width:80px; height:80px;
+}
+.ring-invite-track{
+  border:1.5px solid var(--snow-10);
+}
+.ring-invite{
+  border:1.5px solid var(--nest-family);
+  /* 进度弧用 conic-gradient 由 JS 驱动 --p */
+  background:conic-gradient(from 0deg, var(--nest-family) 0deg, var(--nest-family) calc(var(--p,0)*3.6deg), transparent calc(var(--p,0)*3.6deg));
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 1.5px),#000 calc(100% - 1.5px));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 1.5px),#000 calc(100% - 1.5px));
+  border:none;
+  transition:opacity 240ms var(--ease-soft);
+}
+/* 解散环 r=48（直径 96），#FF5D6C @0.70，1px */
+.ring-dissolve{
+  width:96px; height:96px;
+  background:conic-gradient(from 0deg, var(--s-caution) 0deg, var(--s-caution) calc(var(--p,0)*3.6deg), transparent calc(var(--p,0)*3.6deg));
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 1px),#000 calc(100% - 1px));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 1px),#000 calc(100% - 1px));
+  transition:opacity 240ms var(--ease-soft);
+}
+/* 秒脉冲（r 48→52→48） */
+.ring-second-pulse{
+  width:96px; height:96px;
+  border:1px solid var(--s-caution);
+}
+.ring-second-pulse.pulse{animation:secPulse 120ms var(--ease-flick) 1;}
+@keyframes secPulse{
+  0%{transform:translate(-50%,-50%) scale(1);opacity:.70;}
+  50%{transform:translate(-50%,-50%) scale(1.083);opacity:.85;}
+  100%{transform:translate(-50%,-50%) scale(1);opacity:.70;}
+}
+/* PAIRING 扩散环 r 40→64，家族色，opacity .70→0，周期 2s linear 无限 */
+.ring-pairing{
+  width:80px; height:80px;
+  border:1.5px solid var(--nest-family);
+  opacity:0;
+}
+.ring-pairing.run{animation:pairingSpread 2000ms var(--ease-linear) infinite;}
+@keyframes pairingSpread{
+  0%{transform:translate(-50%,-50%) scale(1);opacity:.70;}
+  100%{transform:translate(-50%,-50%) scale(1.6);opacity:0;}
+}
+/* 强帧白光 r=40，stroke 2px #F1FAEE，3 次 */
+.ring-flash{
+  width:80px; height:80px;
+  border:2px solid #F1FAEE;
+}
+.ring-flash.run{animation:whiteFlash 900ms var(--ease-soft) 1;}
+@keyframes whiteFlash{
+  0%{opacity:0;}6%{opacity:1;}20%{opacity:0;}
+  33%{opacity:0;}39%{opacity:1;}53%{opacity:0;}
+  66%{opacity:0;}72%{opacity:1;}86%{opacity:0;}100%{opacity:0;}
+}
+/* 落定脉冲（外圈白光 r→r+6） */
+.ring-land{
+  width:14px; height:14px;
+  border:1.5px solid var(--snow-100);
+}
+.ring-land.run{animation:landPulse 200ms var(--ease-soft) 1;}
+@keyframes landPulse{
+  0%{transform:translate(-50%,-50%) scale(1);opacity:1;}
+  100%{transform:translate(-50%,-50%) scale(1.9);opacity:0;}
+}
+
+/* ==========================================================================
+   10. 控制面板（评审用，不属正式视觉稿）
+   ========================================================================== */
+.panel{
+  width:340px;
+  flex:none;
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+  font-size:12px;
+}
+.panel h1{
+  font-size:15px; font-weight:700; letter-spacing:.2px; color:#12151b;
+  line-height:1.4;
+}
+.panel h1 span{display:block;font-size:11px;font-weight:500;color:#7a8089;margin-top:3px;letter-spacing:.3px;}
+.block{
+  background:#fff;
+  border:1px solid #e3e7ec;
+  border-radius:12px;
+  padding:12px 13px;
+}
+.block > .bt{
+  font-size:11px; font-weight:600; letter-spacing:.4px;
+  color:#8a909a; text-transform:uppercase;
+  margin-bottom:9px;
+}
+.btnrow{display:flex;flex-wrap:wrap;gap:6px;}
+button.b{
+  font-family:inherit;
+  font-size:12px;
+  padding:7px 11px;
+  border-radius:8px;
+  border:1px solid #d5dae1;
+  background:#f7f8fa;
+  color:#23272e;
+  cursor:pointer;
+  transition:background 140ms var(--ease-soft),border-color 140ms var(--ease-soft),transform 120ms var(--ease-soft);
+}
+button.b:hover{background:#eef1f5;border-color:#c3cad3;}
+button.b:active{transform:translateY(1px);}
+button.b.on{background:#12151b;color:#fff;border-color:#12151b;}
+button.b.acc{border-color:#12151b;color:#12151b;font-weight:600;}
+.readout{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:6px 10px;align-items:center;}
+.readout .k{color:#8a909a;font-size:11px;}
+.readout .v{font-weight:600;font-variant-numeric:tabular-nums;color:#12151b;font-size:12px;}
+.readout .v.yes{color:#0a7a3f;}
+.readout .v.no{color:#9aa0a8;}
+.log{
+  height:150px; overflow:auto;
+  border:1px solid #eceff3; border-radius:8px;
+  background:#fbfcfd;
+  padding:7px 8px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:10.5px; line-height:1.55; color:#3a3f47;
+}
+.log .li{padding:1px 0;border-bottom:1px solid #f1f3f6;}
+.log .li:last-child{border-bottom:none;}
+.log .t{color:#a2a8b0;margin-right:5px;}
+.log .a{font-weight:600;color:#12151b;}
+.log .s{color:#7a8089;}
+.log .lk{color:#0a7a3f;}
+.log .nl{color:#9aa0a8;}
+.rules{list-style:none;display:flex;flex-direction:column;gap:8px;}
+.rules li{
+  display:flex;gap:8px;align-items:flex-start;
+  font-size:11.5px;line-height:1.6;color:#3a3f47;
+}
+.rules .n{
+  flex:none;width:16px;height:16px;border-radius:50%;
+  background:#12151b;color:#fff;font-size:10px;font-weight:700;
+  display:flex;align-items:center;justify-content:center;margin-top:1px;
+}
+.hint{font-size:11px;line-height:1.7;color:#7a8089;}
+.hint code{background:#eef1f5;padding:1px 4px;border-radius:4px;font-size:10.5px;}
+</style>
+</head>
+<body>
+
+<!-- ============================ 圆屏（正式视觉稿区） ============================ -->
+<div class="stage">
+  <div class="screen" id="screen" aria-label="PAPILLON Nest 第 5 页 · 360×360 圆屏">
+    <div class="inflow" id="inflow">
+
+      <!-- 蝶位环基线（r=84，仅密度 ≥2） -->
+      <div class="orbit-base z-ring" id="orbitBase"></div>
+      <!-- 节拍波形基线（r=84） -->
+      <div class="wave-base z-wave" id="waveBase"></div>
+
+      <!-- 蝶位点 / 空位层 -->
+      <div class="layer z-dots" id="dotsLayer"></div>
+
+      <!-- 节拍波形层 -->
+      <div class="layer z-wave" id="waveLayer"></div>
+
+      <!-- 蝶况卡（仅密度 1） -->
+      <div class="card z-card" id="card">
+        <div class="card-name" id="cardName">小蝶 1</div>
+        <div class="card-batt cushion" id="cardBatt">86%</div>
+        <div class="card-sig cushion" id="cardSig">
+          <i></i><i></i><i></i>
+        </div>
+        <div class="card-env cushion" id="cardEnv">24.1°C · 58%</div>
+      </div>
+
+      <!-- 中心彩蝶（不变量） -->
+      <div class="bfly z-bfly" id="bfly">
+        <span class="cai" id="cai">
+          <svg viewBox="0 0 44 36" aria-hidden="true">
+            <defs>
+              <radialGradient id="wingGrad" cx="50%" cy="50%" r="62%">
+                <stop offset="0%"  stop-color="#F1FAEE" stop-opacity="0.18"/>
+                <stop offset="55%" stop-color="var(--nest-family)" stop-opacity="1"/>
+                <stop offset="100%" stop-color="var(--nest-family)" stop-opacity="1"/>
+              </radialGradient>
+            </defs>
+            <!-- 水平展翅蝴蝶侧影：左翅 -->
+            <path d="M21.2 18.4 C14.6 8.2 5.6 4.6 2.2 8.8 C-1.0 12.8 3.2 20.2 11.6 21.0 C6.0 23.2 2.6 28.4 5.8 31.4 C9.6 35.0 17.6 29.4 21.6 22.6 Z"
+                  fill="url(#wingGrad)" stroke="#F1FAEE" stroke-opacity="0.40" stroke-width="1" stroke-linejoin="round"/>
+            <!-- 右翅 -->
+            <path d="M22.8 18.4 C29.4 8.2 38.4 4.6 41.8 8.8 C45.0 12.8 40.8 20.2 32.4 21.0 C38.0 23.2 41.4 28.4 38.2 31.4 C34.4 35.0 26.4 29.4 22.4 22.6 Z"
+                  fill="url(#wingGrad)" stroke="#F1FAEE" stroke-opacity="0.40" stroke-width="1" stroke-linejoin="round"/>
+            <!-- 躯干 -->
+            <ellipse cx="22" cy="19.4" rx="1.5" ry="5.6"
+                     fill="#F1FAEE" fill-opacity="0.72"
+                     stroke="#F1FAEE" stroke-opacity="0.40" stroke-width="0.8"/>
+            <!-- 触角 -->
+            <path d="M21.4 14.6 C20.2 12.0 18.6 10.6 17.3 10.0" fill="none"
+                  stroke="#F1FAEE" stroke-opacity="0.40" stroke-width="0.9" stroke-linecap="round"/>
+            <path d="M22.6 14.6 C23.8 12.0 25.4 10.6 26.7 10.0" fill="none"
+                  stroke="#F1FAEE" stroke-opacity="0.40" stroke-width="0.9" stroke-linecap="round"/>
+          </svg>
+        </span>
+      </div>
+
+      <!-- 顶栏计数（仅密度 ≥2） -->
+      <div class="topbar z-top" id="topbar">2/9</div>
+
+      <!-- 手势反馈层 -->
+      <div class="layer z-gesture" id="gestureLayer">
+        <div class="ring ring-invite-track" id="inviteTrack"></div>
+        <div class="ring ring-invite" id="inviteRing"></div>
+        <div class="ring ring-second-pulse" id="secondPulse"></div>
+        <div class="ring ring-dissolve" id="dissolveRing"></div>
+        <div class="ring ring-pairing" id="pairingRing"></div>
+        <div class="ring ring-flash" id="flashRing"></div>
+        <div class="ring ring-land" id="landRingA"></div>
+        <div class="ring ring-land" id="landRingB"></div>
+      </div>
+
+      <!-- 5 个小白点（页面指示器） -->
+      <div class="layer z-page" id="pageLayer"></div>
+
+    </div><!-- /inflow -->
+
+    <!-- 触摸热区（r=32） -->
+    <div class="hit z-hit" id="hit"></div>
+  </div><!-- /screen -->
+
+  <div class="stage-cap">
+    圆屏 <b>360 × 360</b> · Tech Utility × Soft Warm<br>
+    <span class="tag">中心彩蝶 = 唯一交互锚点</span>
+    <span class="tag">r=32 热区</span>
+    <span class="tag">家族色 · 春·桃粉</span>
+  </div>
+</div>
+
+<!-- ============================ 控制面板（评审用） ============================ -->
+<div class="panel">
+  <h1>PAPILLON Nest · 第 5 页<br>「单蝶—多蝶密度自适应」交互原型
+    <span>令牌来源：PapillonNestInviteDensityV1 / design-tokens.md · 手势裁决以规格为准</span>
+  </h1>
+
+  <div class="block">
+    <div class="bt">密度</div>
+    <div class="btnrow" id="densityRow">
+      <button class="b" data-d="0">0 只</button>
+      <button class="b" data-d="1">1 只</button>
+      <button class="b" data-d="2">2 只</button>
+      <button class="b" data-d="5">5 只</button>
+      <button class="b" data-d="9">9 只</button>
+    </div>
+    <div class="btnrow" style="margin-top:7px;">
+      <button class="b acc" id="btnPlus">＋ 加一只</button>
+      <button class="b acc" id="btnMinus">− 减一只</button>
+      <button class="b" id="btnReset">重置到 0 只</button>
+    </div>
+    <div class="btnrow" style="margin-top:7px;">
+      <button class="b" id="btnRhythm">律动 关</button>
+    </div>
+  </div>
+
+  <div class="block">
+    <div class="bt">实时状态</div>
+    <div class="readout">
+      <span class="k">当前密度</span><span class="v" id="roDensity">0 只</span>
+      <span class="k">PAIRING</span><span class="v no" id="roPairing">否</span>
+      <span class="k">中心彩蝶</span><span class="v no" id="roHold">待机</span>
+      <span class="k">锁定</span><span class="v no" id="roLock">未锁定</span>
+    </div>
+  </div>
+
+  <div class="block">
+    <div class="bt">事件日志（最多 20 条）</div>
+    <div class="log" id="log"></div>
+  </div>
+
+  <div class="block">
+    <div class="bt">裁决说明 · 评审对照</div>
+    <ul class="rules">
+      <li><span class="n">1</span><span>单次按住只判定一次：按下瞬间读起手状态 S，达阈值即锁定，继续按住<b>不升级、不出现第二个动作</b>。</span></li>
+      <li><span class="n">2</span><span>解散两段确认：长按彩蝶 <b>3s → 松手进 PAIRING</b> → 再长按 <b>5s → 解散全体</b>。刻意的两段，不做优化。</span></li>
+      <li><span class="n">3</span><span>密度 1 <b>无空位、无计数</b>：唯一那只停在中心陪伴位（r=46），画面无「窟窿」；顶栏节点不存在（不泄露上限 9）。</span></li>
+    </ul>
+  </div>
+
+  <div class="block">
+    <div class="bt">操作提示</div>
+    <div class="hint">
+      · 长按中心彩蝶（<code>r=32</code> 热区），观察邀请环 / 解散环；非 PAIRING 只出 <code>r=40</code> 一条环，PAIRING 只出 <code>r=48</code> 一条环。<br>
+      · 短按彩蝶：密度 ≥2 出强帧白光；密度 ≤1 仅轻颤（绝不发通信）。<br>
+      · 短按任一蝶位点 = 指认（呼吸 2 次）；短按小白点 / 圆屏左滑见日志。
+    </div>
+  </div>
+</div>
+
+<style>.noanim *{transition:none !important;}</style>
+<script>
+"use strict";
+/* ==========================================================================
+   PAPILLON Nest · 第 5 页 · 密度自适应交互原型
+   零依赖 · 零网络请求 · 全部逻辑内联
+   ========================================================================== */
+
+/* ----------------------------- 0. 常量与几何 ----------------------------- */
+var CX = 180, CY = 180;
+var R_ORBIT = 84;      /* 蝶位点轨道 */
+var R_PAGE  = 174;     /* 小白点轨道（安全圆） */
+var R_CARD  = 46;      /* 蝶况卡四槽半径 */
+var R_WAVE_MAX = 110;  /* 波形极值 */
+
+/* 蝶群九色（位置锁定，k 为位置号 - 1） */
+var COLORS = ['#FF5D6C','#FF9F5D','#FFD93D','#6BCB77','#4D96FF','#6A4C93','#FFC8DD','#80ED99','#E09F3E'];
+
+/* 极坐标 → 直角坐标（θ 以 12 点方向为 90°） */
+function polar(r, deg){
+  var a = deg * Math.PI / 180;
+  return { x: CX + r * Math.cos(a), y: CY - r * Math.sin(a) };
+}
+/* 蝶位点轨道坐标：θ_k = 90° + 40°·k, k = 0..8 */
+var POS = [];
+for (var k = 0; k < 9; k++){ POS.push(polar(R_ORBIT, 90 + 40 * k)); }
+/* 陪伴位（密度 1，r=46, θ=90°）→ (180,134) */
+var CMP = polar(R_CARD, 90);
+/* 5 个小白点（r=174，θ ∈ [250,290]） */
+var PAGE_DOTS = [];
+for (var i = 0; i < 5; i++){ PAGE_DOTS.push(polar(R_PAGE, 250 + 10 * i)); }
+
+/* ----------------------------- 1. DOM 引用 ------------------------------- */
+function $(id){ return document.getElementById(id); }
+var inflow    = $('inflow');
+var bfly      = $('bfly');
+var cai       = $('cai');
+var dotsLayer = $('dotsLayer');
+var waveLayer = $('waveLayer');
+var orbitBase = $('orbitBase');
+var waveBase  = $('waveBase');
+var card      = $('card');
+var pageLayer = $('pageLayer');
+var hit       = $('hit');
+var screenEl  = $('screen');
+var topbarEl  = $('topbar');      /* 动态挂载 / 摘除 */
+var inviteTrack = $('inviteTrack');
+var inviteRing  = $('inviteRing');
+var secondPulse = $('secondPulse');
+var dissolveRing= $('dissolveRing');
+var pairingRing = $('pairingRing');
+var flashRing   = $('flashRing');
+var landRingA   = $('landRingA');
+var landRingB   = $('landRingB');
+
+/* ----------------------------- 2. 状态 ---------------------------------- */
+var density = 0;       /* 当前密度 0..9 */
+var pairing = false;   /* 是否处于 PAIRING */
+var rhythm  = false;   /* 律动开关 */
+var busyAnim = false;  /* 跃迁动画进行中 */
+var dissolving = false;
+var dissolveTimers = [];
+var entities = {};     /* k -> element */
+var vacancies = {};    /* k -> element */
+var pressState = null; /* 当前按住会话 */
+var waveTimer = null;
+var waveBars = [];
+
+/* ----------------------------- 3. 工具函数 ------------------------------- */
+function after(ms, fn){ return window.setTimeout(fn, ms); }
+
+/* 让元素在“无过渡”状态下落到终态，避免初始化抖动 */
+function instant(fn){
+  inflow.classList.add('noanim');
+  var r = fn();
+  /* 强制重排后移除 */
+  void inflow.offsetWidth;
+  window.requestAnimationFrame(function(){ inflow.classList.remove('noanim'); });
+  return r;
+}
+
+/* 进度环（conic-gradient）rAF 驱动，linear 时间编码 */
+function runProgress(el, dur, onDone){
+  var t0 = performance.now(), raf = 0, aborted = false;
+  function tick(now){
+    if (aborted) return;
+    var p = Math.min(1, (now - t0) / dur);
+    el.style.setProperty('--p', (p * 100).toFixed(3));
+    if (p < 1){ raf = window.requestAnimationFrame(tick); }
+    else if (onDone){ onDone(); }
+  }
+  el.style.setProperty('--p', '0');
+  raf = window.requestAnimationFrame(tick);
+  return function abort(){ aborted = true; if (raf) window.cancelAnimationFrame(raf); };
+}
+
+/* 元素级 opacity 淡出（240ms，符合“回待机”规格） */
+function fadeOut(el, ms){
+  if (!el) return;
+  el.style.transition = 'opacity ' + (ms || 240) + 'ms cubic-bezier(.4,0,.2,1)';
+  el.style.opacity = '0';
+}
+function showEl(el, op){ if (el){ el.style.opacity = String(op); } }
+
+/* ----------------------------- 4. 日志 ---------------------------------- */
+var logEl = $('log');
+var logCount = 0;
+function log(action, startState, locked){
+  var t = (performance.now() / 1000).toFixed(2);
+  var li = document.createElement('div');
+  li.className = 'li';
+  li.innerHTML = '<span class="t">+' + t + 's</span>' +
+                 '<span class="a">' + action + '</span> ' +
+                 '<span class="s">起手：' + startState + '</span> ' +
+                 (locked ? '<span class="lk">已锁定</span>' : '<span class="nl">未锁定</span>');
+  logEl.appendChild(li);
+  logCount++;
+  while (logEl.children.length > 20){ logEl.removeChild(logEl.firstChild); }
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+/* ----------------------------- 5. 状态读数 ------------------------------- */
+var roDensity = $('roDensity'), roPairing = $('roPairing'), roHold = $('roHold'), roLock = $('roLock');
+function updateReadout(){
+  roDensity.textContent = density + ' 只';
+  roPairing.textContent = pairing ? '是' : '否';
+  roPairing.className = 'v ' + (pairing ? 'yes' : 'no');
+  var holding = pressState && !pressState.locked;
+  roHold.textContent = pressState ? (pressState.locked ? '已达阈值' : '按住中') : '待机';
+  roHold.className = 'v ' + (pressState ? 'yes' : 'no');
+  roLock.textContent = (pressState && pressState.locked) ? '已锁定' : '未锁定';
+  roLock.className = 'v ' + ((pressState && pressState.locked) ? 'yes' : 'no');
+}
+
+/* ----------------------------- 6. DOM 构建原语 --------------------------- */
+function clearDots(){
+  dotsLayer.innerHTML = '';
+  entities = {}; vacancies = {};
+}
+function addEntity(k, x, y){
+  var el = document.createElement('div');
+  el.className = 'entity';
+  el.dataset.k = String(k);
+  var fill = document.createElement('span');
+  fill.className = 'fill';
+  fill.style.setProperty('--dot-color', COLORS[k]);
+  fill.style.animationDelay = (-(k * 222)) + 'ms';   /* 相位偏移 (k)×222ms */
+  el.appendChild(fill);
+  el.style.left = x + 'px';
+  el.style.top  = y + 'px';
+  el.addEventListener('pointerup', function(ev){ ev.stopPropagation(); onDotTap(k); });
+  dotsLayer.appendChild(el);
+  entities[k] = el;
+  return el;
+}
+function addVacancy(k, type){
+  var el = document.createElement('div');
+  el.className = 'vacancy ' + type;
+  el.dataset.k = String(k);
+  el.style.left = POS[k].x + 'px';
+  el.style.top  = POS[k].y + 'px';
+  dotsLayer.appendChild(el);
+  vacancies[k] = el;
+  return el;
+}
+function setEntityPos(el, x, y){ el.style.left = x + 'px'; el.style.top = y + 'px'; }
+
+/* 顶栏节点：density<2 时物理摘除（节点不存在） */
+function ensureTopbar(on, n){
+  var connected = topbarEl.isConnected;
+  if (on){
+    if (!connected) inflow.appendChild(topbarEl);
+    topbarEl.textContent = n + '/9';
+    topbarEl.classList.toggle('full', n === 9);
+    topbarEl.classList.add('show');
+  } else {
+    if (connected) topbarEl.remove();
+  }
+}
+function setTopbarText(n){
+  if (!topbarEl.isConnected) return;
+  topbarEl.textContent = n + '/9';
+  topbarEl.classList.toggle('full', n === 9);
+}
+
+/* 旗标（基线环 / 蝶况卡 / 顶栏 / 小白点呼吸） */
+function setFlags(n, instantMode){
+  /* 蝶位环基线：仅 ≥2 */
+  if (n >= 2){ orbitBase.classList.add('show'); } else { orbitBase.classList.remove('show'); }
+  /* 蝶况卡：仅 1 */
+  if (n === 1){ card.classList.add('show'); } else { card.classList.remove('show'); }
+  /* 顶栏：仅 ≥2 */
+  ensureTopbar(n >= 2, n);
+  /* 小白点：density 0 时第 5 点呼吸 */
+  renderPageFlags();
+}
+
+/* ----------------------------- 7. 5 个小白点 ---------------------------- */
+function buildPageDots(){
+  pageLayer.innerHTML = '';
+  for (var i = 0; i < 5; i++){
+    var d = document.createElement('div');
+    d.className = 'pdot';
+    d.dataset.page = String(i + 1);
+    d.style.left = PAGE_DOTS[i].x + 'px';
+    d.style.top  = PAGE_DOTS[i].y + 'px';
+    d.addEventListener('pointerup', (function(pg){
+      return function(ev){ ev.stopPropagation(); onPageDotTap(pg); };
+    })(i + 1));
+    pageLayer.appendChild(d);
+  }
+  renderPageFlags();
+}
+function renderPageFlags(){
+  var nodes = pageLayer.children;
+  for (var i = 0; i < nodes.length; i++){
+    var pg = i + 1;
+    var isCur = (pg === 5);
+    nodes[i].classList.toggle('cur', isCur);
+    /* 密度 0 时第 5 个点呼吸（唯一引导手段）；否则静止 */
+    var breathe = (pg === 5 && density === 0);
+    nodes[i].classList.toggle('breathe', breathe);
+    /* 呼吸相位：不重置（原型保持统一） */
+  }
+}
+
+/* ----------------------------- 8. 终态渲染 ------------------------------- */
+function render(n, instantMode){
+  var doIt = function(){
+    clearDots();
+    density = n;
+    setFlags(n, instantMode);
+    if (n === 0){
+      for (var k = 0; k < 9; k++){ addVacancy(k, 'invite'); }
+    } else if (n === 1){
+      addEntity(0, CMP.x, CMP.y);
+    } else {
+      for (var j = 0; j < n; j++){ addEntity(j, POS[j].x, POS[j].y); }
+      for (var m = n; m < 9; m++){ addVacancy(m, 'dim'); }
+    }
+  };
+  if (instantMode){ instant(doIt); } else { doIt(); }
+  updateReadout();
+}
+
+/* ==========================================================================
+   9. 动画原语（Web Animations API · 全部内联，无依赖）
+   ========================================================================== */
+function tf(x, y, s){
+  return 'translate(' + x + 'px,' + y + 'px) translate(-50%,-50%) scale(' + s + ')';
+}
+/* 多关键帧位移/缩放；keys: [{x,y,s,offset}] */
+function tween(el, keys, dur, easing, delay, onfin){
+  if (!el) return null;
+  var kf = keys.map(function(k){
+    var o = { transform: tf(k.x, k.y, (k.s === undefined ? 1 : k.s)) };
+    if (k.offset !== undefined) o.offset = k.offset;
+    return o;
+  });
+  var a = el.animate(kf, { duration: dur, easing: easing || 'cubic-bezier(.4,0,.2,1)',
+                           delay: delay || 0, fill: 'forwards' });
+  a.onfinish = function(){
+    var last = keys[keys.length - 1];
+    el.style.transform = tf(last.x, last.y, (last.s === undefined ? 1 : last.s));
+    a.cancel();
+    if (onfin) onfin();
+  };
+  return a;
+}
+/* 不透明度动画（作用于无呼吸动画的元素） */
+function fade(el, from, to, dur, delay, onfin){
+  if (!el) return null;
+  var a = el.animate([{ opacity: from }, { opacity: to }],
+                     { duration: dur, delay: delay || 0,
+                       easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' });
+  a.onfinish = function(){ el.style.opacity = String(to); a.cancel(); if (onfin) onfin(); };
+  return a;
+}
+/* 落定脉冲：外圈白光 r → r+6，200ms */
+function landPulse(el, pt){
+  if (!el) return;
+  el.style.left = pt.x + 'px';
+  el.style.top  = pt.y + 'px';
+  el.style.opacity = '1';
+  el.classList.remove('run');
+  void el.offsetWidth;
+  el.classList.add('run');
+  after(220, function(){ el.classList.remove('run'); el.style.opacity = '0'; });
+}
+/* 蝶况卡显形 / 退场（只做 opacity） */
+function cardIn(delay){
+  after(delay || 0, function(){ card.classList.add('show'); });
+}
+function cardOut(delay){
+  after(delay || 0, function(){
+    card.classList.remove('show');
+  });
+}
+/* 顶栏显形 / 退场（延迟驱动） */
+function topbarIn(delay, n){
+  ensureTopbar(true, n);
+  topbarEl.classList.remove('show');
+  void topbarEl.offsetWidth;
+  after(delay || 0, function(){ topbarEl.classList.add('show'); });
+}
+function topbarOut(delay){
+  after(delay || 0, function(){
+    if (!topbarEl.isConnected) return;
+    topbarEl.classList.remove('show');
+    after(260, function(){ ensureTopbar(false, 0); });
+  });
+}
+/* 中心彩蝶脉冲（作用在 .bfly 父层，与 .cai 的呼吸解耦） */
+function caiPulse(keys, dur, easing, delay){
+  tween(bfly, keys, dur, easing, delay);
+}
+/* 指认：某蝶位点呼吸 2 次（不是自身色，用 class 叠加） */
+function identifyDot(k){
+  var el = entities[k];
+  if (!el) return;
+  var fill = el.querySelector('.fill');
+  fill.classList.remove('identify');
+  void fill.offsetWidth;
+  fill.classList.add('identify');
+  after(4000, function(){ fill.classList.remove('identify'); });
+}
+
+/* ==========================================================================
+   10. 节拍波形带（r=84 → 110，32 条 · 静默不可见 · 律动时 30ms 更新一批）
+   ========================================================================== */
+var WAVE_BARS = 32;
+var waveAngle = [];   /* 每条的中心角（数学角，90° 为正上） */
+for (var w = 0; w < WAVE_BARS; w++){
+  waveAngle.push(w * (360 / WAVE_BARS));
+}
+function buildWaveBars(){
+  waveLayer.innerHTML = '';
+  waveBars = [];
+  for (var i = 0; i < WAVE_BARS; i++){
+    var b = document.createElement('div');
+    b.className = 'wavebar';
+    b.dataset.a = String(waveAngle[i]);
+    waveLayer.appendChild(b);
+    waveBars.push(b);
+  }
+  updateWaveBars(0);
+}
+/* 假的节拍能量（不需要真实音频） */
+function fakeEnergy(i, t){
+  var base = 0.18 + 0.12 * Math.sin(i * 0.7 + t * 3.1);
+  var beat = Math.pow(Math.max(0, Math.sin(t * 6.2 + i * 0.35)), 3) * 0.85;
+  var jitter = 0.14 * Math.abs(Math.sin(i * 1.7 + t * 9.4));
+  return Math.min(1, Math.max(0.06, base + beat + jitter));
+}
+function updateWaveBars(t){
+  for (var i = 0; i < waveBars.length; i++){
+    var e = fakeEnergy(i, t);
+    var h = 2 + e * (R_WAVE_MAX - R_ORBIT);      /* 2px .. 26px（r=84 → 110） */
+    var a = parseFloat(waveBars[i].dataset.a);
+    var rmid = R_ORBIT + h / 2;                  /* 条中心半径 */
+    var pt = polar(rmid, a);
+    waveBars[i].style.left = pt.x + 'px';
+    waveBars[i].style.top  = pt.y + 'px';
+    waveBars[i].style.height = h.toFixed(1) + 'px';
+    waveBars[i].style.transform = 'translate(-50%,-50%) rotate(' + (90 - a) + 'deg)';
+    waveBars[i].style.opacity = (rhythm ? (0.28 + 0.5 * e) : 0).toFixed(3);
+  }
+}
+function startWave(){
+  if (waveTimer) return;
+  buildWaveBars();
+  waveBase.classList.add('show');
+  var t0 = performance.now();
+  waveTimer = window.setInterval(function(){
+    var t = (performance.now() - t0) / 1000;
+    updateWaveBars(t);
+  }, 30);
+}
+function stopWave(){
+  if (waveTimer){ window.clearInterval(waveTimer); waveTimer = null; }
+  waveLayer.innerHTML = '';
+  waveBars = [];
+  waveBase.classList.remove('show');
+}
+function setRhythm(on){
+  rhythm = on;
+  var btn = $('btnRhythm');
+  btn.textContent = '律动 ' + (on ? '开' : '关');
+  btn.classList.toggle('on', on);
+  if (on && density >= 1){ startWave(); } else { stopWave(); }
+}
+
+/* ==========================================================================
+   11. 跃迁动画（§5.1–5.8 / §6.1）
+   ========================================================================== */
+function dotFill(el){ return el ? el.querySelector('.fill') : null; }
+function place(el, x, y, s){ el.style.transform = tf(x, y, (s === undefined ? 1 : s)); }
+
+/* ---- 0 → 1 只 · 首次飞入落位（总 1400ms） ---- */
+function anim_0to1(){
+  busyAnim = true;
+  ensureTopbar(false, 0);
+  card.classList.remove('show');
+  /* 起：8 个未落位邀请空位 + 一只蝶飞入 */
+  Object.keys(vacancies).forEach(function(kk){ vacancies[kk].style.opacity = '0.26'; });
+  var startPt = polar(200, 126);
+  var el = addEntity(0, 0, 0);
+  place(el, startPt.x, startPt.y, 0.43);
+  el.style.opacity = '0';
+  var dest = POS[0], destCM = CMP;
+  after(20, function(){
+    tween(el, [
+      { x: startPt.x, y: startPt.y, s: 0.43, offset: 0 },
+      { x: dest.x,     y: dest.y,     s: 1.00, offset: 1 }
+    ], 640, 'cubic-bezier(.22,1,.36,1)', 0);
+    fade(el, 0, 1, 160, 0);
+  });
+  /* T+640 落位脉冲 */
+  after(640, function(){ landPulse(landRingA, dest); });
+  /* T+720 其余 8 个邀请空位消失（delay = 索引 × 30ms）；蝶从环上靠近中心 */
+  after(720, function(){
+    var idx = 0;
+    for (var k = 1; k < 9; k++){
+      var v = vacancies[k];
+      if (v){ (function(vv, d){ after(d, function(){ fade(vv, 0.26, 0, 300, 0); }); })(v, idx * 30); }
+      idx++;
+    }
+    var vac0 = vacancies[0];
+    if (vac0) fade(vac0, 0.26, 0, 160, 0);
+    tween(el, [
+      { x: dest.x,   y: dest.y,   s: 1.00, offset: 0 },
+      { x: destCM.x, y: destCM.y, s: 1.12, offset: 0.5 },
+      { x: destCM.x, y: destCM.y, s: 1.00, offset: 1 }
+    ], 400, 'cubic-bezier(.22,1,.36,1)', 0);
+  });
+  /* T+960 蝶况卡显形 + 彩蝶脉动 */
+  after(960, function(){
+    card.classList.add('show');
+    caiPulse([
+      { x: 0, y: 0, s: 1.00, offset: 0 },
+      { x: 0, y: 0, s: 1.05, offset: 0.5 },
+      { x: 0, y: 0, s: 1.00, offset: 1 }
+    ], 400, 'cubic-bezier(.4,0,.2,1)', 0);
+  });
+  /* T+1080 第 5 个小白点停止呼吸 */
+  after(1080, function(){ density = 1; renderPageFlags(); });
+  after(1400, function(){
+    density = 1; busyAnim = false;
+    clearDots();
+    addEntity(0, CMP.x, CMP.y);
+    setFlags(1); updateReadout();
+  });
+}
+
+/* ---- 1 → 0 只 · 唯一一只离线（总 1000ms） ---- */
+function anim_1to0(){
+  busyAnim = true;
+  var el = entities[0];
+  var fill = dotFill(el);
+  card.classList.remove('show');
+  if (fill){
+    fill.style.transition = 'opacity 200ms cubic-bezier(.4,0,.2,1), filter 200ms cubic-bezier(.4,0,.2,1)';
+    fill.style.opacity = '0.22';
+    fill.style.filter = 'grayscale(1) brightness(0.5)';
+  }
+  /* T+200 向内熄灭 */
+  after(200, function(){
+    if (el) tween(el, [
+      { x: CMP.x, y: CMP.y, s: 1, offset: 0 },
+      { x: polar(34, 90).x, y: polar(34, 90).y, s: 1, offset: 1 }
+    ], 240, 'cubic-bezier(.4,0,.2,1)', 0);
+    if (el) fade(el, 0.22, 0, 240, 0);
+    if (fill) fill.style.opacity = '0';
+  });
+  /* T+440 9 个邀请空位淡入 */
+  after(440, function(){
+    clearDots();
+    density = 0;
+    for (var k = 0; k < 9; k++){
+      var v = addVacancy(k, 'invite');
+      v.style.opacity = '0';
+      (function(vv, d){ after(d, function(){
+        vv.style.transition = 'opacity 320ms cubic-bezier(.4,0,.2,1)';
+        vv.style.opacity = '0.26';
+      }); })(v, k * 35);
+    }
+    caiPulse([
+      { x: 0, y: 0, s: 1.00, offset: 0 },
+      { x: 0, y: 0, s: 0.96, offset: 0.5 },
+      { x: 0, y: 0, s: 1.00, offset: 1 }
+    ], 400, 'cubic-bezier(.4,0,.2,1)', 0);
+  });
+  /* T+760 第 5 点呼吸 */
+  after(760, function(){ density = 0; renderPageFlags(); });
+  after(1000, function(){ density = 0; busyAnim = false; setFlags(0); updateReadout(); });
+}
+
+/* ---- 1 → 2 只 · 空间展开（总 760ms）· 同一 DOM 对象纯径向移动 ---- */
+function anim_1to2(){
+  busyAnim = true;
+  var companion = entities[0];
+  /* T+0 彩蝶送出 + 陪伴点蓄力 */
+  caiPulse([{ x: 0, y: 0, s: 1.00, offset: 0 }, { x: 0, y: 0, s: 1.05, offset: 1 }], 120, 'cubic-bezier(.4,0,.2,1)', 0);
+  if (companion) tween(companion, [{ x: CMP.x, y: CMP.y, s: 1.00, offset: 0 }, { x: CMP.x, y: CMP.y, s: 0.92, offset: 1 }], 120, 'cubic-bezier(.4,0,.2,1)', 0);
+  /* T+120 环基线淡入 */
+  orbitBase.classList.add('show');
+  /* T+120 陪伴点 (46,90°) → (84,90°) 纯径向（同一个 DOM 对象） */
+  after(120, function(){
+    tween(companion, [
+      { x: CMP.x,  y: CMP.y,  s: 0.92, offset: 0 },
+      { x: POS[0].x, y: POS[0].y, s: 1.16, offset: 0.5 },
+      { x: POS[0].x, y: POS[0].y, s: 1.00, offset: 1 }
+    ], 480, 'cubic-bezier(.22,1,.36,1)', 0);
+    /* 7 个淡空位（位置 3–9，即 k=2..8）逐个淡入 */
+    for (var k = 2; k < 9; k++){
+      var v = addVacancy(k, 'dim');
+      v.style.opacity = '0';
+      (function(vv, d){ after(d, function(){
+        vv.style.transition = 'opacity 240ms cubic-bezier(.4,0,.2,1)';
+        vv.style.opacity = '0.12';
+      }); })(v, (k - 2) * 40);
+    }
+  });
+  /* T+280 蝶况卡先退场 */
+  card.classList.remove('show');
+  /* T+300 新蝶从屏外 (230,130°) 飞入到 (84,130°) */
+  var newEl = null;
+  after(300, function(){
+    newEl = addEntity(1, 0, 0);
+    var s0 = polar(230, 130);
+    place(newEl, s0.x, s0.y, 1);
+    newEl.style.opacity = '0';
+    fade(newEl, 0, 1, 120, 0);
+    tween(newEl, [{ x: s0.x, y: s0.y, s: 1, offset: 0 }, { x: POS[1].x, y: POS[1].y, s: 1, offset: 1 }],
+          520, 'cubic-bezier(.22,1,.36,1)', 0);
+  });
+  /* T+320 顶栏 2/9 淡入 */
+  topbarIn(320, 2);
+  /* T+500 两个落定脉冲 + scale 脉冲 */
+  after(500, function(){
+    landPulse(landRingA, POS[0]);
+    landPulse(landRingB, POS[1]);
+    tween(companion, [
+      { x: POS[0].x, y: POS[0].y, s: 1.00, offset: 0 },
+      { x: POS[0].x, y: POS[0].y, s: 1.18, offset: 0.5 },
+      { x: POS[0].x, y: POS[0].y, s: 1.00, offset: 1 }
+    ], 200, 'cubic-bezier(.34,1.56,.64,1)', 0);
+    if (newEl) tween(newEl, [
+      { x: POS[1].x, y: POS[1].y, s: 1.00, offset: 0 },
+      { x: POS[1].x, y: POS[1].y, s: 1.18, offset: 0.5 },
+      { x: POS[1].x, y: POS[1].y, s: 1.00, offset: 1 }
+    ], 200, 'cubic-bezier(.34,1.56,.64,1)', 0);
+  });
+  /* T+640 彩蝶归位 */
+  after(640, function(){
+    caiPulse([{ x: 0, y: 0, s: 1.05, offset: 0 }, { x: 0, y: 0, s: 1.00, offset: 1 }], 120, 'cubic-bezier(.4,0,.2,1)', 0);
+  });
+  after(760, function(){
+    density = 2; busyAnim = false;
+    clearDots();
+    addEntity(0, POS[0].x, POS[0].y);
+    addEntity(1, POS[1].x, POS[1].y);
+    for (var k = 2; k < 9; k++){ addVacancy(k, 'dim'); }
+    setFlags(2); updateReadout();
+    if (rhythm) startWave();
+  });
+}
+
+/* ---- 2 → 1 只 · 收回（总 900ms）· 对称反向 ---- */
+function anim_2to1(){
+  busyAnim = true;
+  var keep = entities[0], leave = entities[1];
+  var lf = dotFill(leave);
+  if (lf){
+    lf.style.transition = 'opacity 200ms cubic-bezier(.4,0,.2,1), filter 200ms cubic-bezier(.4,0,.2,1)';
+    lf.style.opacity = '0.22';
+    lf.style.filter = 'grayscale(1) brightness(0.5)';
+  }
+  /* T+0 顶栏退场 / 留存蝶内收 */
+  topbarOut(0);
+  if (keep) tween(keep, [
+    { x: POS[0].x, y: POS[0].y, s: 1.00, offset: 0 },
+    { x: CMP.x,    y: CMP.y,    s: 1.16, offset: 0.5 },
+    { x: CMP.x,    y: CMP.y,    s: 1.00, offset: 1 }
+  ], 480, 'cubic-bezier(.22,1,.36,1)', 0);
+  /* T+200 离开蝶向内熄灭 */
+  after(200, function(){
+    if (leave) tween(leave, [
+      { x: POS[1].x, y: POS[1].y, s: 1, offset: 0 },
+      { x: polar(72, 130).x, y: polar(72, 130).y, s: 1, offset: 1 }
+    ], 200, 'cubic-bezier(.4,0,.2,1)', 0);
+    if (leave) fade(leave, 0.22, 0, 200, 0);
+    if (lf) lf.style.opacity = '0';
+  });
+  /* T+260 淡空位与环基线同时退 */
+  after(260, function(){
+    OrbitVacFadeOut();
+  });
+  /* T+480 蝶况卡显形 */
+  after(480, function(){ card.classList.add('show'); });
+  after(900, function(){
+    density = 1; busyAnim = false;
+    clearDots();
+    addEntity(0, CMP.x, CMP.y);
+    orbitBase.classList.remove('show');
+    setFlags(1); updateReadout();
+    stopWave();
+  });
+}
+function OrbitVacFadeOut(){
+  orbitBase.classList.remove('show');
+  Object.keys(vacancies).forEach(function(kk){
+    var v = vacancies[kk];
+    v.style.transition = 'opacity 320ms cubic-bezier(.4,0,.2,1)';
+    v.style.opacity = '0';
+  });
+}
+
+/* ---- N → N+1 只（2≤N≤8）· 新蝶从屏外飞入（总 620ms） ---- */
+function anim_Nplus1(){
+  busyAnim = true;
+  var n = density;
+  var k = n;                       /* 新蝶取最小空闲位置号（0-based） */
+  var dest = POS[k];
+  var from = polar(230, 90 + 40 * k);
+  /* 被占的那个淡空位：虚线 → 实线 + opacity 0.12 → 1.00（300ms） */
+  var vac = vacancies[k];
+  if (vac){
+    vac.style.transition = 'opacity 300ms cubic-bezier(.4,0,.2,1)';
+    vac.style.opacity = '0';
+    after(300, function(){ if (vac.parentNode) vac.parentNode.removeChild(vac); delete vacancies[k]; });
+  }
+  var el = addEntity(k, 0, 0);
+  place(el, from.x, from.y, 1);
+  el.style.opacity = '0';
+  after(20, function(){
+    fade(el, 0, 1, 120, 0);
+    tween(el, [{ x: from.x, y: from.y, s: 1, offset: 0 }, { x: dest.x, y: dest.y, s: 1, offset: 1 }],
+          520, 'cubic-bezier(.22,1,.36,1)', 0);
+  });
+  setTopbarText(n + 1);
+  if (n + 1 === 9) after(60, function(){ celebrateFull(); });
+  after(620, function(){
+    density = n + 1; busyAnim = false;
+    clearDots();
+    for (var j = 0; j < density; j++){ addEntity(j, POS[j].x, POS[j].y); }
+    for (var m = density; m < 9; m++){ addVacancy(m, 'dim'); }
+    setFlags(density); updateReadout();
+    if (rhythm) startWave();
+  });
+}
+
+/* ---- N → N−1 只（3≤N≤9）· 离线蝶褪灰内缩（总 520ms） ---- */
+function anim_Nminus1(){
+  busyAnim = true;
+  var n = density;
+  var k = n - 1;
+  var leave = entities[k];
+  var lf = dotFill(leave);
+  if (lf){
+    lf.style.transition = 'opacity 200ms cubic-bezier(.4,0,.2,1), filter 200ms cubic-bezier(.4,0,.2,1)';
+    lf.style.opacity = '0.22';
+    lf.style.filter = 'grayscale(1) brightness(0.5)';
+  }
+  setTopbarText(n - 1);
+  after(200, function(){
+    if (leave) tween(leave, [
+      { x: POS[k].x, y: POS[k].y, s: 1, offset: 0 },
+      { x: polar(72, 90 + 40 * k).x, y: polar(72, 90 + 40 * k).y, s: 1, offset: 1 }
+    ], 200, 'cubic-bezier(.4,0,.2,1)', 0);
+    if (leave) fade(leave, 0.22, 0, 200, 0);
+    if (lf) lf.style.opacity = '0';
+  });
+  after(320, function(){
+    var v = addVacancy(k, 'dim');
+    v.style.opacity = '0';
+    after(20, function(){
+      v.style.transition = 'opacity 300ms cubic-bezier(.4,0,.2,1)';
+      v.style.opacity = '0.12';
+    });
+  });
+  after(520, function(){
+    density = n - 1; busyAnim = false;
+    clearDots();
+    for (var j = 0; j < density; j++){ addEntity(j, POS[j].x, POS[j].y); }
+    for (var m = density; m < 9; m++){ addVacancy(m, 'dim'); }
+    setFlags(density); updateReadout();
+    if (rhythm) startWave();
+  });
+}
+
+/* ---- 满员庆祝（N → 9）：9/9 变家族色 + 光晕脉冲，克制，无 toast/无声 ---- */
+function celebrateFull(){
+  var tb = topbarEl;
+  if (!tb.isConnected) return;
+  tb.classList.add('full');
+  tb.style.transition = 'color 960ms cubic-bezier(.4,0,.2,1), text-shadow 600ms cubic-bezier(.4,0,.2,1)';
+  tb.classList.add('halo');
+  after(600, function(){ tb.classList.remove('halo'); });
+}
+
+/* ---- 9 → 0 只 · 解散（总 2600ms，八段，可中断） ---- */
+var dissolveGen = 0;
+var dissolveFromDensity = 9;
+function anim_dissolve(fromN){
+  var n = fromN || density;
+  dissolveFromDensity = n;
+  var gen = ++dissolveGen;
+  dissolving = true; busyAnim = true;
+  function da(ms, fn){ after(ms, function(){ if (gen === dissolveGen) fn(); }); }
+  /* ① 彩蝶提亮 400ms */
+  cai.style.transition = 'filter 400ms cubic-bezier(.4,0,.2,1)';
+  cai.style.filter = 'brightness(2.2)';
+  /* ② 彩蝶褪白 600ms */
+  da(400, function(){
+    cai.style.transition = 'filter 600ms cubic-bezier(.4,0,.2,1)';
+    cai.style.filter = 'brightness(2.6) saturate(0)';
+  });
+  /* ③ 9 点同时褪灰（600ms，delay 索引×20ms） */
+  da(400, function(){
+    Object.keys(entities).forEach(function(kk){
+      var f = dotFill(entities[kk]);
+      if (!f) return;
+      var d = parseInt(kk, 10) * 20;
+      da(d, function(){
+        f.style.transition = 'opacity 600ms cubic-bezier(.4,0,.2,1), filter 600ms cubic-bezier(.4,0,.2,1)';
+        f.style.opacity = '0.30';
+        f.style.filter = 'grayscale(1) brightness(0.5)';
+      });
+    });
+  });
+  /* ④ 9 点沿各自径向向外飞走（800ms，delay 索引×20ms） */
+  da(1000, function(){
+    Object.keys(entities).forEach(function(kk){
+      var el = entities[kk], k = parseInt(kk, 10);
+      var out = polar(210, 90 + 40 * k);
+      da(k * 20, function(){
+        tween(el, [
+          { x: POS[k].x, y: POS[k].y, s: 1, offset: 0 },
+          { x: out.x, y: out.y, s: 1, offset: 1 }
+        ], 800, 'cubic-bezier(.22,1,.36,1)', 0);
+        fade(el, 0.30, 0, 800, 0);
+      });
+    });
+  });
+  /* ⑤ 环基线 + 波形基线淡出（500ms，delay 600ms） */
+  da(1000, function(){
+    orbitBase.classList.remove('show');
+    waveBase.classList.remove('show');
+    stopWave();
+  });
+  /* ⑥ 彩蝶 scale 1→0.94→1 且色相缓回家族色（700ms，delay 1200ms） */
+  da(1200, function(){
+    caiPulse([{ x: 0, y: 0, s: 1.00, offset: 0 },
+              { x: 0, y: 0, s: 0.94, offset: 0.5 },
+              { x: 0, y: 0, s: 1.00, offset: 1 }], 700, 'cubic-bezier(.4,0,.2,1)', 0);
+    cai.style.transition = 'filter 700ms cubic-bezier(.4,0,.2,1)';
+    cai.style.filter = 'none';
+  });
+  /* ⑦ 9 个邀请空位淡入（320ms，delay 1600ms，stagger 35ms） */
+  da(1600, function(){
+    clearDots();
+    ensureTopbar(false, 0);
+    for (var kk = 0; kk < 9; kk++){
+      (function(d, vv){
+        vv.style.opacity = '0';
+        da(d, function(){
+          vv.style.transition = 'opacity 320ms cubic-bezier(.4,0,.2,1)';
+          vv.style.opacity = '0.26';
+        });
+      })(kk * 35, addVacancy(kk, 'invite'));
+    }
+  });
+  /* ⑧ 第 5 个白点进入呼吸（240ms，delay 2100ms） */
+  da(2100, function(){ renderPageFlags(); });
+  /* 终态复位 */
+  da(2600, function(){
+    density = 0; dissolving = false; busyAnim = false;
+    cai.style.filter = 'none';
+    setFlags(0); updateReadout();
+  });
+}
+/* 解散可中断：停在当前帧，所有元素 240ms 淡回解散前状态（不做 toast） */
+function interruptDissolve(){
+  if (!dissolving) return;
+  dissolveGen++;                 /* 令所有未执行的 da 回调失效 */
+  dissolving = false; busyAnim = false;
+  cai.style.transition = 'filter 240ms cubic-bezier(.4,0,.2,1)';
+  cai.style.filter = 'none';
+  bfly.style.transform = tf(0, 0, 1);
+  /* 淡回解散前终态（解散前密度） */
+  render(dissolveFromDensity, false);
+  after(240, function(){ updateReadout(); });
+  log('解散被中断 · 停在当前帧 240ms 淡回', '解散中', true);
+}
+
+/* ==========================================================================
+   12. 跃迁调度器（选择正确的动画，绝不复用）
+   ========================================================================== */
+function countOffline(){ return density; }
+function goToDensity(target){
+  if (busyAnim || dissolving) return;
+  target = Math.max(0, Math.min(9, target));
+  if (target === density){ updateReadout(); return; }
+  var from = density;
+  /* 直接跳转（多档）：拆成相邻步逐段执行，保证每段走各自的动画 */
+  if (target === from + 1){
+    if (from === 0) anim_0to1();
+    else if (from === 1) anim_1to2();
+    else anim_Nplus1();                 /* 含 8→9 的满员庆祝 */
+  } else if (target === from - 1){
+    if (from === 1) anim_1to0();
+    else if (from === 2) anim_2to1();
+    else anim_Nminus1();
+  } else if (target === 0 && from === 9){
+    anim_dissolve(9);
+  } else {
+    /* 多档跳：分片串行 */
+    var step = target > from ? from + 1 : from - 1;
+    goToDensity(step);
+    var wait = (target > from)
+      ? (from === 0 ? 1400 : from === 1 ? 760 : 620)
+      : (from === 1 ? 1000 : from === 2 ? 900 : 520);
+    after(wait + 30, function(){ goToDensity(target); });
+  }
+}
+
+/* ==========================================================================
+   13. 手势 · 单次按住只判定一个阈值（核心裁决）
+   ========================================================================== */
+var MODE = { NONE:'none', INVITE:'invite', DISSOLVE:'dissolve', BLOCKED:'blocked' };
+var R_LONG_TAP_MS = 300;      /* 短按判定上限 */
+var R_INVITE_MS   = 3000;
+var R_DISSOLVE_MS = 5000;
+
+function startPress(){
+  if (dissolving){ interruptDissolve(); return; }
+  if (busyAnim) return;
+
+  var mode;
+  if (pairing && density === 0){ mode = MODE.NONE; }
+  else if (pairing){ mode = MODE.DISSOLVE; }
+  else { mode = MODE.INVITE; }
+
+  pressState = {
+    mode: mode, t0: performance.now(), locked: false,
+    abort: null, pulseTimers: [], startedLastFrame: false
+  };
+  updateReadout();
+
+  if (mode === MODE.INVITE){
+    /* 邀请环：r=40、stroke 1.5px、家族色、3000ms linear、12 点起笔顺时针补满 */
+    inviteTrack.style.opacity = '1';
+    inviteRing.style.opacity = '1';
+    caiResetBreath();
+    /* 彩蝶本体同步 scale 1 → 1.05（3000ms linear，与进度环同一时间编码） */
+    pressState.grow = bfly.animate(
+      [{ transform: tf(0,0,1.00) }, { transform: tf(0,0,1.05) }],
+      { duration: R_INVITE_MS, easing: 'linear', fill: 'forwards' });
+    pressState.abort = runProgress(inviteRing, R_INVITE_MS, function(){
+      if (!pressState || pressState.locked) return;
+      pressState.locked = true;
+      updateReadout();
+      onInviteThreshold();
+    });
+  } else if (mode === MODE.DISSOLVE){
+    /* 解散环：r=48、stroke 1px、#FF5D6C @0.70、5000ms linear、从 pointerdown 起笔 */
+    dissolveRing.style.opacity = '0.70';
+    var d0 = performance.now();
+    pressState.abort = runProgress(dissolveRing, R_DISSOLVE_MS, function(){
+      if (!pressState || pressState.locked) return;
+      pressState.locked = true;
+      updateReadout();
+      onDissolveThreshold();
+    });
+    /* 秒脉冲：1s / 2s / 3s / 4s / 5s 各一次 r 48→52→48（可数倒计时） */
+    [1000, 2000, 3000, 4000, 5000].forEach(function(ms){
+      var t = after(ms, function(){
+        if (!pressState || pressState.locked) return;
+        secondPulse.style.opacity = '0.70';
+        secondPulse.classList.remove('pulse');
+        void secondPulse.offsetWidth;
+        secondPulse.classList.add('pulse');
+        after(140, function(){ secondPulse.classList.remove('pulse'); if (pressState && !pressState.locked) secondPulse.style.opacity = '0.0'; });
+      });
+      pressState.pulseTimers.push(t);
+    });
+  }
+  /* MODE.NONE：密度 0 的 PAIRING —— 什么都不画 */
+}
+
+/* 邀请达阈值：进入 PAIRING（非 PAIRING 起手，含 9/9） */
+function onInviteThreshold(){
+  log('长按满 3s → 进入 PAIRING', pairing ? 'PAIRING' : (density===0?'非 PAIRING · 0 只':'非 PAIRING · '+density+' 只'), true);
+  /* 邀请环淡出，扩散环接手 */
+  fadeOut(inviteRing, 240);
+  fadeOut(inviteTrack, 240);
+  pairing = true;
+  pairingRing.style.opacity = '1';
+  pairingRing.classList.add('run');
+  caiResetBreath();
+  updateReadout();
+  after(260, function(){ inviteRing.style.setProperty('--p','0'); inviteTrack.style.opacity='0'; });
+}
+
+/* 解散达阈值：解散全体 */
+function onDissolveThreshold(){
+  log('长按满 5s → 解散全体', 'PAIRING · ' + density + ' 只', true);
+  fadeOut(dissolveRing, 200);
+  secondPulse.style.opacity = '0';
+  pairing = false;
+  stopPairingRing();
+  anim_dissolve(density);
+}
+
+/* 短按蝶位点：指认 */
+function onDotTap(k){
+  if (busyAnim || dissolving) return;
+  identifyDot(k);
+  log('短按蝶位点 ' + (k+1) + ' · 指认（呼吸 2 次）', pairing ? 'PAIRING' : '非 PAIRING', false);
+}
+
+/* 短按第 5 个小白点（本页）→ 保持；其它 → 仅日志 */
+function onPageDotTap(pg){
+  if (pg === 5){
+    log('短按第 5 个小白点 · 已是当前页，保持', '第 5 页', false);
+  } else {
+    log('短按第 ' + pg + ' 个小白点 → 切到第 ' + pg + ' 页（原型仅实现第 5 页）', '第 5 页', false);
+  }
+}
+
+/* 长按中/短按结束 */
+function endPress(ev){
+  if (!pressState) return;
+  var st = pressState;
+  var dur = performance.now() - st.t0;
+  if (st.abort) st.abort();
+  if (st.grow){ st.grow.cancel(); }
+  bfly.style.transform = tf(0,0,1);
+  st.pulseTimers.forEach(function(t){ window.clearTimeout(t); });
+
+  if (!st.locked){
+    /* 未达阈值：已画的环 240ms 淡出，回待机 */
+    fadeOut(inviteRing, 240);
+    fadeOut(inviteTrack, 240);
+    fadeOut(dissolveRing, 240);
+    secondPulse.style.opacity = '0';
+    if (dur < R_LONG_TAP_MS){
+      /* 短按彩蝶（未达任何阈值） */
+      if (st.mode === MODE.INVITE){
+        if (density >= 2){ shortPressStrong(); }
+        else { shortPressTremble(); }
+      } else {
+        /* PAIRING 中的短按：仍按密度判定（≥2 强帧 / ≤1 轻颤），但解散环不回滚 */
+        if (density >= 2){ shortPressStrong(); }
+        else { shortPressTremble(); }
+      }
+    } else {
+      log('松手（未达阈值）· 环 240ms 淡出', modeLabel(st.mode), false);
+    }
+    after(260, function(){ inviteRing.style.setProperty('--p','0'); dissolveRing.style.setProperty('--p','0'); inviteRing.style.opacity='0'; inviteTrack.style.opacity='0'; dissolveRing.style.opacity='0'; });
+  } else {
+    /* 已锁定：不再产生第二个动作，仅清理环 */
+    after(260, function(){
+      inviteRing.style.setProperty('--p','0'); dissolveRing.style.setProperty('--p','0');
+      inviteRing.style.opacity='0'; inviteTrack.style.opacity='0'; dissolveRing.style.opacity='0';
+    });
+  }
+  pressState = null;
+  caiRestoreBreath();
+  updateReadout();
+}
+function modeLabel(m){
+  return m === MODE.INVITE ? '非 PAIRING' : m === MODE.DISSOLVE ? 'PAIRING' : 'PAIRING · 0 只';
+}
+
+/* 短按彩蝶 · 密度 ≥2 → 强帧（白光 3 次；彩蝶本体不缩放）；结果不做 toast */
+function shortPressStrong(){
+  log('短按彩蝶 · 强帧白光 ×3（密度 ' + density + '）', pairing ? 'PAIRING':'非 PAIRING', false);
+  flashRing.style.opacity = '0';
+  flashRing.classList.remove('run');
+  void flashRing.offsetWidth;
+  flashRing.classList.add('run');
+  after(900, function(){ flashRing.classList.remove('run'); });
+  /* 480ms 后 1 个随机已连接蝶位点切为「离线」，顶栏 N 原地跳变；3s 后恢复 */
+  after(480, function(){ knockOneOffline(); });
+}
+function knockOneOffline(){
+  var online = [];
+  Object.keys(entities).forEach(function(kk){
+    var f = dotFill(entities[kk]);
+    if (f && !f.classList.contains('offline')) online.push(kk);
+  });
+  if (!online.length) return;
+  var kk = online[Math.floor(Math.random() * online.length)];
+  var el = entities[kk];
+  var f = dotFill(el);
+  if (!f) return;
+  f.style.transition = 'opacity 200ms cubic-bezier(.4,0,.2,1), filter 200ms cubic-bezier(.4,0,.2,1)';
+  f.style.opacity = '0.22';
+  f.style.filter = 'grayscale(1) brightness(0.5)';
+  f.style.border = '1px dashed rgba(241,250,238,.30)';
+  f.style.animation = 'none';
+  f.style.borderStyle = 'dashed';
+  setTopbarText(Math.max(0, density - 1));
+  log('强帧结果 · 蝶位 ' + (parseInt(kk,10)+1) + ' 转离线，顶栏 N 跳变', '强帧中', false);
+  after(3000, function(){
+    f.style.opacity = '';
+    f.style.filter = '';
+    f.style.border = '';
+    f.style.animation = '';
+    setTopbarText(density);
+    log('离线蝶位 ' + (parseInt(kk,10)+1) + ' 恢复「已连接」', '强帧后', false);
+  });
+}
+/* 短按彩蝶 · 密度 ≤1 → 只做轻颤，绝不触发通信 */
+function shortPressTremble(){
+  log('短按彩蝶 · 轻颤（密度 ' + density + ' · 不发通信）', pairing ? 'PAIRING':'非 PAIRING', false);
+  if (density === 1){
+    var el = entities[0];
+    if (el){
+      var fill = dotFill(el);
+      /* 只颤彩蝶本体（不缩放蝶位点，此处让彩蝶自身轻颤） */
+    }
+  }
+  bfly.animate([
+    { transform: tf(0,0,1.00), offset: 0 },
+    { transform: tf(0,0,1.06), offset: 0.35 },
+    { transform: tf(0,0,0.98), offset: 0.72 },
+    { transform: tf(0,0,1.00), offset: 1 }
+  ], { duration: 420, easing: 'cubic-bezier(.34,1.56,.64,1)', fill: 'forwards' }).onfinish = function(){
+    bfly.style.transform = tf(0,0,1);
+  };
+}
+/* 彩蝶呼吸在长按期间暂停（避免与进度环打架），松手恢复 */
+function caiResetBreath(){
+  cai.style.animationPlayState = 'paused';
+}
+function caiRestoreBreath(){
+  cai.style.animationPlayState = 'running';
+}
+
+/* ----------------------------- 14. 左滑离开第 5 页 ---------------------- */
+var swiping = false;
+function doSwipeLeave(){
+  if (swiping || busyAnim) return;
+  swiping = true;
+  log('左滑离开第 5 页（模拟）· 圆屏内容滑出 400ms' + (pairing ? ' · 同时退出 PAIRING' : ''), pairing ? 'PAIRING' : modeLabel('non'), false);
+  if (pairing){
+    pairing = false;
+    stopPairingRing();
+  }
+  pairingRing.style.opacity = '0';
+  inviteRing.style.opacity = '0';
+  dissolveRing.style.opacity = '0';
+  inviteTrack.style.opacity = '0';
+  inflow.classList.add('swiped');
+  after(1200, function(){
+    inflow.classList.remove('swiped');
+    swiping = false;
+    updateReadout();
+  });
+}
+function stopPairingRing(){
+  pairingRing.classList.remove('run');
+  pairingRing.style.opacity = '0';
+}
+
+/* ==========================================================================
+   15. 事件绑定
+   ========================================================================== */
+/* 中心彩蝶热区（r=32）：按下瞬间读起手状态，整次按住只判一个阈值 */
+hit.addEventListener('pointerdown', function(ev){
+  ev.preventDefault();
+  startPress();
+  try { hit.setPointerCapture(ev.pointerId); } catch (e) {}
+});
+hit.addEventListener('pointerup', function(ev){ endPress(ev); });
+hit.addEventListener('pointercancel', function(ev){ endPress(ev); });
+hit.addEventListener('contextmenu', function(ev){ ev.preventDefault(); });
+
+/* 全局兜底：指针在热区外抬起也结束本次按住 */
+window.addEventListener('pointerup', function(ev){
+  if (pressState) endPress(ev);
+});
+
+/* 圆屏左滑：模拟离开第 5 页 */
+var swipeStart = null;
+screenEl.addEventListener('pointerdown', function(ev){
+  /* 只在不与彩蝶热区冲突的位置启动滑动手势跟踪 */
+  swipeStart = { x: ev.clientX, y: ev.clientY, t: performance.now(), target: ev.target };
+});
+screenEl.addEventListener('pointerup', function(ev){
+  if (!swipeStart) return;
+  var dx = ev.clientX - swipeStart.x;
+  var dy = ev.clientY - swipeStart.y;
+  /* 明显的水平左滑：dx < -60 且垂直偏移 < 40 */
+  if (dx < -60 && Math.abs(dy) < 40 && swipeStart.target !== hit){
+    doSwipeLeave();
+  }
+  swipeStart = null;
+});
+
+/* 控制面板 · 密度按钮 */
+var densityRow = $('densityRow');
+Array.prototype.forEach.call(densityRow.querySelectorAll('button'), function(btn){
+  btn.addEventListener('click', function(){
+    var target = parseInt(btn.dataset.d, 10);
+    log('切换密度 → ' + target + ' 只', '当前 ' + density + ' 只', false);
+    goToDensity(target);
+  });
+});
+$('btnPlus').addEventListener('click', function(){
+  if (density >= 9) return;
+  log('＋ 加一只（' + density + ' → ' + (density+1) + '）', '当前 ' + density + ' 只', false);
+  goToDensity(density + 1);
+});
+$('btnMinus').addEventListener('click', function(){
+  if (density <= 0) return;
+  log('− 减一只（' + density + ' → ' + (density-1) + '）', '当前 ' + density + ' 只', false);
+  goToDensity(density - 1);
+});
+$('btnReset').addEventListener('click', function(){
+  log('重置到 0 只', '当前 ' + density + ' 只', false);
+  if (pairing){ pairing = false; stopPairingRing(); }
+  if (density === 9){ anim_dissolve(9); }
+  else { render(0, true); }
+  pressState = null; updateReadout();
+});
+$('btnRhythm').addEventListener('click', function(){
+  setRhythm(!rhythm);
+  log('律动 ' + (rhythm ? '开' : '关'), '密度 ' + density, false);
+});
+
+/* ==========================================================================
+   16. 初始化
+   ========================================================================== */
+function init(){
+  /* 清除初始占位，落 0 蝶终态（无过渡） */
+  buildPageDots();
+  render(0, true);
+  stopPairingRing();
+  inviteRing.style.setProperty('--p','0');
+  dissolveRing.style.setProperty('--p','0');
+  inviteRing.style.opacity = '0';
+  inviteTrack.style.opacity = '0';
+  dissolveRing.style.opacity = '0';
+  pairstage_init();
+  log('原型就绪 · 第 5 页 · 密度 0（9 邀请空位 + 第 5 点呼吸）', '非 PAIRING · 0 只', false);
+  updateReadout();
+}
+function pairstage_init(){
+  /* 家族色写入（默认春·桃粉），供光晕/渐变使用 */
+  document.documentElement.style.setProperty('--nest-family', '#FFC8DD');
+  document.documentElement.style.setProperty('--nest-family-rgb', '255,200,221');
+}
+document.addEventListener('DOMContentLoaded', init);
+  if (document.readyState === 'complete' || document.readyState === 'interactive'){ init(); }
+</script>
+
+<!-- 评审辅助：修订登记（R-00~R-08 + T-01）· 正式版可移除 -->
+<style>
+.rev-fab{
+  position:fixed; right:14px; bottom:14px; z-index:90;
+  width:38px; height:38px; border-radius:50%;
+  background:#0b0f16; border:1px solid rgba(255,200,221,.45);
+  color:var(--nest-family,#FFC8DD); cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
+  box-shadow:0 2px 10px rgba(0,0,0,.5); font:600 11px/1 inherit;
+}
+.rev-fab:hover{ border-color:var(--nest-family,#FFC8DD); }
+.rev-fab svg{ width:18px; height:18px; display:block; }
+.rev-panel{
+  position:fixed; right:14px; bottom:60px; z-index:91;
+  width:332px; max-height:80vh; overflow:auto;
+  background:#0b0f16; border:1px solid rgba(241,250,238,.14);
+  border-radius:14px; padding:14px 14px 16px;
+  box-shadow:0 10px 40px rgba(0,0,0,.6);
+  font:12px/1.5 inherit; color:#F1FAEE; display:none;
+}
+.rev-panel.open{ display:block; }
+.rev-panel h2{ font-size:13px; font-weight:700; color:#F1FAEE; margin:0 0 2px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.rev-panel .pill{ font-size:10px; font-weight:600; color:#0b0f16; background:var(--nest-family,#FFC8DD); border-radius:999px; padding:1px 7px; letter-spacing:.3px; }
+.rev-panel .sub{ font-size:10.5px; color:#7a8089; margin-bottom:11px; }
+.rev-item{ border:1px solid rgba(241,250,238,.10); border-radius:9px; padding:9px 10px; margin-bottom:8px; background:rgba(241,250,238,.03); }
+.rev-item .rk{ font-size:11px; font-weight:700; color:var(--nest-family,#FFC8DD); }
+.rev-item .rn{ font-size:11px; font-weight:600; color:#F1FAEE; margin-left:6px; }
+.rev-item .row{ margin-top:5px; font-size:10.5px; }
+.rev-item .row .lab{ color:#7a8089; }
+.rev-item .row .old{ color:#9aa0a8; }
+.rev-item .row .new{ color:#F1FAEE; }
+.rev-item .st{ margin-top:6px; font-size:10px; color:#FFD93D; }
+</style>
+<button class="rev-fab" id="revFab" title="修订登记（评审辅助，正式版可移除）" aria-label="修订登记">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3.2"/></svg>
+</button>
+<div class="rev-panel" id="revPanel" role="dialog" aria-label="修订登记">
+  <h2>修订登记 · R-00~R-08 + T-01 <span class="pill">待用户确认</span></h2>
+  <div class="sub">V0 基版 v1（D-01~D-69）已锁需求 vs 本设计值 · 评审辅助，正式版可移除</div>
+  <div id="revList"></div>
+</div>
+<script>
+/* 评审辅助：修订登记（正式版可移除） */
+(function(){
+  var items = [
+    {k:'R-00', n:'长按阈值分层模型', o:'单次长按连续判定——按下后 3s 邀请、不松手继续到 5s 即解散（design-tokens.md §4.1/§5.5/§6.1 旧文案）', v:'单按住只读起手态、只判一个阈值；3s 触发邀请即锁定并进 PAIRING；解散须释放后再次长按 5s（两段式，绝不合并）'},
+    {k:'R-01', n:'页点角展', o:'5 个小白点按 72° 等分、整圈分布', v:'底部弧簇 θ∈[250°,290°]、每 10°、r=174（附录 B.3）'},
+    {k:'R-02', n:'实体轨道半径', o:'实体落位轨道半径按 V0 基版约定（非 84）', v:'轨道半径 r=84（附录 B.1）'},
+    {k:'R-03', n:'顶栏隐藏规则', o:'任一密度均创建顶栏 N/9 节点', v:'密度 <2 时物理摘除顶栏节点（不透明度归零也不创建，仅 ≥2 挂载）'},
+    {k:'R-04', n:'单蝶落位', o:'密度 1 单蝶同轨道 r=84 落位', v:'单蝶落 r=46 陪伴位（CMP，θ90°=(180,134)）'},
+    {k:'R-05', n:'单蝶终态语义', o:'密度 1 为普通「一只蝶」状态', v:'单蝶 = 伴侣，显示蝶况卡（名字+电量+灯效）、零催促'},
+    {k:'R-06', n:'解散后落点', o:'解散后跳回首页 / 列表页', v:'解散停留第 5 页、density 0 终态（9 邀请空位 + 第5点呼吸）'},
+    {k:'R-07', n:'波形带', o:'波形 r=84→（原半径）、密度 1 仍有静默基线高度', v:'波形 r=84→110、32 条；密度 1 静默基线 0px（不可见）'},
+    {k:'R-08', n:'强帧触发条件', o:'任意密度短按彩蝶均触发强帧白光', v:'强帧白光仅密度 ≥2；密度 ≤1 仅轻颤、不发通信'},
+    {k:'T-01', n:'单只移除', o:'支持「移除 1 只」（多蝶态的减一能力）', v:'未实现；当前仅支持整组解散 / 全清重配'}
+  ];
+  var list = document.getElementById('revList');
+  items.forEach(function(it){
+    var d = document.createElement('div'); d.className = 'rev-item';
+    d.innerHTML = '<div><span class="rk">'+it.k+'</span><span class="rn">'+it.n+'</span></div>'
+      + '<div class="row"><span class="lab">原锁定：</span><span class="old">'+it.o+'</span></div>'
+      + '<div class="row"><span class="lab">本设计：</span><span class="new">'+it.v+'</span></div>'
+      + '<div class="st">状态：待用户确认</div>';
+    list.appendChild(d);
+  });
+  var fab = document.getElementById('revFab'), pan = document.getElementById('revPanel');
+  fab.addEventListener('click', function(e){ e.stopPropagation(); pan.classList.toggle('open'); });
+  document.addEventListener('click', function(e){
+    if (pan.classList.contains('open') && e.target !== fab && !pan.contains(e.target)) pan.classList.remove('open');
+  });
+})();
+</script>
+
+</body>
+</html>

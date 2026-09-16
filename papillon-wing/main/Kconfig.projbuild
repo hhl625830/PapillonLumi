@@ -105,6 +105,32 @@ menu "Papillon Configuration"
             triggers an update by writing Wi-Fi credentials over the WIFI_CRED
             characteristic and then sending START_OTA (0x19).
 
+            The same URL is also used to fetch the release manifest: the query
+            string is dropped and the JSON reply supplies the expected sha256
+            plus the short-lived image URL. See PAPILLON_OTA_VERIFY_SHA256.
+
+    config PAPILLON_OTA_VERIFY_SHA256
+        bool "Verify the downloaded image against the release manifest sha256"
+        default y
+        help
+            Before downloading, fetch the release manifest from the cloud
+            function and compare the sha256 of the image that actually arrives
+            against the digest the manifest advertises. Without this,
+            esp_https_ota() only checks that the bytes form a valid image — not
+            that they are the image the release describes — so a cloud object
+            replaced mid-upload would install silently, with nothing failing.
+
+            Deliberately asymmetric, because this sits on the bricking path:
+            if the manifest cannot be fetched, carries no usable digest, or the
+            digest is malformed, verification is skipped with a warning and the
+            update proceeds. Only a digest that was successfully obtained and
+            then did not match aborts — and the boot pointer is reverted to the
+            running partition so the mismatch costs one wasted download rather
+            than an install. A flaky network must never block firmware updates.
+
+            Turn this off only when debugging the OTA path itself; the device
+            then trusts the TLS transport alone.
+
     config PAPILLON_OTA_HTTP_TIMEOUT_MS
         int "OTA HTTP timeout in milliseconds"
         default 15000
@@ -185,6 +211,45 @@ menu "Papillon Configuration"
                 demos look bright. Drop to 48 (~19%) for earlier "power save"
                 numbers or to 32 if you later power from battery. The cap is
                 applied in butterfly_leds.c::scale_channel.
+
+        config PAPILLON_DEFAULT_MIN_BRIGHTNESS
+            int "Minimum effective brightness in DEFAULT mode (0-255)"
+            default 208
+            range 0 255
+            help
+                The DEFAULT mode is the sleep / fallback effect. It is entered
+                three ways: a DEFAULT command (0x09), the five-minute idle
+                timeout after the phone disconnects, and the tail of a
+                sunrise/sunset ramp. In all three the user is not looking at
+                the brightness slider, so a leftover low user brightness would
+                render the breathing effect invisible rather than dim.
+
+                This is a floor on the *effective* brightness used by the
+                renderer while the mode is DEFAULT, expressed in the same
+                0-255 domain as the BLE SET_BRIGHTNESS payload:
+
+                    final_pwm = gamma[v] * max(user_b, floor) * cap / 255 / 255
+
+                The default 208 is derived, not guessed. With cap=180 and the
+                DEFAULT breathing envelope (trough v=160 -> gamma 91, peak
+                v=255 -> gamma 255), requiring the trough to stay above ~1/5
+                full-scale PWM and the peak below ~60% gives 203 <= floor <=
+                213; 208 lands mid-range: trough 52/255 = 20.4% PWM, peak
+                146/255 = 57.3% PWM. The breathing amplitude is 2.8x at any
+                brightness, so raising the floor cannot flatten the effect
+                into a steady light.
+
+                Anyone already at or above 208 sees no change at all.
+
+                COST: DEFAULT is the state the device sits in longest, so this
+                also raises idle current. The brightest DEFAULT colour at
+                floor 208 is ~44% of full scale (about 210 mA for 24 LEDs),
+                which is fine on USB but wrong on battery. Battery builds
+                should use 128-160, or 0 to disable the floor entirely and
+                make DEFAULT track the user slider like every other mode.
+
+                A user brightness of 0 is an explicit "off" and is never
+                raised. Applied in papillon_effects.c::brightness_floor_for_mode().
 
     endmenu
 
@@ -272,6 +337,114 @@ menu "Papillon Configuration"
                     Restores the old behaviour: TLS is still encrypted but the
                     server identity is not checked. Never ship this.
         endchoice
+
+    endmenu
+
+    menu "Day / night schedule"
+
+        config PAPILLON_NIGHT_SCHEDULE_ENABLE
+            bool "Let the butterfly sleep at night on its own clock"
+            default y
+            help
+                Enables the autonomous day/night scheduler (papillon_daynight.c).
+                The butterfly seeds a soft clock from the Unix epoch the mini
+                program pushes in the SET_SUN_TIMES (0x23) frame, decides from
+                the local sunrise/sunset times whether it is day or night, and
+                goes quiet at night after a period with no activity and no peer
+                attached. It wakes when a peer attaches or in the pre-dawn
+                window before sunrise.
+
+                When disabled the device behaves exactly as before this feature
+                existed: no sleep, no pre-dawn dimming.
+
+        config PAPILLON_PREDAWN_WAKE_MINUTES
+            int "Wake window before sunrise (minutes)"
+            default 60
+            range 0 240
+            depends on PAPILLON_NIGHT_SCHEDULE_ENABLE
+            help
+                How long before local sunrise the butterfly leaves the quiet
+                state on its own, so it is already awake and connectable when
+                the sunrise effect fires. 0 disables the pre-dawn wake: the
+                device then sleeps until the sunrise moment itself.
+
+        config PAPILLON_PREDAWN_MAX_BRIGHTNESS
+            int "Brightness ceiling while in the pre-dawn window (0-255)"
+            default 96
+            range 0 255
+            depends on PAPILLON_NIGHT_SCHEDULE_ENABLE
+            help
+                Ceiling on the effective brightness during the pre-dawn window,
+                so a device that wakes an hour early glows faintly instead of
+                running the full DEFAULT breathing level all night.
+
+                Same 0-255 domain as the BLE SET_BRIGHTNESS payload. The chain
+                is final_pwm = gamma[v] * B * cap / 255 / 255 with cap = 180
+                and gamma[v] = 91..255 across the DEFAULT breathing range, so:
+
+                    B = 96  ->  trough  9.5% PWM, peak 26.6% PWM  (~86 mA avg)
+                    B = 208 ->  trough 20.4% PWM, peak 57.3% PWM  (full DEFAULT)
+
+                This ceiling replaces the DEFAULT minimum-brightness floor for
+                the duration of the window - the two express opposite intents
+                and applying both would leave the floor winning. It is never
+                written back to runtime, so the phone's brightness slider is
+                unaffected. 0 disables the ceiling (pre-dawn looks like
+                daytime DEFAULT).
+
+        config PAPILLON_NIGHT_SLEEP_IDLE_MINUTES
+            int "Quiet minutes at night before going dark (0-1440)"
+            default 60
+            range 0 1440
+            depends on PAPILLON_NIGHT_SCHEDULE_ENABLE
+            help
+                How long the device must sit in the night phase with no
+                command, no state change and no peer attached before it turns
+                the LEDs off. The timer resets on any of those three, so this
+                is a continuous quiet period, not an accumulation.
+
+                Only the LEDs go off: the CPU and the BLE radio stay up so the
+                phone can still reach the device, and so esp_timer keeps
+                running, which is what keeps the soft clock accurate to a
+                couple of seconds a day. Set to 0 to go dark as soon as night
+                falls.
+
+        config PAPILLON_CLOCK_PERSIST_MINUTES
+            int "Clock snapshot write-back interval (minutes)"
+            default 15
+            range 1 240
+            help
+                The soft clock lives in RAM and advances from esp_timer, so it
+                is exact while the device is powered but is lost on a power
+                cycle. This is how often the current epoch is written back to
+                NVS, which bounds how far behind the restored clock can be
+                after a sudden power loss.
+
+                Frequent writes wear the NVS page; 15 minutes is 96 writes a
+                day, which is well within budget for the default partition and
+                keeps the worst-case cold-boot error at a quarter of an hour.
+
+        config PAPILLON_NIGHT_DEEP_SLEEP
+            bool "Also deep-sleep the chip (needs hardware this board lacks)"
+            default n
+            depends on PAPILLON_NIGHT_SCHEDULE_ENABLE
+            help
+                Put the ESP32-C3 into deep sleep instead of only turning the
+                LEDs off. Do not enable this on the current board:
+
+                  1. The board runs CONFIG_RTC_CLK_SRC_INT_RC - there is no
+                     external 32.768 kHz crystal, so the RTC timer that has to
+                     survive the sleep runs off an internal RC at roughly
+                     +/-5%. Over an 8-hour night that is tens of minutes of
+                     wakeup error, which is larger than the pre-dawn window it
+                     is supposed to hit.
+                  2. The radio is off for the whole sleep, so the mini program
+                     cannot reach the device at all until it wakes by itself.
+                     board_config.h defines no button or charge-detect GPIO,
+                     so there is no way for a user to wake it early.
+
+                Enable only after an external 32 kHz crystal is fitted and a
+                wake source exists.
 
     endmenu
 

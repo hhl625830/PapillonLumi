@@ -27,7 +27,7 @@
 | `miniprogram/pages/index/index.js` | 新增 `refreshLatestFromCloud(currentVersionCode)`：24h 缓存、`getFirmwareUrl` 云函数 `manifestOnly:true` 模式、不支持 wx.cloud 时静默回退 fallback、成功后 `syncSessionsToView` 触发 OTA 区刷新 | #6 |
 | `miniprogram/pages/index/index.js` | `onLoad` 初始化 `_latestFirmwareInfo / _latestFirmwareQueriedAt / _latestFirmwareInflight` | #6 |
 | `miniprogram/pages/index/index.js` | `ACK_STATUS_TEXT` 加 `0x06: '电量不足'`；更新注释说明语义边界（取代 0x05 借用的语义） | #10 |
-| `miniprogram/app.json` | `requiredPrivateInfos` 新增 `getConnectedWifi`（之前代码用了 `wx.getConnectedWifi()` 但没声明，审核被列为"敏感接口未声明"的常见被拒原因） | 审核合规 |
+| `miniprogram/app.json` | ~~`requiredPrivateInfos` 新增 `getConnectedWifi`~~ **（2026-09-14 更正：此说法有误，见 §3.4）** | 审核合规 |
 | `overview.md` | 本文档 | — |
 
 ## 3. 行为变化
@@ -101,7 +101,9 @@ ACK_STATUS_TEXT = {
 
 ### 3.4 审核合规补全（额外）
 
-`app.json` 加 `requiredPrivateInfos: ["getConnectedWifi"]`，对应 `fillCurrentWifi()` 里调用的 `wx.getConnectedWifi`。之前代码用此接口取手机当前 SSID 自动填进 OTA 输入框，但 `requiredPrivateInfos` 没声明，**属于"敏感接口未声明"，是审核被拒的高频原因**。
+> ⚠️ **2026-09-14 更正**：本节原先写「`app.json` 加 `requiredPrivateInfos: ["getConnectedWifi"]`」，**这是错的**。微信官方文档明确 `requiredPrivateInfos` 仅接受 8 个地理位置接口：`getFuzzyLocation` / `getLocation` / `onLocationChange` / `startLocationUpdate` / `startLocationUpdateBackground` / `chooseLocation` / `choosePoi` / `chooseAddress` —— **不含任何 Wi-Fi 接口**，写 Wi-Fi 会直接编译报错。`wx.getConnectedWifi`（`fillCurrentWifi()` 取手机当前 SSID）只要后台「接口设置」开通 + 运行时靠 `permission.scope.userLocation` 授权即可。
+
+`app.json` 现为 `requiredPrivateInfos: ["getFuzzyLocation"]`（**模糊**定位），用途是取用户所在地算日出日落。精确定位 `getLocation` 因灯具类目批不下来而弃用。授权 scope 是 `scope.userFuzzyLocation`；`permission.scope.userLocation`（desc = 读取手机当前连接的 Wi-Fi 名称，用于设备配网）仍保留给配网。
 
 > 蓝牙相关 API（`openBluetoothAdapter` / `startBluetoothDevicesDiscovery` 等）走「用户隐私保护指引」声明，不在 `requiredPrivateInfos` 字段内——后台「设置 → 接口设置」勾选蓝牙即可。
 

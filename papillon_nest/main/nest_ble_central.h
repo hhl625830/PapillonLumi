@@ -11,6 +11,11 @@ extern "C" {
 
 esp_err_t nest_ble_central_init(void);
 esp_err_t nest_ble_central_start_scan(void);
+
+/* BLE identity type (public / random) chosen on host sync. The provisioning
+ * advertiser needs it so the peripheral role answers on the same address as
+ * the central role. Valid only after sync; 0 (public) before that. */
+uint8_t nest_ble_central_own_addr_type(void);
 esp_err_t nest_ble_central_request_current_status(void);
 esp_err_t nest_ble_central_send_current_simple(nest_papillon_command_id_t id);
 esp_err_t nest_ble_central_set_current_brightness(uint8_t brightness);

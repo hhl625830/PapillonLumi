@@ -8,7 +8,22 @@ const ACK_UUID = '9f7d0004-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const DEVICE_INFO_UUID = '9f7d0005-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const WIFI_CRED_UUID = '9f7d0006-3d5a-4f6b-9f8d-8b6f3a2c0001'
 // 固件版本只读：[version_code u32 LE][major][minor][patch][build u16 LE][3 reserved]
+// version_code 是**发布号**（只在固件 --release 时递增），build 是每次构建都涨的
+// 构建序号。判新只比 version_code；build 仅供显示与定位具体产物。两者刻意不同源，
+// 所以同一台设备可能出现 build 比 code 大的情况，这是正常的。
 const FW_VERSION_UUID = '9f7d0007-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// ---------------------------------------------------------------------------
+// papillon_nest 终端（Phase 4）· 与蝴蝶同一个 UUID 家族，但序号段不重叠。
+// 终端只有一件事与小程序有交集：通过 BLE 配网。它不发 20 字节蝴蝶状态包、
+// 没有温湿度 / LED / OTA，所以走独立的服务和独立的页面。
+const NEST_PROV_SERVICE_UUID = '9f7d0010-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 凭据写入：[总长]SSID\0PASSWORD（分片）—— 字节格式与蝴蝶 WIFI_CRED_UUID 逐字节相同
+const NEST_PROV_CRED_UUID = '9f7d0011-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 配网状态（notify + read）：[state][flags][rssi][reserved]
+const NEST_PROV_STATUS_UUID = '9f7d0012-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 当前 SSID（read，UTF-8 变长）
+const NEST_PROV_SSID_UUID = '9f7d0013-3d5a-4f6b-9f8d-8b6f3a2c0001'
 
 // 设备按 phase3_3_ota.md 从 CONFIG_PAPILLON_OTA_URL 拉取固件；此处固件 URL 由
 // 后台在写入 NVS/构建时注入，小程序侧仅负责触发 0x19。latestVersion 优先从
@@ -20,11 +35,16 @@ const OTA_CMD = [0x19]
 const OTA_FALLBACK_LATEST_VERSION = '1.2.1'
 // 云端最新版本信息 24h 缓存时长。重连 BLE 时若缓存未过期，不重复查云端。
 const LATEST_FIRMWARE_CACHE_MS = 24 * 3600 * 1000
-// 单包内容字节数。MTU 23（默认）→ ATT 负载 20 字节，首片额外多带 1 字节 total 头；
-// 协商 MTU 247 后 Wi-Fi 凭据可一次性塞进单包，省去 8 次分片与 8 次连接事件。
-// 协商逻辑在 connectDevice 成功回调里通过 wx.setBLEMTU 发起。
-const WIFI_CRED_CHUNK_PAYLOAD = 15
-const WIFI_CRED_MAX_LEN = 128
+// Wi-Fi 凭据的字节格式 / 分片协议 / 密码长度规则，统一由 utils/wifi-cred.js 提供 ——
+// 电子蝴蝶与 papillon_nest 终端共用同一份（格式分叉会表现成「配网看着成功但连不上」）。
+// 单包内容字节数、上限等常量也随之下沉，本文件不再自带一份。
+const {
+  WIFI_CRED_MAX_LEN,
+  canSubmitWifi,
+  stringToUtf8Bytes,
+  encodeWifiCredentials,
+  chunkWifiCredentials
+} = require('../../utils/wifi-cred')
 // BLE MTU 协商目标：247 是 ATT 协议上限；固件端 NimBLE 已把 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU
 // 调到 247，协商成功时 Wi-Fi 凭据可 1 片下发，配网耗时从 ~1s 压到一次连接事件，
 // 射频开启时间显著缩短（同时降低 ESP32-C3 平均电流、减小与固件 OTA 期间的 RF 时分冲突）。
@@ -42,13 +62,34 @@ const SUN_TICK_MS = 60000
 const SUN_AUTO_TRIGGER_GRACE_MS = SUN_TICK_MS * 2
 const SUN_ARC_MIN_PERCENT = 10
 const SUN_ARC_MAX_PERCENT = 90
-// sunrise-sunset.org 经纬度默认上海。wx.cloud 未开通时走手动入口
+// sunrise-sunset.org 的兜底经纬度（上海）。仅在**定位不可用**时使用：
+// 模糊定位未开通 / 用户拒绝授权 / 基础库过低。界面会同时挂一行提示说明在按哪算。
 const SUN_DEFAULT_LOCATION = { name: '上海市', lat: 31.2304, lng: 121.4737 }
+// 模糊定位（wx.getFuzzyLocation）—— 用户在 2026-09-14 选定用它取所在地坐标。
+// 为什么不用 wx.getLocation：灯具/智能硬件类目在后台申请「精确位置」基本批不下来；
+// 模糊定位精度城市级（数 km），对日出日落（同城市差 <1 分钟）完全够用。
+// 之所以只声明而不在启动时调用：位置接口须在**用户主动触发**下申请，启动即弹会被审核拦。
+const SUN_GEO_CACHE_KEY = 'papillon_sun_geo'
+const SUN_GEO_TTL_MS = 12 * 3600 * 1000 // 12h：覆盖一天内的多次连接，隔天自然重新定位
+// 日志
+const LOG_MAX_LINES = 12
+// 提醒类日志的冷却时间：设备读数在阈值附近抖动时「提醒中 ⇄ 已就绪」会频繁跳变，
+// 一个冷却窗口内最多落一对提醒日志，避免 12 行日志被刷满。
+// 注意：就绪日志不受此冷却约束（一次连接只会发生一次），否则会被提醒对吞掉。
+// 5s 的含义：一对提醒落盘后 5s 内不再记新的提醒对，超过 5s 的真实「平息后再次超限」如实记下。
+// 状态包约 2s 一次，5s ≈ 跨过 2~3 个上报周期，足以滤掉同一轮抖动。
+// 权衡：若读数持续在阈值上反复横跳，最坏情况约 30s 写满 12 行日志。
+const ALERT_LOG_COOLDOWN_MS = 5000
 const SUN_CLOUD_FUNCTION_NAME = 'getSunTimes'
 
 // 城市名缓存：同一城市只逆地址解析一次，命中缓存就跳过高德逆地址解析（省每日配额）
 const SUN_CITY_CACHE_KEY = 'papillon_sun_city_cache'
 const SUN_CITY_CACHE_TOLERANCE_DEG = 0.25 // 约 28km 视作同一座城市——用户在整个城区内移动都不会再调高德
+
+// 城市名逆地址解析开关：现降级为「备用」——日出日落时间直接按手机所在地的经纬度获取，
+// 界面已不再展示城市名，故默认不再调用高德/腾讯逆地址解析（省每日配额）。
+// 若日后需要恢复城市名展示/解析，把 SUN_RESOLVE_CITY 改回 true 即可。
+const SUN_RESOLVE_CITY = false
 
 function getCachedSunCity(lat, lng) {
   try {
@@ -72,6 +113,235 @@ function setCachedSunCity(name, lat, lng) {
     wx.setStorageSync(SUN_CITY_CACHE_KEY, { name, lat, lng, ts: Date.now() })
   } catch (e) {
     // 写入失败不影响主流程
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 日出日落按「天 + 区域」缓存（2026-09-13）：
+//   一天之内、同一区域，无论连多少只蝴蝶都只请求一次云函数，其余全走本地缓存；
+//   隔天（dateKey 变化）或跨区域（超出容差）自动失效重取。
+//   容差沿用城市缓存的 0.25 度（≈28km）：在城区内移动不会重复请求。
+// ---------------------------------------------------------------------------
+const SUN_TIMES_CACHE_KEY = 'papillon_sun_times_cache'
+
+// 缓存分两个槽位：'today' 存当日时间（卡片显示用），'booking' 存「预约明日」的明日时间。
+// 分槽是为了让预约明日写入的明日时间不会覆盖今日缓存（今日缓存仍可命中）。
+function readSunCacheSlot(slot, dateKey, lat, lng) {
+  try {
+    const store = wx.getStorageSync(SUN_TIMES_CACHE_KEY)
+    if (!store || typeof store !== 'object' || Array.isArray(store)) {
+      return null
+    }
+    const cache = store[slot]
+    if (!cache || typeof cache !== 'object') {
+      return null
+    }
+    if (cache.dateKey !== dateKey) {
+      return null // 换日 → 失效
+    }
+    if (!cache.sunriseIso || !cache.sunsetIso) {
+      return null
+    }
+    const dLat = Math.abs(Number(cache.lat) - lat)
+    const dLng = Math.abs(Number(cache.lng) - lng)
+    if (!(dLat <= SUN_CITY_CACHE_TOLERANCE_DEG) || !(dLng <= SUN_CITY_CACHE_TOLERANCE_DEG)) {
+      return null // 跨区域 → 失效
+    }
+    return cache
+  } catch (e) {
+    return null
+  }
+}
+
+function writeSunCacheSlot(slot, payload) {
+  try {
+    const store = wx.getStorageSync(SUN_TIMES_CACHE_KEY)
+    const next = (store && typeof store === 'object' && !Array.isArray(store)) ? store : {}
+    next[slot] = payload
+    wx.setStorageSync(SUN_TIMES_CACHE_KEY, next)
+  } catch (e) {
+    // 写入失败不影响主流程
+  }
+}
+
+function readCachedSunTimes(dateKey, lat, lng) {
+  return readSunCacheSlot('today', dateKey, lat, lng)
+}
+
+function writeCachedSunTimes(payload) {
+  writeSunCacheSlot('today', payload)
+}
+
+function readCachedBookingTimes(dateKey, lat, lng) {
+  return readSunCacheSlot('booking', dateKey, lat, lng)
+}
+
+function writeCachedBookingTimes(payload) {
+  writeSunCacheSlot('booking', payload)
+}
+
+// ---------------------------------------------------------------------------
+// 「最后一次成功下发给蝴蝶的时刻」缓存（2026-09-16）
+//   'today' / 'booking' 两个槽位都带 dateKey 与经纬度校验，隔天或换城市就失效。
+//   但时钟校准不能受这个限制：蝴蝶每次连上都要拿到 epoch，而此时很可能
+//   · 用户没授权定位 → 拿不到经纬度 → 两个槽位都读不出来
+//   · 云函数没部署 / 没网络 → 当天缓存尚未写入
+//   所以单独存一份不带任何校验的 lastKnown：哪怕过期一天，也比"连时钟都不发"
+//   强——固件对 0x23 的处理是「时刻变了才重排日程，epoch 每次都前进校准」，
+//   拿旧时刻配新 epoch 是安全组合。
+// ---------------------------------------------------------------------------
+function readLastKnownSunTimes() {
+  try {
+    const store = wx.getStorageSync(SUN_TIMES_CACHE_KEY)
+    if (!store || typeof store !== 'object' || Array.isArray(store)) {
+      return null
+    }
+    const cache = store.lastKnown
+    if (!cache || typeof cache !== 'object' || !cache.sunriseIso || !cache.sunsetIso) {
+      return null
+    }
+    return cache
+  } catch (e) {
+    return null
+  }
+}
+
+function writeLastKnownSunTimes(payload) {
+  try {
+    const store = wx.getStorageSync(SUN_TIMES_CACHE_KEY)
+    const next = (store && typeof store === 'object' && !Array.isArray(store)) ? store : {}
+    next.lastKnown = {
+      sunriseIso: payload.sunriseIso,
+      sunsetIso: payload.sunsetIso,
+      ts: payload.ts || Date.now()
+    }
+    wx.setStorageSync(SUN_TIMES_CACHE_KEY, next)
+  } catch (e) {
+    // 写入失败不影响主流程
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 模糊定位坐标缓存与申请（2026-09-14）
+//   ignoreTtl=true 用于**降级**：授权被拒 / 定位失败时宁可用稍旧的坐标，
+//   也别退回默认城市（默认城市可能差上千公里，日出日落会明显错）。
+// ---------------------------------------------------------------------------
+function readCachedGeo(ignoreTtl) {
+  try {
+    const cache = wx.getStorageSync(SUN_GEO_CACHE_KEY)
+    if (!cache || typeof cache !== 'object') {
+      return null
+    }
+    const lat = Number(cache.lat)
+    const lng = Number(cache.lng)
+    const ts = Number(cache.ts)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(ts)) {
+      return null
+    }
+    if (!ignoreTtl && Date.now() - ts > SUN_GEO_TTL_MS) {
+      return null
+    }
+    return { lat, lng, ts }
+  } catch (e) {
+    return null
+  }
+}
+
+function writeCachedGeo(lat, lng) {
+  try {
+    wx.setStorageSync(SUN_GEO_CACHE_KEY, { lat, lng, ts: Date.now() })
+  } catch (e) {
+    // 写入失败不影响主流程
+  }
+}
+
+// 读 scope.userFuzzyLocation 的授权态：granted / denied / unasked。
+// 区分「没问过」与「明确拒绝」很关键：没问过可以在用户手势内弹窗，
+// 明确拒绝后调用只会立刻失败，必须先走 wx.openSetting 引导。
+function getLocationAuthState() {
+  return new Promise(resolve => {
+    if (typeof wx === 'undefined' || typeof wx.getSetting !== 'function') {
+      resolve('unasked')
+      return
+    }
+    wx.getSetting({
+      success: res => {
+        const setting = res && res.authSetting ? res.authSetting['scope.userFuzzyLocation'] : undefined
+        if (setting === true) {
+          resolve('granted')
+          return
+        }
+        resolve(setting === false ? 'denied' : 'unasked')
+      },
+      fail: () => resolve('unasked')
+    })
+  })
+}
+
+function requestFuzzyLocation() {
+  return new Promise((resolve, reject) => {
+    if (typeof wx === 'undefined' || typeof wx.getFuzzyLocation !== 'function') {
+      reject({ errMsg: '当前基础库不支持模糊定位', reason: 'unsupported' })
+      return
+    }
+    wx.getFuzzyLocation({
+      // 取 wgs84：消费方 sunrise-sunset.org 要的就是 WGS84。
+      // （若日后恢复城市名逆地址解析，高德要 gcj02 —— 届时两者差 ~500m，对日出日落无影响。）
+      type: 'wgs84',
+      success: res => {
+        const lat = Number(res && res.latitude)
+        const lng = Number(res && res.longitude)
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+          reject({ errMsg: '定位返回坐标无效', reason: 'bad_coord' })
+          return
+        }
+        resolve({ lat, lng })
+      },
+      fail: err => {
+        const raw = (err && (err.errMsg || err.message)) || '定位失败'
+        reject({ errMsg: raw, reason: classifyLocationError(raw), raw })
+      }
+    })
+  })
+}
+
+// 错误归类只按 errMsg 关键字，不赌具体 errno —— 各基础库版本的码值不稳定。
+function classifyLocationError(raw) {
+  const text = String(raw || '')
+  if (/auth deny|authorize:fail|permission denied|user deny/i.test(text)) {
+    return 'denied'
+  }
+  if (/requiredPrivateInfos/i.test(text)) {
+    return 'undeclared'
+  }
+  if (/not authorized|is not authorized|no permission|接口权限|600001/i.test(text)) {
+    return 'not_opened'
+  }
+  if (/system permission|gps|定位服务|system denied/i.test(text)) {
+    return 'system_denied'
+  }
+  if (/unsupported|not supported|not a function/i.test(text)) {
+    return 'unsupported'
+  }
+  return 'fail'
+}
+
+function locationErrorText(reason, raw) {
+  switch (reason) {
+    case 'denied':
+      return '未获得定位授权'
+    case 'undeclared':
+      return '未声明模糊定位接口'
+    case 'not_opened':
+      return '后台未开通模糊定位接口'
+    case 'system_denied':
+      return '手机定位服务未开启'
+    case 'unsupported':
+      return '当前微信版本不支持模糊定位'
+    case 'bad_coord':
+      return '定位返回坐标无效'
+    default:
+      return '定位失败'
   }
 }
 
@@ -171,6 +441,85 @@ function sceneDot(name, css) {
   return { name, css }
 }
 
+// ============================================================================
+// 02 BUTTERFLY · 蝶身光感（运行时按状态给辉光的颜色 / 强度）
+// ----------------------------------------------------------------------------
+// 沿革（重要，别再走回头路）：
+//   2026-09-12 定稿过「标本内部透光」方案 —— butterfly-specimen.png（黑墨外轮廓 +
+//     暖白雾化内壳，36KB，与 prism 共用 800×729 裁切框）+ butterfly-prism.png
+//     （多色玻璃光斑，四翼区各 3 大 + 6 中 + 10 小，145KB）。两份贴图的蝶体几何都由
+//     papillon.svg「多源泛洪取外部」反推（该 SVG 无填充区域，1592 条子路径只有 71 条
+//     闭合，不能靠 polygon 填充）。
+//   2026-09-15：02 由「静态标本图版」改为「银蝶飞入 → 落定显形为彩蝶 → 飞离」的循环场景
+//     （见 index.wxml 的 .butterfly-scene），上面两张贴图**退出 02**。
+// 为什么光不能沿用 prism：光斑是沿**标本翅膀形状**烘焙的，而 02 现在落定的是一只
+//   照片级 3/4 视角的彩蝶（butterfly-color.png），几何与视角都不同，叠上去必然错位；
+//   银蝶剪影（butterfly-silver.png）更是另一套轮廓。所以光改为**形状无关的径向辉光**。
+// 光的语义原样保住（这是「蝶 + 光」的产品内核，不能因为换素材而丢）：
+//   · 色相按 mode 走 —— 原来是四档贴图都指向同一张多色图，色相其实分不开；
+//     改成径向渐变后**色相终于能按 mode 分**了。四个颜色写在 WXSS 的 .glow-* 里，
+//     本文件只负责把 variant 拼成类名（'glow-' + variant）。
+//   · 强度 = lightBase = brightness/255（外层 .butterfly-aura 的 opacity）。
+//   · 温湿度告警强制朱砂（variant 直接给 vermilion），且不受亮度影响。
+// 零素材、零包体：辉光是 CSS radial-gradient，不再需要任何图片文件。
+// ⚠️ 命名注意：不要叫 butterfly-glow —— WXSS 里已有 @keyframes butterfly-glow
+//    （封面小蝴蝶标记的发光动画，跟这里是两个东西），同名会让后人困惑。
+// TODO(待清): butterfly-line.png(237KB) / butterfly-light-{core,amber,moss,vermilion}.png
+//   (~348KB) / butterfly-ink.png(11KB) 早已无引用；本次又新增 butterfly-specimen.png(36KB)
+//   与 butterfly-prism.png(145KB) 两份无引用素材（原图备份在 backup_assets_20260915/）。
+//   真机验证飞行场景 OK 后一并清理，可回收约 780KB。
+// ============================================================================
+const BUTTERFLY_LIGHT_BY_MODE = {
+  0: '',            // 全灭：不亮
+  1: 'core',        // 全亮
+  2: 'amber',       // 逐颗扫描
+  3: 'amber',       // 彩虹
+  4: 'amber',       // 演示
+  5: 'core',        // 九星呼吸
+  16: 'amber',      // 日出
+  17: 'amber',      // 日落
+  20: 'moss',       // 海洋水母
+  21: 'moss',       // 极光漫游
+  22: 'vermilion'   // 流星回响
+}
+const BUTTERFLY_LIGHT_ALERT = 'vermilion'
+const BUTTERFLY_LIGHT_DEFAULT = 'amber'
+// 2026-09-15 删：BUTTERFLY_NAME('Papillon') 只喂 butterflyStage.specimenName，
+// 而它渲染出来的那一行与 02 的 section-latin「Papilio luminis · 暖光」几乎同名、
+// 且紧挨着，读成重复。该行已从 index.wxml 移除，常量与 specimenName 字段一并去掉。
+
+// 该 mode 对应哪一档光感；0（全灭）返回空串 = 不亮
+function butterflyLightVariant(mode, alertsActive) {
+  if (alertsActive) {
+    return BUTTERFLY_LIGHT_ALERT
+  }
+  const numeric = Number(mode)
+  if (Object.prototype.hasOwnProperty.call(BUTTERFLY_LIGHT_BY_MODE, numeric)) {
+    return BUTTERFLY_LIGHT_BY_MODE[numeric]
+  }
+  // 行星 6–14 以及任何未知 mode 都落到暖光
+  return BUTTERFLY_LIGHT_DEFAULT
+}
+
+// 该档光感对应的辉光类名。颜色值本身写在 WXSS 的 .glow-* 里（那里 rpx 才会被编译），
+// 这里只负责拼类名 —— 所以别在这边再维护一份 RGB，两边迟早会漂。
+// variant 为空串（mode 0 = 全灭）时返回空类名：没有类就没有 background-image，一点光都不给。
+function butterflyGlowClass(variant) {
+  return variant ? 'glow-' + variant : ''
+}
+
+// 标本号：取设备标识末 6 位十六进制，格式化为 XXXX-XX。
+// iOS 给的是系统 UUID、Android 给的是 MAC，两者都能取出稳定后缀；
+// 取不到就返回空串，界面不显示标本号（不把整串 UUID 当标本号摊在首页）。
+function butterflySpecimenNo(rawId) {
+  const hex = String(rawId || '').replace(/[^0-9a-f]/gi, '')
+  if (hex.length < 6) {
+    return ''
+  }
+  const tail = hex.slice(-6).toUpperCase()
+  return `${tail.slice(0, 4)}-${tail.slice(4)}`
+}
+
 function planetIconPath(slug) {
   return `/assets/assets_planet_backup/planet_${slug}.png`
 }
@@ -251,160 +600,6 @@ const DEFAULT_FRAME_MS = 80
 const JELLYFISH_FRAME_MS = 90
 const AURORA_FRAME_MS = 100
 const METEOR_FRAME_MS = 70
-
-// AURORA_WANDER V2 复刻（与固件 render_aurora_wander_frame() 对齐）
-//   60s 无缝循环：12 个色相/亮度/光带关键帧 + 7 锚点亮度包络 + 10s 呼吸
-//   + 双频扰动 + 12s sway + 暖色窗左右错相。空间表 (r,y,zone) 与固件
-//   s_aurora_wing_pos[] 一致；buffer index = UI index（PCB 编号图已确认
-//   串联顺序 = L1..L12 / R1..R12）。
-const AURORA_WANDER_DURATION_MS = 60000
-const AURORA_WANDER_PHASE_MS = 700          // 右翼滞后 0.7s
-const AURORA_WANDER_WASH_Q8 = 90            // 光带外圈基础亮度 / 峰值亮度 = 35%
-const AURORA_WANDER_BAND_MIN = 140          // 光带最小峰值（gamma 2.2 + 48-cap 后 count=12/48 ≈ PWM 25%，肉眼可见的下限）
-const AURORA_WANDER_FRONT_RATIO = 2 / 5     // 前缘半宽 = width × 2/5
-const AURORA_WANDER_TAIL_RATIO = 6 / 5      // 尾缘半宽 = width × 6/5（拖尾）
-const AURORA_WANDER_BREATH_MS = 10000
-const AURORA_WANDER_BREATH_PCT = 4
-const AURORA_WANDER_JA_MS = 2400
-const AURORA_WANDER_JB_MS = 3750
-const AURORA_WANDER_JITTER_PCT = 2.5
-const AURORA_WANDER_SWAY_MS = 12000
-const AURORA_WANDER_SWAY_PCT = 6
-const AURORA_WANDER_SWAY_HUE_DEG = 9
-const AURORA_WANDER_WARM_HUE_DEG = 18
-
-// 12 个 Spatial ID 的 (r,y,zone)。zone 位掩码决定到达延迟（CENTER 先、OUTER 后）。
-const AURORA_WANDER_LED_POS = [
-  { r: 8,   y: 110, zone: 0x01 }, // L1  / R1   body
-  { r: 62,  y: 60,  zone: 0x06 }, // L2  / R2   inner-low
-  { r: 118, y: 25,  zone: 0x0C }, // L3  / R3   middle-low outer
-  { r: 175, y: 0,   zone: 0x08 }, // L4  / R4   outer-most-down
-  { r: 145, y: 50,  zone: 0x0E }, // L5  / R5   inner-middle low
-  { r: 100, y: 95,  zone: 0x06 }, // L6  / R6   inner mid
-  { r: 165, y: 160, zone: 0x0C }, // L7  / R7   middle-up outer
-  { r: 205, y: 215, zone: 0x08 }, // L8  / R8   outer-upper
-  { r: 255, y: 255, zone: 0x08 }, // L9  / R9   outer-most-up
-  { r: 130, y: 230, zone: 0x02 }, // L10 / R10  inner upper
-  { r: 80,  y: 175, zone: 0x02 }, // L11 / R11  inner middle up
-  { r: 58,  y: 120, zone: 0x02 }, // L12 / R12  inner middle
-]
-
-const AURORA_WANDER_ZONE_DELAY_MS = [0, 120, 260, 420]  // CENTER / INNER / MIDDLE / OUTER
-
-// 12 个关键帧：t_ms, hue_unwrap_deg, sat, val, peak_r, width_r, gain_q8, dir(±1)
-//   hue_unwrap = 展开值：跨 0° 的色相存为负数，mod 360 后即真色相。
-//   末帧 t=60000 与首帧 t=0 在所有维度上对齐 → 无缝循环。
-const AURORA_WANDER_KEYS = [
-  { t: 0,     hue: 218, sat: 219, val: 170, peak: 10,  width: 50,  gain: 90,  dir:  1 },
-  { t: 8000,  hue: 222, sat: 174, val: 199, peak: 75,  width: 85,  gain: 140, dir:  1 },
-  { t: 18000, hue: 190, sat: 255, val: 239, peak: 205, width: 120, gain: 185, dir:  1 },
-  { t: 28000, hue: 145, sat: 179, val: 236, peak: 245, width: 150, gain: 225, dir:  1 },
-  { t: 33000, hue: 78,  sat: 153, val: 243, peak: 200, width: 255, gain: 255, dir: -1 },
-  { t: 38000, hue: 42,  sat: 153, val: 255, peak: 165, width: 255, gain: 250, dir: -1 },
-  { t: 43000, hue: 21,  sat: 179, val: 255, peak: 185, width: 225, gain: 235, dir:  1 },
-  { t: 48000, hue: 341, sat: 148, val: 255, peak: 225, width: 185, gain: 200, dir:  1 },
-  { t: 52000, hue: 292, sat: 180, val: 249, peak: 150, width: 150, gain: 170, dir: -1 },
-  { t: 56000, hue: 229, sat: 144, val: 247, peak: 90,  width: 115, gain: 130, dir: -1 },
-  { t: 58000, hue: 222, sat: 174, val: 199, peak: 40,  width: 80,  gain: 95,  dir: -1 },
-  { t: 60000, hue: 218, sat: 219, val: 170, peak: 10,  width: 50,  gain: 90,  dir:  1 }
-]
-
-// 7 个亮度环境锚点（0..255）：苏醒 / 流动 / 青绿 / 高潮 / 暖色 / 紫漫游 / 回归
-const AURORA_WANDER_ENV = [
-  { t: 0,     v: 26  },
-  { t: 8000,  v: 77  },
-  { t: 18000, v: 140 },
-  { t: 28000, v: 191 },
-  { t: 38000, v: 230 },
-  { t: 48000, v: 204 },
-  { t: 56000, v: 115 },
-  { t: 60000, v: 26  }
-]
-
-function auroraWanderSample(tMs) {
-  let k = 0
-  while (k < AURORA_WANDER_KEYS.length - 1 && tMs >= AURORA_WANDER_KEYS[k + 1].t) k++
-  const a = AURORA_WANDER_KEYS[k]
-  const b = AURORA_WANDER_KEYS[k + 1] || a
-  const span = b.t - a.t
-  const f = span > 0 ? Math.max(0, Math.min(1, (tMs - a.t) / span)) : 0
-  return {
-    hue:   a.hue   + (b.hue   - a.hue)   * f,
-    sat:   a.sat   + (b.sat   - a.sat)   * f,
-    val:   a.val   + (b.val   - a.val)   * f,
-    peak:  a.peak  + (b.peak  - a.peak)  * f,
-    width: a.width + (b.width - a.width) * f,
-    gain:  a.gain  + (b.gain  - a.gain)  * f,
-    dir:   (f < 0.5 ? a.dir : b.dir)
-  }
-}
-
-function auroraWanderEnv(tMs) {
-  let k = 0
-  while (k < AURORA_WANDER_ENV.length - 1 && tMs >= AURORA_WANDER_ENV[k + 1].t) k++
-  const a = AURORA_WANDER_ENV[k]
-  const b = AURORA_WANDER_ENV[k + 1] || a
-  const span = b.t - a.t
-  const f = span > 0 ? Math.max(0, Math.min(1, (tMs - a.t) / span)) : 0
-  return a.v + (b.v - a.v) * f
-}
-
-function auroraWanderBand(r, peak, width, dir) {
-  const signed = (r - peak) * dir
-  const abs = Math.abs(signed)
-  const half = signed >= 0 ? width * AURORA_WANDER_FRONT_RATIO : width * AURORA_WANDER_TAIL_RATIO
-  if (half <= 0 || abs >= half) return 0
-  // cos(π/2 · d/half)，中心 1 → 边缘 0
-  return Math.cos((Math.PI / 2) * abs / half)
-}
-
-function auroraWanderLedValue(side, uiIndex, tMs) {
-  const pos = AURORA_WANDER_LED_POS[uiIndex]
-  const r = pos.r
-  const y = pos.y
-  const zone = pos.zone
-  const rank = (zone & 0x01) ? 0 : (zone & 0x02) ? 1 : (zone & 0x04) ? 2 : 3
-  const zoneDelay = AURORA_WANDER_ZONE_DELAY_MS[rank]
-
-  // 该 LED 的局部时间（中心先亮、外翼后亮）
-  const localT = ((tMs - zoneDelay) % AURORA_WANDER_DURATION_MS + AURORA_WANDER_DURATION_MS) % AURORA_WANDER_DURATION_MS
-  const key = auroraWanderSample(localT)
-
-  // 翼级时间：右翼滞后 0.7s
-  const wingT = side === 'A' ? tMs : (tMs + AURORA_WANDER_DURATION_MS - AURORA_WANDER_PHASE_MS) % AURORA_WANDER_DURATION_MS
-  const env = auroraWanderEnv(wingT)
-
-  // 光带包络
-  const band = auroraWanderBand(r, key.peak, key.width, key.dir)
-
-  // 综合 V：色标 × 包络 × 光带增益 → 峰值；峰值下限避免暗场全黑
-  let peakV = key.val * env / 255
-  peakV = peakV * (256 + key.gain) / 256
-  peakV = Math.max(AURORA_WANDER_BAND_MIN, Math.min(255, peakV))
-  const wash = peakV * AURORA_WANDER_WASH_Q8 / 256
-  let v = wash + (peakV - wash) * band
-
-  // 呼吸 10s ±4%
-  const breath = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_BREATH_MS) / AURORA_WANDER_BREATH_MS)
-  v = v * (1 + breath * (AURORA_WANDER_BREATH_PCT / 100))
-
-  // 双频扰动 ≈±2.5%
-  const j1 = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_JA_MS) / AURORA_WANDER_JA_MS + uiIndex * 0.57)
-  const j2 = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_JB_MS) / AURORA_WANDER_JB_MS + uiIndex * 0.94)
-  v = v * (1 + (j1 + j2) * 0.5 * (AURORA_WANDER_JITTER_PCT / 100))
-
-  // SWAY 12s ±6%（驱动 V 微抖 + hue 漂移）
-  const sway = Math.sin(2 * Math.PI * (wingT % AURORA_WANDER_SWAY_MS) / AURORA_WANDER_SWAY_MS + y * 0.0069)
-  v = v * (1 + sway * (AURORA_WANDER_SWAY_PCT / 100))
-
-  return {
-    v: Math.min(255, Math.max(0, v)),
-    hue: key.hue + sway * AURORA_WANDER_SWAY_HUE_DEG + (j1 + j2) * 0.5 * 1.5,
-    sat: key.sat,
-    sway,
-    wingT
-  }
-}
 const DEFAULT_BREATH_FRAMES = 96
 const DEFAULT_BREATH_HALF_FRAMES = DEFAULT_BREATH_FRAMES / 2
 const DEFAULT_BREATH_MIN_VALUE = 10
@@ -414,8 +609,22 @@ const COLOR_WHEEL_MARKER_RADIUS_PERCENT = 44
 const COLOR_WHEEL_CENTER_RADIUS_RATIO = 0.42
 const BRIGHTNESS_RING_MARKER_RADIUS_PERCENT = 45
 const PREVIEW_LED_MIN_VISIBLE_CHANNEL = 150
+// 温湿度档位边界（唯一来源，V2.0_design_tokens.md §2.6）：图标切图 + tier 标签 + 告警点共用
+// 温度 4 档：<=16 Cold · 16–26 Comfort · 26–30 Warm · >=30 Hot
+// 湿度 3 档：<40 Dry · 40–65 Comfort · >65 Humid
+const TEMPERATURE_COLD_C = 16
+const TEMPERATURE_WARM_C = 26
 const TEMPERATURE_WARNING_C = 30
-const HUMIDITY_WARNING_PERCENT = 60
+const HUMIDITY_DRY_PERCENT = 40
+const HUMIDITY_WARNING_PERCENT = 65
+
+// 状态包第 0 字节（协议版本）从 4 起，固件才理解两件新事：
+//   · flags BIT7 = 夜间休眠
+//   · 0x23 的 00:00/00:00 = 时刻省略，只校时钟
+// 老固件会把 00:00/00:00 当成"日出 = 日落 = 午夜"放行 —— 结果是每天
+// 00:00~00:02 命中，半夜放一次日出。所以「时刻省略」帧必须按版本门禁，
+// 版本未知时也绝不能发（保守优先：宁可这次不校时钟，也不能配个假时刻）。
+const SUN_CLOCK_ONLY_STATUS_VERSION = 4
 
 const STATUS_FLAGS = {
   sensorAvailable: 0x01,
@@ -424,7 +633,11 @@ const STATUS_FLAGS = {
   notifyEnabled: 0x08,
   filterReady: 0x10,
   temperatureWarning: 0x20,
-  humidityWarning: 0x40
+  humidityWarning: 0x40,
+  // 状态标志字节最后一位。固件 V45 昼夜作息：夜间静置满 1 小时后灭灯待机，
+  // 期间 BLE 仍在线、手机随时可连，连上即苏醒。老固件该位恒 0，按未知位
+  // 忽略即可，行为不变。
+  nightAsleep: 0x80
 }
 
 const ENV_ALERT_FLAGS = {
@@ -505,11 +718,6 @@ const BOARD_LED_POSITIONS = {
   ]
 }
 
-const BLUE_LED_POSITIONS = [
-  { id: 'D3', x: 43.6, y: 19.1, rotation: 0 },
-  { id: 'D4', x: 56.4, y: 19.1, rotation: 180 }
-]
-
 function normalizeUuid(uuid) {
   return (uuid || '').toLowerCase()
 }
@@ -577,11 +785,14 @@ function temperatureStateText(value, ready) {
   if (!ready || !Number.isFinite(value)) {
     return '等待'
   }
-  if (value < 18) {
+  if (value <= TEMPERATURE_COLD_C) {
     return '偏冷'
   }
   if (value >= TEMPERATURE_WARNING_C) {
     return '高温'
+  }
+  if (value > TEMPERATURE_WARM_C) {
+    return '偏暖'
   }
   return '舒适'
 }
@@ -590,10 +801,13 @@ function temperatureStateTone(value, ready) {
   if (!ready || !Number.isFinite(value)) {
     return 'waiting'
   }
-  if (value < 18) {
+  if (value <= TEMPERATURE_COLD_C) {
     return 'cold'
   }
   if (value >= TEMPERATURE_WARNING_C) {
+    return 'hot'
+  }
+  if (value > TEMPERATURE_WARM_C) {
     return 'warm'
   }
   return 'comfort'
@@ -603,10 +817,10 @@ function humidityStateText(value, ready) {
   if (!ready || !Number.isFinite(value)) {
     return '等待'
   }
-  if (value < 40) {
+  if (value < HUMIDITY_DRY_PERCENT) {
     return '偏干'
   }
-  if (value >= HUMIDITY_WARNING_PERCENT) {
+  if (value > HUMIDITY_WARNING_PERCENT) {
     return '高湿'
   }
   return '舒适'
@@ -616,41 +830,46 @@ function humidityStateTone(value, ready) {
   if (!ready || !Number.isFinite(value)) {
     return 'waiting'
   }
-  if (value < 40) {
+  if (value < HUMIDITY_DRY_PERCENT) {
     return 'dry'
   }
-  if (value >= HUMIDITY_WARNING_PERCENT) {
-    return 'wet'
+  if (value > HUMIDITY_WARNING_PERCENT) {
+    return 'humid'
   }
   return 'comfort'
 }
 
-// 湿度档位映射到图标色彩变体：normal 薄荷（舒适）、cool 深紫蓝（偏低/偏干）、warm 珊瑚（偏高/警告）
-function humidityIconTier(value, ready) {
-  if (!ready || !Number.isFinite(value)) {
-    return 'normal'
-  }
-  if (value < 40) {
-    return 'cool'
-  }
-  if (value >= 70) {
-    return 'warm'
-  }
-  return 'normal'
+// tier 拉丁标签：由 tone 派生（单一档位源，不另开阈值表）。
+// 未读数用 em dash，图鉴里表示「本格无记录」，不新造词、不撒谎。
+// ⚠️ 2026-09-15（用户定）：值是**首字母大写**（Cold/Comfort/Warm/Hot/Dry/Humid），
+//    与 02 的 Specimen No.、07 的 Sunset/Sunrise 同一套「图版标注」语汇 ——
+//    全大写读起来像技术标志，首字母大写才像图鉴上的普通名词。
+//    这里只改**显示文本**；逻辑侧一律认 `tone`（小写 cold/comfort/…），
+//    所以改大小写不影响任何判断。同时 `.env-readout-tier-text` 的
+//    `text-transform: uppercase` 必须删掉，否则样式会把文字又顶成全大写。
+const READING_TIER_TEXT = {
+  cold: 'Cold',
+  comfort: 'Comfort',
+  warm: 'Warm',
+  hot: 'Hot',
+  dry: 'Dry',
+  humid: 'Humid',
+  waiting: '—'
 }
 
-function temperatureIconTier(value, ready) {
-  if (!ready || !Number.isFinite(value)) {
-    return 'normal'
-  }
-  if (value < 18) {
-    return 'cold'
-  }
-  if (value > 26) {
-    return 'warm'
-  }
-  return 'normal'
+function readingTierText(tone) {
+  return READING_TIER_TEXT[tone] || READING_TIER_TEXT.waiting
 }
+
+// 05 ENVIRONMENT 读数（V2.0_design_tokens.md §2.6 tier + §5.7 Readout，2026-09-13 按冻结稿落地）：
+// tone 是唯一档位源 —— 图标切图（assets/icons/{temperature,humidity}-{tone}.svg）、
+// tier 拉丁标签、tier 方点、告警线全部从它派生，不再各写一套阈值
+// （历史 bug：图标档用 18/26、感受词用 18/30，两套漂移）。
+// 变色点 = 档位边界（温度 16/26/30°C，湿度 40/65%），不会出现"图标已变色却没告警"的错位。
+// 素材色 = V2 令牌（icon fill 已固化，换皮不用改 JS）：
+//   waiting ink-32 #ABA393 · cold ink-48 #898275 · comfort moss #66755A ·
+//   warm/dry ochre #C28A3B · hot vermilion #B5394A · humid ink-80 #453F38
+// 全部是为 PAPER 底设计的墨/赭/苔色，不引入蓝、不引入青色。
 
 function environmentStateText(temperatureText, humidityText, ready) {
   if (!ready) {
@@ -914,27 +1133,15 @@ function jellyfishLedState(side, index, frame, brightness) {
   return { color: scaleRgb(color, brightness), active: true }
 }
 
-// 极光漫游（mode 21 / command 0x21）—— AURORA_WANDER V2 复刻
-// 设计：60s 无缝循环；按 L1~L12 / R1~R12 空间映射驱动；
-//   12 个关键帧（色相/亮度/光带中心/光带宽度/光带增益/流动方向）
-//   + 7 锚点亮度包络 + 4 段 zone delay（CENTER 先、OUTER 后）
-//   + 暖色窗（38~48s）左右翼色相错相。
-//   详细参数与固件 main/papillon_effects.c 的 s_aurora_wander_* 表对齐。
 function auroraLedState(side, index, frame, brightness) {
-  const tMs = frame * AURORA_FRAME_MS
-  const led = auroraWanderLedValue(side, index, tMs)
-  let hue = led.hue
-
-  // 暖色窗 38~48s：左右翼色相错相（升余弦曲线 ±AURORA_WANDER_WARM_HUE_DEG）
-  if (led.wingT >= 38000 && led.wingT <= 48000) {
-    const wp = (led.wingT - 38000) / 10000
-    const warm = (1 - Math.cos(Math.PI * wp)) / 2 * AURORA_WANDER_WARM_HUE_DEG
-    hue += side === 'A' ? warm : -warm
-  }
-  hue = ((hue % 360) + 360) % 360
-
-  const color = hsvToRgb(hue, Math.max(0, Math.min(100, led.sat * 100 / 255)), led.v * 100 / 255)
-  return { color: scaleRgb(color, brightness), active: true }
+  const sideIndex = side === 'A' ? index : LED_COUNT_PER_WING - index
+  const wave = triangleWave(frame + sideIndex * 13, 72)
+  const breath = triangleWave(frame, 128)
+  const value = 3 + breath * 6 / 255 + wave * 19 / 255
+  const hue = side === 'A'
+    ? 142 + ((Math.floor(frame / 4) + index * 10) % 92)
+    : 158 + ((Math.floor(frame / 5) + sideIndex * 10) % 82)
+  return { color: scaleRgb(hsvToRgb(hue, 100, value), brightness), active: true }
 }
 
 function meteorLedState(side, index, frame, brightness) {
@@ -1044,14 +1251,6 @@ function touchPointFromEvent(event) {
   }
 }
 
-function blueLedStyle(position) {
-  return [
-    `left:${position.x}%`,
-    `top:${position.y}%`,
-    `transform:rotate(${position.rotation || 0}deg)`
-  ].join(';')
-}
-
 function frameFromElapsed(startedAt, frameMs) {
   const now = Date.now()
   const start = Number(startedAt) || now
@@ -1084,11 +1283,14 @@ function createDefaultOtaState() {
     unsupported: false,
     busy: false,
     state: 'idle',
-    ssid: '',
-    password: '',
-    passwordVisible: false,
-    firmwareUrl: '',
-    firmwareUrlDisplay: '设备内置升级地址，无需填写',
+    // 章头两态：headLive=有可用更新（整行反白）；canExpand=可展开下拉。
+    // 两者都由 outdated / busy 派生，见 buildOtaViewState。
+    headLive: false,
+    canExpand: false,
+    // 凭据就绪 = NVS 已存（上次升级存过）或本次已下发到 BLE 缓冲。
+    // 就绪时 update 只发 0x19，不需要再走配网。
+    directUpgrade: false,
+    canSubmit: false,
     // latestVersion 显示用字符串：默认填 fallback，每次 buildOtaViewState 会按云端
     // 缓存覆盖。云端不可达且缓存空时一直保持 fallback 不变。
     latestVersion: OTA_FALLBACK_LATEST_VERSION,
@@ -1105,12 +1307,29 @@ function createDefaultOtaState() {
   }
 }
 
+// Wi-Fi 配置（08 章独立折叠区）视图状态。
+// 2026-09-13 从 ota 状态里拆出来：配网是 OTA 的上游能力，不是 OTA 的一部分。
+// 草稿（ssid/password）来自 this._wifiInput，设备侧事实来自 session.flags。
+function createDefaultWifiState() {
+  return {
+    ssid: '',
+    password: '',
+    passwordVisible: false,
+    statusText: '未配置',
+    statusTone: 'idle',
+    canSubmit: false,
+    // 凭据就绪：设备已存 NVS 或本次已下发（update 可直接点）
+    credReady: false,
+    busy: false,
+    errorText: ''
+  }
+}
+
 function createDefaultSunState() {
   return {
     lat: String(SUN_DEFAULT_LOCATION.lat),
     lng: String(SUN_DEFAULT_LOCATION.lng),
     locationName: SUN_DEFAULT_LOCATION.name,
-    locating: false,
     fetching: false,
     fetched: false,
     errorText: '',
@@ -1119,6 +1338,10 @@ function createDefaultSunState() {
     sunriseIso: '',
     sunsetIso: '',
     sunDateKey: '',
+    // 定位提示行：「点击获取所在位置…」/「未获得定位授权 · 当前按上海市计算 · 点击重试」。
+    // 只在定位不可用时才非空 —— 正常路径（已授权、定位成功）这一行不渲染，等于零新增 UI。
+    locateHintText: '',
+    geoReady: false,
     dayLengthText: '',
     dayLengthSeconds: 0,
     windowLabel: '未在日出日落窗口',
@@ -1130,10 +1353,13 @@ function createDefaultSunState() {
     cloudAvailable: typeof wx !== 'undefined' && !!wx.cloud,
     lastFetchedAt: 0,
     isManual: false,
-    guardEnabled: false,
-    guardArmedAt: 0,
-    settingsOpen: false,
-    autoTriggered: {}
+    // 预约明日：booking=请求中；bookedOnKey=预约当天的日期（用于「一天只能点一次」）；
+    // bookedDateKey=已预约的目标日期（明日）；tomorrow*Iso=明日时间
+    booking: false,
+    bookedOnKey: '',
+    bookedDateKey: '',
+    tomorrowSunriseIso: '',
+    tomorrowSunsetIso: ''
   }
 }
 
@@ -1180,67 +1406,24 @@ function buildWifiStatusText(credReceived, connected, credSaved, error) {
 }
 
 function buildWifiStatusTone(credReceived, connected, credSaved, error) {
-  if (error) {
+  // 失败优先，但「已收到凭据」为真时说明配网其实成了（固件那几位是 OR 累加，
+  // 先报 err、后收到合法凭据时会同时为真）—— 与 buildWifiStatusText 判据对齐。
+  if (error && !credReceived) {
     return 'err'
   }
-  if (connected) {
+  // ⚠️ 「配网成功」= credReceived 就够，**不是** credSaved。
+  //    固件里 CRED_SAVED 位只在 OTA 任务内置位（papillon-wing/main/app_main.c:801，
+  //    papillon_wifi_save_credentials() 之后），**配网流程本身不写 NVS** —— 只要用户
+  //    不发起升级，credSaved 恒为 0。曾把它当成成功的前置，导致这盏灯永远停在琥珀档
+  //    （2026-09-15 真机反馈：「Wi-Fi 状态一直是琥珀色」）。
+  //    口径与 09 的 credReady = wifiCredSaved || wifiCredReceived 对齐（那里用的就是 ||）。
+  //    「已收到」与「已保存」的差别交给右边 chip 的文字说，灯不重复承担。
+  // ⚠️ 这个 tone 同时驱动 08 配网状态行的设备侧 chip **和**左边那颗配网指示灯
+  //    （.wifi-pilot），两者必须始终同色：绿 = 成功 / 灰 = 未配 / 朱砂 = 失败。
+  if (credReceived || credSaved || connected) {
     return 'ok'
   }
-  if (credReceived || credSaved) {
-    return 'pending'
-  }
   return 'idle'
-}
-
-// Wi-Fi 配置状态标识：把状态包第 15 字节的 4 个配置位映射成三步进度条。
-// 约定（对应固件 papillon_ble.c 的 WIFI_STATUS 位）：
-//   stage 0 未配置 / stage 1 已收到凭据 / stage 2 凭据已写入保存 / stage 3 已联网
-// 每一步的取值：todo（未开始）active（进行中，琥珀色脉冲）done（完成，绿色）error（失败，红色）
-function buildWifiSteps(credReceived, connected, credSaved, error) {
-  let stage = 0
-  if (connected) {
-    stage = 3
-  } else if (credSaved) {
-    stage = 2
-  } else if (credReceived) {
-    stage = 1
-  }
-
-  const defs = [
-    { key: 'send', label: '凭据下发' },
-    { key: 'save', label: '写入保存' },
-    { key: 'online', label: '联网成功' }
-  ]
-  const states = defs.map((def, index) => {
-    const order = index + 1
-    if (connected) {
-      return 'done'
-    }
-    if (error) {
-      // 失败定位到第一个未完成的步骤：没收到凭据 = 下发失败，没保存 = 保存失败，其余 = 联网失败
-      if (order <= stage) {
-        return 'done'
-      }
-      return order === stage + 1 ? 'error' : 'todo'
-    }
-    if (stage === 0) {
-      return 'todo'
-    }
-    if (order <= stage) {
-      return 'done'
-    }
-    return order === stage + 1 ? 'active' : 'todo'
-  })
-
-  return defs.map((def, index) => ({
-    key: def.key,
-    label: def.label,
-    state: states[index],
-    // 节点之间的连线：左侧节点完成且右侧节点已推进时点亮
-    lineState: index < defs.length - 1
-      ? (states[index] === 'done' && states[index + 1] !== 'todo' ? (states[index + 1] === 'done' ? 'done' : 'active') : 'todo')
-      : ''
-  }))
 }
 
 function formatTimeOfDay(date) {
@@ -1337,7 +1520,6 @@ function buildSunViewState(state, now, canControl = false) {
   const sunset = parseSunIso(state.sunsetIso)
   const todayKey = formatDateKey(now)
   const sourceDateKey = typeof state.sunDateKey === 'string' ? state.sunDateKey : ''
-  const fetchDateKey = resolveSunFetchDateKey(state, now)
   const dataStale = !!sourceDateKey && !!todayKey && sourceDateKey < todayKey
   let windowKey = 'none'
   let windowLabel = '未在日出日落窗口'
@@ -1348,8 +1530,8 @@ function buildSunViewState(state, now, canControl = false) {
   let primaryEvent = 'sunrise'
   let primaryEventText = '日出'
   let primaryTimeText = '--:--'
+  let companionEvent = 'sunset'
   let companionTimeText = '日落：--:--'
-  let nextEventText = '获取今日时间后可开启守候'
   let arcPercent = 88
   let arcTop = 137
   let dayEnded = false
@@ -1383,14 +1565,13 @@ function buildSunViewState(state, now, canControl = false) {
       primaryEvent = next.event
       primaryEventText = next.label
       primaryTimeText = formatTimeOfDay(next.date)
-      nextEventText = `${next.label} ${sunWaitText(next.minutes)}`
     } else {
       dayEnded = true
       primaryEvent = 'sunrise'
       primaryEventText = '日出'
       primaryTimeText = formatTimeOfDay(sunrise)
-      nextEventText = dataStale ? '先重新获取今天时间' : '获取明日时间后继续守候'
     }
+    companionEvent = primaryEvent === 'sunrise' ? 'sunset' : 'sunrise'
     companionTimeText = primaryEvent === 'sunrise'
       ? `日落：${formatTimeOfDay(sunset)}`
       : `日出：${formatTimeOfDay(sunrise)}`
@@ -1408,38 +1589,32 @@ function buildSunViewState(state, now, canControl = false) {
     }
   }
 
-  const guardEnabled = !!state.guardEnabled
-  const guardReady = !!state.fetched && guardEnabled && !!canControl
-  const guardText = !state.fetched
-    ? '未获取时间'
-    : (dayEnded ? (dataStale ? '时间已过期' : '今日已结束') : (guardEnabled ? (canControl ? '小程序守候中' : '等待电子蝴蝶连接') : '未开启守候'))
-  const guardDetailText = dayEnded
-    ? (dataStale
-    ? '当前保存的是昨天的时间，先重新获取今天的日出日落。'
-    : '今天的日出和日落都已经过去。点“获取明日时间”后继续守候。')
-    : (guardReady
-    ? '保持小程序在前台，并保持电子蝴蝶连接。到点后自动播放 45 分钟。'
-    : (guardEnabled ? '重新连接电子蝴蝶，并保持小程序在前台，到点后自动播放 45 分钟。' : '获取今日时间后，点“开启守候”。小程序在前台保持连接时才会到点自动播放。'))
-  const guardButtonText = dayEnded
-    ? (dataStale ? '重新获取' : '获取明日时间')
-    : (!state.fetched
-    ? '开启守候'
-    : (guardEnabled ? '停止守候' : '开启守候'))
-  const guardButtonDisabled = !state.fetched || (!dayEnded && !canControl && !guardEnabled)
-  const fetchButtonText = state.fetched
-    ? (fetchDateKey > todayKey ? '获取明日时间' : '重新获取今日时间')
-    : '获取今日时间'
+  // ── 预约明日（2026-09-13）──
+  // 今日日出日落都结束后（即日落已过）才可预约明日；日落后 resolveSunFetchDateKey
+  // 会把 sunDateKey 推到明日，此时同样视为「今日已结束」。一天只能点一次（bookedOnKey）。
+  const tomorrowKey = addDaysToDateKey(todayKey, 1) || ''
+  const todaySunDone = !!sunset && now.getTime() >= sunset.getTime()
+  const dayAdvanced = !!sourceDateKey && !!todayKey && sourceDateKey > todayKey
+  const bookEnabled = !!(tomorrowKey && (todaySunDone || dayAdvanced))
+  const bookedToday = !!todayKey && state.bookedOnKey === todayKey
+  const tomorrowSunrise = parseSunIso(state.tomorrowSunriseIso)
+  const tomorrowSunset = parseSunIso(state.tomorrowSunsetIso)
+  let bookHintText = ''
+  if (!bookEnabled) {
+    bookHintText = state.fetched ? '今日日落后方可预约明日' : '待蝴蝶连接后获取今日时间'
+  }
 
   return {
     lat: state.lat,
     lng: state.lng,
     locationName: state.locationName,
-    locating: !!state.locating,
+    locateHintText: state.locateHintText || '',
     fetching: !!state.fetching,
     fetched: !!state.fetched,
     errorText: state.errorText || '',
     sunriseText: sunrise ? formatTimeOfDay(sunrise) : '--:--',
     sunsetText: sunset ? formatTimeOfDay(sunset) : '--:--',
+    sSunset: sunset ? formatTimeOfDay(sunset) : '--:--',
     dayLengthText: state.dayLengthText || (state.dayLengthSeconds ? formatDayLength(state.dayLengthSeconds) : ''),
     dayLengthSeconds: state.dayLengthSeconds || 0,
     windowKey,
@@ -1452,22 +1627,20 @@ function buildSunViewState(state, now, canControl = false) {
     cloudAvailable: !!state.cloudAvailable,
     lastFetchedAt: state.lastFetchedAt || 0,
     isManual: !!state.isManual,
-    guardEnabled,
-    guardArmedAt: state.guardArmedAt || 0,
-    guardReady,
-    guardText,
-    guardDetailText,
-    guardButtonText,
-    guardButtonDisabled,
-    fetchButtonText,
+    bookEnabled,
+    booking: !!state.booking,
+    bookedToday,
+    bookPillText: '明日',
+    bookHintText,
+    tomorrowSunriseText: tomorrowSunrise ? formatTimeOfDay(tomorrowSunrise) : '--:--',
+    tomorrowSunsetText: tomorrowSunset ? formatTimeOfDay(tomorrowSunset) : '--:--',
     primaryEvent,
     primaryEventText,
     primaryTimeText,
+    companionEvent,
     companionTimeText,
-    nextEventText,
     dayEnded,
-    arcDotStyle: `left: ${Math.round(arcPercent)}%; top: ${arcTop}rpx;`,
-    settingsOpen: !!state.settingsOpen
+    arcDotStyle: `left: ${Math.round(arcPercent)}%; top: ${arcTop}rpx;`
   }
 }
 
@@ -1546,160 +1719,106 @@ function compareSemver(a, b) {
   return 0
 }
 
-function buildOtaBadge(capable, unsupported, outdated, versionTag) {
-  if (unsupported) {
-    return '需升级固件'
-  }
-  if (!capable || versionTag === '未知') {
-    return '等待版本'
-  }
-  if (outdated) {
-    return '可升级'
-  }
-  return '已是最新'
-}
+// 2026-09-13：原 buildOtaBadge / classifyFirmwareVersion 已删。
+// 章头右侧的「可升级 / 已是最新」胶囊被「整行反白 + +/−」取代 ——
+// 状态不再用文字徽章复述，而由 headLive 的明暗直接承载，版本对照进下拉看。
 
-function classifyFirmwareVersion(deviceCode, latestCode) {
-  if (!deviceCode || !latestCode) {
-    return '未知'
-  }
-  if (deviceCode < latestCode) {
-    return '旧版'
-  }
-  if (deviceCode > latestCode) {
-    return '新版'
-  }
-  return '同版'
-}
-
-function buildOtaViewState(session, input, currentWifi, latestFirmware) {
+function buildOtaViewState(session, latestFirmware) {
   const capable = !!(session && session.otaCapable)
   const unsupported = !!(session && session.otaUnsupported)
   const deviceVersion = session && session.status ? session.status.deviceVersion : '未知'
   const flags = (session && session.flags) || createDefaultFlags()
-  const wifiStatusText = buildWifiStatusText(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError)
-  const wifiStatusTone = buildWifiStatusTone(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError)
-  const ssid = (input && input.ssid) || ''
-  const password = (input && input.password) || ''
   const state = (session && session.otaState) || 'idle'
-  const canSubmit = capable && !!(session && session.otaBusy) === false && state !== 'success' && !!ssid && password.length >= 8
+  const busy = !!(session && session.otaBusy)
 
   // 优先用云端 version_code 判新（单调整数），规避 semver 字符串陷阱。
   // 只有在云端拿不到 code 且 fallback 还没读到设备 semver 时,才退回字符串比较。
-  const fwCode = (session && Number(session.fwVersionCode)) || 0
+  //
+  // fwCode 的两种「0」必须区分开：
+  //   null  = 还没读到 FW_VERSION 特征 → 无从判新，什么都不说
+  //   0     = 读到了，但固件没带发布号（裸 idf.py 构建 / firmware_version_code 丢失）
+  // 把它们混为一谈会让后者静默落到下面的 else 分支、outdated 保持 false，
+  // 于是这台设备永远看不到升级提示——比显示错版本号更有害。
+  const fwVersionRead = !!(session && Number.isFinite(session.fwVersionCode))
+  const fwCode = Number.isFinite(session && session.fwVersionCode) ? session.fwVersionCode : 0
   const latest = latestFirmware || {}
   const latestCode = Number(latest.version_code) || 0
   const latestVersionName = (typeof latest.version_name === 'string' && latest.version_name)
     || OTA_FALLBACK_LATEST_VERSION
   const forceUpdate = !!(latest && latest.force_update)
-  const deviceVersionTag = classifyFirmwareVersion(fwCode, latestCode)
   const latestVersionDisplay = formatVersionDisplay(latestVersionName, latestCode)
-  const deviceVersionDisplay = fwCode > 0 && isValidSemver(deviceVersion)
-    ? formatVersionDisplay(deviceVersion, fwCode)
-    : (isValidSemver(deviceVersion) ? deviceVersion : '待读取')
+  // 与 08 的 FIRMWARE 行共用 deviceFirmwareText（带 codenum），读不到才退回「待读取」
+  const deviceVersionDisplay = deviceFirmwareText(session) || '待读取'
   let outdated = false
   if (fwCode > 0 && latestCode > 0) {
     // 有云端版本号:严格按整数比,force_update 时也视为可升级
     outdated = fwCode < latestCode || forceUpdate
+  } else if (fwVersionRead && fwCode === 0 && latestCode > 0) {
+    // 读到版本包但发布号为 0 = 固件没有发布号，不是「已是最新」
+    outdated = true
   } else if (latestCode === 0 && isValidSemver(deviceVersion)) {
     // 离线降级:云端没拉到,fallback 到本地 semver 字符串比对
     outdated = compareSemver(deviceVersion, OTA_FALLBACK_LATEST_VERSION) < 0
   }
   // release_notes:有缓存就传,UI 决定要不要展示
   const releaseNotes = typeof latest.release_notes === 'string' ? latest.release_notes : ''
-  const firmwareUrlDisplay = session && session.otaFirmwareUrl
-    ? `${latestVersionDisplay} · 已绑定升级通道`
-    : `${latestVersionDisplay} · 设备内置地址`
+
+  // 凭据就绪：NVS 已存（上次升级存过）或本次已下发进 BLE 缓冲。
+  // 固件在 OTA 任务里的取值顺序是 take_wifi_credentials()（本次缓冲）||
+  // load_credentials(NVS) —— 两种情况都只需发 0x19，「连接 Wi-Fi 即可直接升级」。
+  const directUpgrade = !!(flags.wifiCredSaved || flags.wifiCredReceived)
+  // 升级进行中（busy）也要可展开，否则进度条会中途消失；
+  // 升级成功后 outdated 归 false、busy 归零 → 下拉自动收起、章头退回灰字 = 「已是最新」。
+  const canExpand = capable && (outdated || busy)
+  const headLive = capable && outdated
+  const canSubmit = capable && !busy && state !== 'success' && directUpgrade
+
   return {
     capable,
     unsupported,
-    busy: !!(session && session.otaBusy),
+    busy,
     state,
-    ssid,
-    password,
-    passwordVisible: !!(input && input.passwordVisible),
-    firmwareUrl: (session && session.otaFirmwareUrl) || '',
-    firmwareUrlDisplay,
+    headLive,
+    canExpand,
+    directUpgrade,
+    canSubmit,
     latestVersion: latestVersionDisplay,
     forceUpdate,
     releaseNotes,
     deviceVersion,
-    deviceVersionTag,
     deviceVersionText: deviceVersionDisplay,
     // 版本未知（未读到 FW_VERSION 特征）时不能判定为"可升级"，避免误导
     outdated,
-    wifiStatusText,
-    wifiStatusTone,
-    wifiSteps: buildWifiSteps(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError),
     progressPercent: (session && Number.isFinite(session.otaProgress)) ? session.otaProgress : 0,
     progressTitle: (session && session.otaProgressTitle) || '准备升级',
     progressFillClass: (session && session.otaProgressFillClass) || '',
-    detail: (session && session.otaProgressDetail) || (currentWifi ? `手机当前 Wi-Fi：${currentWifi}` : '点击「填入手机当前 Wi-Fi」可一键带入'),
-    canSubmit
+    detail: (session && session.otaProgressDetail) || '升级时设备会临时连接 Wi-Fi'
   }
 }
 
-function encodeWifiCredentials(ssid, password) {
-  const ssidBytes = stringToUtf8Bytes(ssid || '')
-  const passBytes = stringToUtf8Bytes(password || '')
-  const total = ssidBytes.length + 1 + passBytes.length
-  if (total <= 0 || total > WIFI_CRED_MAX_LEN) {
-    return null
-  }
-  const buffer = new Uint8Array(total + 1)
-  buffer[0] = total
-  let offset = 1
-  ssidBytes.forEach(item => {
-    buffer[offset] = item
-    offset += 1
-  })
-  buffer[offset] = 0
-  offset += 1
-  passBytes.forEach(item => {
-    buffer[offset] = item
-    offset += 1
-  })
-  return buffer
-}
+// canSubmitWifi / encodeWifiCredentials / stringToUtf8Bytes / chunkWifiCredentials
+// 已下沉到 utils/wifi-cred.js（与 papillon_nest 配网页共用同一份实现）。
 
-function stringToUtf8Bytes(text) {
-  const encoded = encodeURIComponent(text || '')
-  const bytes = []
-  let cursor = 0
-  while (cursor < encoded.length) {
-    const char = encoded.charAt(cursor)
-    if (char === '%' && cursor + 2 < encoded.length) {
-      bytes.push(parseInt(encoded.substr(cursor + 1, 2), 16))
-      cursor += 3
-    } else {
-      bytes.push(char.charCodeAt(0))
-      cursor += 1
-    }
+// Wi-Fi 配置（08 章独立折叠区）视图状态 = 设备侧事实（flags）+ 手机侧草稿（_wifiInput）。
+// 状态文案 / 色调复用 buildWifiStatusText / buildWifiStatusTone，与诊断里的 WI-FI 行同源。
+function buildWifiViewState(session, input) {
+  const flags = (session && session.flags) || createDefaultFlags()
+  const ssid = (input && input.ssid) || ''
+  const password = (input && input.password) || ''
+  return {
+    ssid,
+    password,
+    passwordVisible: !!(input && input.passwordVisible),
+    statusText: buildWifiStatusText(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError),
+    statusTone: buildWifiStatusTone(flags.wifiCredReceived, flags.wifiConnected, flags.wifiCredSaved, flags.wifiError),
+    canSubmit: canSubmitWifi(ssid, password),
+    credReady: !!(flags.wifiCredSaved || flags.wifiCredReceived),
+    busy: !!(session && session.wifiBusy),
+    errorText: (session && session.wifiErrorText) || '',
+    // 手机侧下发进度 —— 与上面三项设备侧事实**并排**显示在配网状态行里
+    deliverState: (session && session.wifiDeliverState) || 'idle',
+    deliverText: (session && session.wifiDeliverText) || ''
   }
-  return bytes
-}
-
-function chunkWifiCredentials(buffer) {
-  // 设备端约定（firmware papillon_ble.c handle_wifi_cred_write）：
-  //   首片 = [1 字节 total][内容...]，后续片 = 纯内容续接，累计收满 total 字节即算完整。
-  // 因此必须从 buffer 下标 0 开始切，首片必须带上 total 头字节。
-  // 旧实现从 cursor=1 起切，把 total 字节丢了 —— 设备会把 SSID 首字节当 total，
-  // 随即判 total > WIFI_CRED_MAX_LEN 中断写入，导致 OTA 永远连不上 Wi-Fi。
-  const result = []
-  const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
-  const total = view.byteLength
-  let cursor = 0
-  while (cursor < total) {
-    // 首片多带 1 字节 total 头，仍控制在单包 ATT 负载内（默认 MTU 23）
-    const budget = cursor === 0 ? WIFI_CRED_CHUNK_PAYLOAD + 1 : WIFI_CRED_CHUNK_PAYLOAD
-    const end = Math.min(cursor + budget, total)
-    // 必须转 ArrayBuffer：wx.writeBLECharacteristicValue 在新版基础库严格校验
-    // value 类型，传 Uint8Array 视图会判 parameter error（iOS 真机必踩）。
-    // 用 .slice() 复制出独立的 ArrayBuffer，避免下游拿到整个底层 buffer。
-    result.push(view.subarray(cursor, end).slice().buffer)
-    cursor = end
-  }
-  return result
 }
 
 function createDefaultFlags() {
@@ -1714,13 +1833,13 @@ function createDefaultFlags() {
     temperatureAlertActive: false,
     humidityAlertActive: false,
     envAlertFastFlash: false,
+    nightAsleep: false,
     wifiCredReceived: false,
     wifiConnected: false,
     wifiCredSaved: false,
     wifiError: false,
-    // 派生状态：flag-row 上的「Wi-Fi」徽章使用，避免 WXML 写复杂三元
-    wifiReady: false,
-    wifiPending: false
+    // 派生状态：MAINTENANCE → 诊断 的「WI-FI」行使用，避免 WXML 写复杂三元
+    wifiReady: false
   }
 }
 
@@ -1742,8 +1861,10 @@ function createDefaultStatus() {
     humidityStateText: '等待',
     temperatureStateTone: 'waiting',
     humidityStateTone: 'waiting',
-    humidityIconTier: 'normal',
-    temperatureIconTier: 'normal',
+    temperatureReading: '--.-',
+    humidityReading: '--',
+    temperatureStateTier: '—',
+    humidityStateTier: '—',
     temperatureGaugeStyle: 'width: 0%;',
     temperatureGaugeMarkerStyle: 'left: 0%;',
     humidityGaugeStyle: 'width: 0%;',
@@ -1775,6 +1896,30 @@ function formatVersionDisplay(versionName, versionCode) {
     return `${text}.${code}`
   }
   return text || '未知'
+}
+
+// 2026-09-15：08 的 FIRMWARE 行与 09 的「当前固件版本」共用这一个口径 —— 设备 semver 后面
+// 拼上 codenum（**发布号**，来自 FW_VERSION 特征的 version_code），显示成 x.y.z.N。
+// 注意显示的是发布号而不是 [7..8] 的 build 序号：发布号是「是否正式发布版」的依据，
+// build 号只在对串口日志时才有用（09 的版本日志两个都打）。
+// 两处各写一套格式化迟早会漂；判新始终走 fwVersionCode 整数比较，这里只管显示。
+function deviceFirmwareText(session) {
+  if (!session) {
+    return ''
+  }
+  const version = session.status ? session.status.deviceVersion : ''
+  // ⚠️ 全 0 的 semver 必须当成「没读到」。isValidSemver('0.0.0') 为**真**，
+  //    而 parseFirmwareVersion 是无条件写 `${major}.${minor}.${patch}` 的 ——
+  //    固件那三个字节没填时 deviceVersion 就是 '0.0.0'，配上一个真实的
+  //    fwVersionCode=31，FIRMWARE 行会显示「0.0.0.31」：一个看着很真的假版本号，
+  //    比显示 '--' 更有害（用户会拿它去比对云端版本判该不该升级）。
+  if (isValidSemver(version) && !/^0(\.0)+$/.test(String(version).trim())) {
+    return formatVersionDisplay(version, session.fwVersionCode)
+  }
+  // 状态包没带 semver（老固件）：退到设备信息特征里的 x.y.z。deviceInfoText 形如
+  // "v1.3.0 · 机型 1 · ..."，抽出后去掉前导 v，与上面保持同一写法。
+  const match = String(session.deviceInfoText || '').match(/v?\d+(\.\d+){1,3}/)
+  return match ? formatVersionDisplay(match[0].replace(/^v/, ''), session.fwVersionCode) : ''
 }
 
 function formatDeviceVersion(version) {
@@ -1817,7 +1962,9 @@ function createDeviceSession(device = {}) {
       ackEnabled: false,
       deviceInfoCharacteristicId: '',
       fwVersionCharacteristicId: '',
-      fwVersionCode: 0,
+      // null = 还没读到 FW_VERSION 特征（区别于「读到了但发布号为 0」——
+      // 后者是裸 idf.py 构建，必须提示升级而不是静默显示「已是最新」）。
+      fwVersionCode: null,
       fwBuild: 0,
       deviceInfoText: '',
       deviceUptimeSeconds: 0,
@@ -1830,11 +1977,18 @@ function createDeviceSession(device = {}) {
       otaProgressTitle: '',
       otaProgressDetail: '',
       otaProgressFillClass: '',
-      otaFirmwareUrl: '',
-      otaStartedAt: 0,
-      otaWifiCredSent: false,
       otaBaselineVersion: 0,
       otaBaselineFwCode: 0,
+      // 08 · Wi-Fi 配置的会话态（与 ota* 分开：配网不是升级的一部分）
+      wifiBusy: false,
+      wifiErrorText: '',
+      // 手机侧的「凭据下发」进度（2026-09-15，用户定）：与**设备侧事实**
+      // （wifiCredReceived / wifiCredSaved → wifi.statusText）分开放。
+      // 这两个字段原先不存在 —— 进度被塞进 lightSyncState/lightSyncText，
+      // 而那条同步提示（.sync-pill）的 DOM 在 **06 色盘尾部**，
+      // 于是「Wi-Fi 凭据已下发」显示在了色盘下面。现在回到 08 配网状态行。
+      wifiDeliverState: 'idle',
+      wifiDeliverText: '',
       status: createDefaultStatus(),
       flags: createDefaultFlags(),
       brightnessDraft: 255,
@@ -1867,12 +2021,16 @@ function resetSessionConnection(session) {
   session.ackEnabled = false
   session.deviceInfoCharacteristicId = ''
   session.fwVersionCharacteristicId = ''
-  session.fwVersionCode = 0
+  session.fwVersionCode = null
   session.fwBuild = 0
   session.deviceInfoText = ''
   session.deviceUptimeSeconds = 0
   session.otaCapable = false
   session.otaUnsupported = false
+  // 「凭据已下发」是**本次连接**的会话事实，换一只蝴蝶 / 重连不该继承
+  // （否则 08 会挂着上一只蝶的下发记录）。
+  session.wifiDeliverState = 'idle'
+  session.wifiDeliverText = ''
 }
 
 function sessionStateText(session) {
@@ -1905,13 +2063,6 @@ function deviceRowFromSession(session, activeDeviceId) {
   }
 }
 
-function controlScopeText(scope, readyCount) {
-  if (scope === CONTROL_SCOPES.all && readyCount > 1) {
-    return `全部 ${readyCount}`
-  }
-  return '当前'
-}
-
 function computeCurrentPlanetColor(mode) {
   if (typeof mode !== 'number') return '#2369b4'
   const idx = mode - 6
@@ -1919,10 +2070,10 @@ function computeCurrentPlanetColor(mode) {
   return PLANET_EFFECT_OPTIONS[idx].color || '#2369b4'
 }
 
-function syncIdleText(scope, readyCount, ready) {
-  if (!ready) {
-    return '待连接'
-  }
+// 06 的同步提示文案。只在「已连接」时才有意义 —— WXML 侧用 wx:if="{{ready}}"
+// 整块不渲染，所以这里不再需要未连接的兜底文案（2026-09-14：未连接状态全站
+// 只由 01 封面蝴蝶承载，银蝶=待连接 / 彩蝶=已连接，不再出第二处文字）。
+function syncIdleText(scope, readyCount) {
   return scope === CONTROL_SCOPES.all && readyCount > 1 ? '可同步到全部' : '可同步到光翼'
 }
 
@@ -1936,11 +2087,10 @@ Page({
     readyDeviceCount: 0,
     connectedDeviceCount: 0,
     controlScope: CONTROL_SCOPES.active,
-    controlScopeText: '当前',
-    controlScopeAllEnabled: false,
-    connectionText: '',
-    connectionPillText: '未连接',
     scanButtonText: '扫描 PAPILLON',
+    // 扫描结果面板：点了「扫描 PAPILLON」才展开；连接就绪后自动收起。
+    // 设备列表不再常驻 DEVICE 章节（2026-09-13 用户要求：发现设备并入扫描流程）。
+    scanListVisible: false,
     devices: [],
     activeDeviceId: '',
     activeDeviceName: DEVICE_NAME,
@@ -1957,7 +2107,28 @@ Page({
     selectedColorCss: 'rgb(255, 255, 255)',
     selectedColorText: '#FFFFFF',
     lightSyncState: 'idle',
-    lightSyncText: '待连接',
+    // 06 同步提示：未连接时整块不渲染（wx:if="{{ready}}"），故初始留空，
+    // 不再用「待连接」占位 —— 连接状态只由封面蝴蝶承载（2026-09-14）。
+    lightSyncText: '',
+    deviceRecordExpanded: false,
+    // 09 MAINTENANCE 的工程信息折叠区 · 默认折叠。
+    // 2026-09-14：校准 / 诊断 / 日志原本是三个与 OTA 同级的折叠头（各有 .section-head），
+    // 视觉上像三个独立章节。这三块只有开发阶段会看、普通用户看不懂，故收拢进一个折叠区，
+    // 展开后三段平铺。原属校准 / 诊断 / 日志 的三个 Expanded 字段已删，改由本字段统一控制。
+    engineeringExpanded: false,
+    // 设备记录 = 只读身份快照（DEVICE ID / RSSI / FIRMWARE / SENSOR）。
+    // 连接与否不在这里 —— 2026-09-14 起全站只由 01 封面蝴蝶承载（银=待连接 / 彩=已连接），
+    // 原来的 connected / ready 两个字段随 02 的圆点状态位一起删除。
+    // stateText 保留但**不再渲染**，只喂 stateTransitionLog() 判「已就绪 / 提醒中」跃迁。
+    deviceRecord: {
+      name: DEVICE_NAME,
+      deviceId: '',
+      stateText: '离线',
+      rssi: 0,
+      rssiText: '--',
+      firmware: '--',
+      sensor: '--'
+    },
     basicEffectOptions: BASIC_EFFECT_OPTIONS,
     planetEffectOptions: PLANET_EFFECT_OPTIONS,
     pendingCommand: '',
@@ -1970,12 +2141,14 @@ Page({
     brightnessRingStyle: brightnessRingStyle(255),
     brightnessRingMarkerStyle: brightnessRingMarkerStyle(255),
     effectStartedAt: 0,
-    boardLedDots: [],
-    blueLedDots: BLUE_LED_POSITIONS.map(position => ({
-      id: position.id,
-      active: false,
-      style: blueLedStyle(position)
-    })),
+    // 02 BUTTERFLY 图版（状态级呼应，非逐颗 LED 镜像）
+    butterflyStage: {
+      presence: 'OFFLINE',
+      visualState: 'RESTING',
+      specimenNo: '',
+      glowClass: butterflyGlowClass(BUTTERFLY_LIGHT_DEFAULT),
+      lightBase: '0'
+    },
     actualTemperature: '',
     actualHumidity: '',
     temperatureOffset: 0,
@@ -1989,6 +2162,12 @@ Page({
     flags: createDefaultFlags(),
     logs: [],
     ota: createDefaultOtaState(),
+    // 09 OTA 下拉 / 08 Wi-Fi 配置 的展开态，默认都折叠。
+    // 注意放在顶层而不是 ota.* / wifi.* 里：buildViewState 会整对象替换 ota / wifi，
+    // 展开态若挂在那两个对象上会被每次 setData 冲掉。
+    otaExpanded: false,
+    wifiConfigExpanded: false,
+    wifi: createDefaultWifiState(),
     sun: createDefaultSunState()
   },
 
@@ -2023,12 +2202,16 @@ Page({
     console.log('[PAPILLON] UI build 2026-09-04-r20 (温湿度区间已合并至蝴蝶下方仪表)')
     // 会话数据仅逻辑层使用，不放入 data，避免每次 setData 向视图层传输大对象
     this.sessions = {}
-    this._otaInput = { ssid: '', password: '' }
+    // Wi-Fi 配置草稿（手机侧）：08 章配网块独占，与 OTA 无关
+    this._wifiInput = { ssid: '', password: '' }
     // 云端最新固件缓存：每 24h 拉一次 manifest,优先按 version_code 判新
     this._latestFirmwareInfo = null
     this._latestFirmwareQueriedAt = 0
     this._latestFirmwareInflight = false
     this._sunState = createDefaultSunState()
+    // 连接后挂起、等状态包带协议版本回来再发的时钟校准（见 flushPendingClockSync）
+    this._pendingClockSync = null
+    this._safeRun('restore sun booking', () => this.restoreSunBooking())
     this._sunTickTimer = null
     this._pageVisible = true
     this._pageVisibleSince = Date.now()
@@ -2053,7 +2236,6 @@ Page({
     })
     this._safeRun('startSimulationTimer', () => this.startSimulationTimer())
     this._safeRun('startSunTickTimer', () => this.startSunTickTimer())
-    this._safeRun('pickSunLocation', () => this.pickSunLocation({ silent: true }))
   },
 
   // 日出日落视图记忆化：buildSunViewState 含日期运算，稳态（canControl 未变）下不重算，
@@ -2120,17 +2302,15 @@ Page({
     if (!this._sunState) {
       return
     }
-    const now = new Date()
     const next = this.recomputeSunView(this.data.canControl)
     this.setData({ sun: next })
-    this.maybeAutoTriggerSunEffect(next, now)
   },
 
   onShow() {
     this._pageVisible = true
     this._pageVisibleSince = Date.now()
     this.refreshSimulation()
-    // === 板载 LED 预览动画全暂停（灯光同步未实装），仿真定时器不再启动 ===
+    this.startSimulationTimer()
     this.startSunTickTimer()
     this.tickSunWindow()
   },
@@ -2158,76 +2338,85 @@ Page({
     }
   },
 
-  onOtaSsidInput(event) {
-    if (!this._otaInput) {
-      this._otaInput = { ssid: '', password: '' }
+  onWifiSsidInput(event) {
+    if (!this._wifiInput) {
+      this._wifiInput = { ssid: '', password: '' }
     }
-    this._otaInput.ssid = event.detail.value
+    this._wifiInput.ssid = event.detail.value
     this.setData({
-      'ota.ssid': this._otaInput.ssid,
-      'ota.canSubmit': this.canSubmitOta()
+      'wifi.ssid': this._wifiInput.ssid,
+      'wifi.canSubmit': canSubmitWifi(this._wifiInput.ssid, this._wifiInput.password)
     })
   },
 
-  onOtaPasswordInput(event) {
-    if (!this._otaInput) {
-      this._otaInput = { ssid: '', password: '', passwordVisible: false }
+  onWifiPasswordInput(event) {
+    if (!this._wifiInput) {
+      this._wifiInput = { ssid: '', password: '', passwordVisible: false }
     }
-    this._otaInput.password = event.detail.value
+    this._wifiInput.password = event.detail.value
     this.setData({
-      'ota.password': this._otaInput.password,
-      'ota.canSubmit': this.canSubmitOta()
+      'wifi.password': this._wifiInput.password,
+      'wifi.canSubmit': canSubmitWifi(this._wifiInput.ssid, this._wifiInput.password)
     })
   },
 
   // 切换 Wi-Fi 密码输入框的明文/密文显示
-  onOtaPasswordToggle() {
-    const next = !this.data.ota.passwordVisible
-    this.setData({ 'ota.passwordVisible': next })
-    if (!this._otaInput) {
-      this._otaInput = { ssid: '', password: '', passwordVisible: next }
+  onWifiPasswordToggle() {
+    const next = !this.data.wifi.passwordVisible
+    this.setData({ 'wifi.passwordVisible': next })
+    if (!this._wifiInput) {
+      this._wifiInput = { ssid: '', password: '', passwordVisible: next }
     } else {
-      this._otaInput.passwordVisible = next
+      this._wifiInput.passwordVisible = next
     }
   },
 
-  canSubmitOta() {
-    const ota = this.data.ota
-    if (!ota || !ota.capable || ota.busy || ota.state === 'success') {
-      return false
-    }
-    return !!(ota.ssid && ota.password && ota.password.length >= 8)
+  // 08 · Wi-Fi 配置折叠区开合
+  toggleWifiConfig() {
+    this.setData({ wifiConfigExpanded: !this.data.wifiConfigExpanded })
   },
 
-  onSunLatInput(event) {
-    this._sunState.lat = event.detail.value
-    this.setData({ 'sun.lat': this._sunState.lat })
-  },
-
-  onSunLngInput(event) {
-    this._sunState.lng = event.detail.value
-    this.setData({ 'sun.lng': this._sunState.lng })
-  },
-
-  toggleSunSettings() {
-    if (!this._sunState) {
+  // 09 · OTA 下拉开合。无可用更新（canExpand=false）时章头不可点，
+  // 这里再挡一道，避免状态竞态下凭空展开一个空面板。
+  toggleOtaPanel() {
+    if (!this.data.ota.canExpand) {
       return
     }
-    this._sunState.settingsOpen = !this._sunState.settingsOpen
-    this.setData({ 'sun.settingsOpen': this._sunState.settingsOpen })
+    this.setData({ otaExpanded: !this.data.otaExpanded })
   },
 
-  applySunDefaultLocation() {
-    this._sunState.lat = String(SUN_DEFAULT_LOCATION.lat)
-    this._sunState.lng = String(SUN_DEFAULT_LOCATION.lng)
-    this._sunState.locationName = SUN_DEFAULT_LOCATION.name
-    this._sunState.locating = false
-    this.setData({
-      'sun.lat': this._sunState.lat,
-      'sun.lng': this._sunState.lng,
-      'sun.locationName': this._sunState.locationName,
-      'sun.locating': false,
-      'sun.errorText': ''
+  // 09 的「尚未连接 Wi-Fi」指路条 → 跳到 08 的配网块。
+  // id="wifi-config" 只在展开后才存在，所以必须等 setData 落地再滚动。
+  gotoWifiConfig() {
+    this.setData({ wifiConfigExpanded: true }, () => {
+      if (wx.pageScrollTo) {
+        wx.pageScrollTo({ selector: '#wifi-config', duration: 320 })
+      }
+    })
+  },
+
+  // 08 配网块底部的「为终端设备配网」入口 → papillon_nest 独立配网页。
+  // 不在这里做任何前置判断（比如「没连蝴蝶不给进」）：终端配网与蝴蝶完全独立，
+  // 用户完全可以一台蝴蝶都没连就先把终端配好，而且那页自带自己的扫描与连接。
+  gotoNestProvision() {
+    wx.navigateTo({
+      url: '/pages/nest-provision/index',
+      fail: () => {
+        wx.showToast({ title: '配网页打不开', icon: 'none' })
+      }
+    })
+  },
+
+  // 02 章末尾的购买入口（WXML 里 connectedDeviceCount === 0 才渲染）→ 跳小程序内购买页。
+  // 入口本身也在 index.wxml 的注释里写明了：它是营销入口，不是连接状态提示，
+  // 所以这里不做任何「未连接」相关的判断或文案，跟着 WXML 的显隐走即可。
+  gotoPurchase() {
+    this.track('purchase_entry_tap', { source: 'section_02' })
+    wx.navigateTo({
+      url: '/pages/purchase/purchase',
+      fail: () => {
+        wx.showToast({ title: '购买页暂未开放', icon: 'none' })
+      }
     })
   },
 
@@ -2240,80 +2429,156 @@ Page({
     this.setData({ 'sun.locationName': nextName })
   },
 
-  pickSunLocation(options = {}) {
-    if (!this._sunState) {
+  // ---------------------------------------------------------------------------
+  // 定位（模糊定位）→ 日出日落坐标（2026-09-14）
+  //   之前坐标写死上海，全国用户都拿上海时间。现在改为：
+  //   用户手势（点扫描）内申请模糊定位 → 坐标落 storage（TTL 12h）→ 喂给云函数。
+  //   失败三级降级：TTL 内缓存 → 忽略 TTL 的旧缓存 → 默认城市，并挂一行可点提示。
+  // ---------------------------------------------------------------------------
+  // 把坐标落到 _sunState 并同步视图。hintText 非空时显示提示行（定位不可用的解释）。
+  applySunGeo(lat, lng, hintText) {
+    const state = this._sunState
+    if (!state) {
       return
     }
-    if (!wx.getLocation) {
-      if (!options.silent) {
-        wx.showToast({ title: '需要微信授权位置', icon: 'none', duration: 1200 })
-      }
-      return
-    }
-    this._sunState.locating = true
-    this.setData({ 'sun.locating': true })
-    wx.getLocation({
-      type: 'gcj02',
-      success: res => {
-        const lat = Number(((res && res.latitude) || 0).toFixed(4))
-        const lng = Number(((res && res.longitude) || 0).toFixed(4))
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-          this._sunState.locating = false
-          this.setData({ 'sun.locating': false })
-          if (!options.silent) {
-            wx.showToast({ title: '定位失败', icon: 'none', duration: 1200 })
-          }
-          return
-        }
-        this._sunState.lat = String(lat)
-        this._sunState.lng = String(lng)
-        this._sunState.locationName = '城市识别中'
-        this._sunState.locating = false
-        this.setData({
-          'sun.lat': String(lat),
-          'sun.lng': String(lng),
-          'sun.locationName': this._sunState.locationName,
-          'sun.locating': false
-        })
-        this.addLog(`定位成功：(${lat}, ${lng})`)
-        this.fetchSunTimesNow()
-      },
-      fail: err => {
-        this._sunState.locating = false
-        this.setData({ 'sun.locating': false })
-        if (!options.silent) {
-          wx.showToast({ title: (err && err.errMsg) || '未授权位置', icon: 'none', duration: 1200 })
-        }
-      }
+    state.lat = String(lat)
+    state.lng = String(lng)
+    state.geoReady = true
+    state.locateHintText = hintText || ''
+    // 必须让 sun 视图记忆化失效：buildViewState 在 canControl 未变时会直接复用
+    // this._sunView 旧对象并把整个 sun 重新 setData，会把这里刚写的坐标/提示行冲回旧值。
+    // 坐标变更只在定位成功/降级时发生（一天至多几次），重算一次日期运算的代价可忽略。
+    this._sunView = null
+    this.setData({
+      'sun.lat': state.lat,
+      'sun.lng': state.lng,
+      'sun.locateHintText': state.locateHintText
     })
   },
 
-  toggleSunGuard() {
-    if (!this._sunState) {
-      return
+  // 定位不可用时的降级：优先用旧缓存坐标（再差也比默认城市准），最后才退到默认城市。
+  fallbackSunGeo(reasonText) {
+    const stale = readCachedGeo(true)
+    const lat = stale ? stale.lat : SUN_DEFAULT_LOCATION.lat
+    const lng = stale ? stale.lng : SUN_DEFAULT_LOCATION.lng
+    const suffix = stale ? '沿用上次位置' : `当前按${SUN_DEFAULT_LOCATION.name}计算`
+    const hint = reasonText ? `${reasonText} · ${suffix} · 点击重试` : '点击获取所在位置，按当地计算日出日落'
+    this.applySunGeo(lat, lng, hint)
+    if (reasonText) {
+      this.addLog(`${reasonText}，${suffix}`)
     }
-    if (!this._sunState.fetched) {
-      this.fetchSunTimesNow()
-      return
-    }
-    const current = this.recomputeSunView(this.data.canControl)
-    if (current.dayEnded) {
-      this.fetchSunTimesNow()
-      return
-    }
-    this._sunState.guardEnabled = !this._sunState.guardEnabled
-    this._sunState.guardArmedAt = this._sunState.guardEnabled ? Date.now() : 0
-    const next = this.recomputeSunView(this.data.canControl)
-    this.setData({ sun: next })
-    this.addLog(this._sunState.guardEnabled
-      ? '已开启小程序日出/日落守候：前台保持连接，到点自动下发'
-      : '已停止小程序日出/日落守候')
+    return false
   },
 
-  fetchSunTimesNow() {
+  // 取得可用坐标。userTriggered=true 表示处于用户手势内（可弹授权框）。
+  // 返回 Promise<boolean>：true=拿到了真实定位坐标，false=走的降级。
+  resolveSunGeo(userTriggered) {
+    if (this._sunGeoPromise) {
+      return this._sunGeoPromise // 已有在飞请求，复用，避免连点/并发重复弹窗
+    }
+    const cached = readCachedGeo(false)
+    if (cached) {
+      this.applySunGeo(cached.lat, cached.lng, '')
+      return Promise.resolve(true)
+    }
+    this._sunGeoPromise = getLocationAuthState()
+      .then(state => {
+        if (state === 'denied') {
+          // 明确拒绝过：此时调用必然立刻失败，不浪费一次调用，交给提示行 + openSetting 恢复。
+          return this.fallbackSunGeo('未获得定位授权')
+        }
+        if (state === 'unasked' && !userTriggered) {
+          // 合规：非用户手势内不弹授权框。先用降级坐标出数，提示行等用户来点。
+          return this.fallbackSunGeo('')
+        }
+        return requestFuzzyLocation()
+          .then(res => {
+            writeCachedGeo(res.lat, res.lng)
+            this.applySunGeo(res.lat, res.lng, '')
+            this.addLog(`已定位 ${res.lat.toFixed(2)}, ${res.lng.toFixed(2)}`)
+            return true
+          })
+          .catch(err => this.fallbackSunGeo(locationErrorText(err && err.reason, err && err.errMsg)))
+      })
+      .then(ok => {
+        this._sunGeoPromise = null
+        return ok
+      })
+    return this._sunGeoPromise
+  },
+
+  // 点提示行 → 重新定位。已明确拒绝过时先引导到设置页（openSetting 必须在点击手势内调用）。
+  retrySunLocate() {
+    if (this._sunGeoPromise) {
+      return
+    }
+    const proceed = () => {
+      this._sunView = null // 同上：避免记忆化的 sun 对象把提示行冲回旧值
+      this.setData({ 'sun.locateHintText': '正在获取位置…' })
+      this.resolveSunGeo(true).then(() => {
+        if (this.data.connectedDeviceCount > 0) {
+          // 坐标可能变了 → 重取时间（内部按 0.25° 容差命中缓存则不会真请求云函数）
+          this.fetchSunTimesNow({ silent: true, deviceId: this.data.activeDeviceId })
+        } else {
+          // 未连蝴蝶：只把提示行按新坐标刷新（此时没有时间可取）
+          this.setData({ sun: this.recomputeSunView(this.data.canControl) })
+        }
+      })
+    }
+    getLocationAuthState().then(state => {
+      if (state !== 'denied') {
+        proceed()
+        return
+      }
+      wx.openSetting({
+        success: res => {
+          const granted = !!(res && res.authSetting && res.authSetting['scope.userFuzzyLocation'])
+          if (granted) {
+            proceed()
+            return
+          }
+          wx.showToast({ title: '仍未获得定位授权', icon: 'none', duration: 1500 })
+        },
+        fail: () => wx.showToast({ title: '请在设置中开启定位权限', icon: 'none', duration: 1500 })
+      })
+    })
+  },
+
+  // 蝴蝶接入小程序时自动确保当日同区域日出日落已就绪：
+  // 未获取过（或仅占位）就取一次；命中区域缓存则只读缓存、不请求云函数。
+  // 「首只接入→拉取并缓存，后续同区域接入→读缓存」由 fetchSunTimesNow 内部的
+  // readCachedSunTimes / writeCachedSunTimes（按 dateKey + 经纬度 0.25° 容差）保证。
+  // 已用云函数取到今日同区域时间则跳过，避免每次连接都刷日志。
+  ensureSunTimesOnConnect(deviceId) {
     if (!this._sunState) {
       return
     }
+    if (this._sunState.fetched && !this._sunState.isManual) {
+      // 已取得当日时间：直接下发给这只刚接入的蝴蝶（帧里带新 epoch，时钟一起校准）。
+      // 完整帧带的是真时刻，老固件也吃得下，不需要版本门禁。
+      this._pendingClockSync = null
+      this.pushSunScheduleToButterfly(deviceId)
+      return
+    }
+    // 时刻还没就绪，但时钟不能等 —— 这一步是"每次连接都校准一次时钟"的真正落点：
+    // 定位可能被拒、云函数可能没部署、也可能没网，任何一步失败都不能让蝴蝶的
+    // 软时钟停在出厂值，否则日出日落全部算错。
+    // 但此刻还没收到过状态包，不知道固件协议版本，而「时刻省略」帧必须按版本
+    // 门禁（见 canSendClockOnlyFrame）—— 所以先挂起，由 parseStatus 拿到版本后
+    // 呼叫 flushPendingClockSync 补发。
+    this._pendingClockSync = { deviceId, at: Date.now() }
+    // 坐标没定下来就先定坐标再取时间 —— 否则会拿默认城市算出别处的日出日落。
+    // 这里不是用户手势（BLE 事件回调），所以绝不会弹授权框，只会走降级 + 提示行。
+    this.resolveSunGeo(false).then(() => {
+      this.fetchSunTimesNow({ silent: true, deviceId })
+    })
+  },
+
+  fetchSunTimesNow(options = {}) {
+    if (!this._sunState) {
+      return
+    }
+    const deviceId = options.deviceId
     const lat = Number(this._sunState.lat)
     const lng = Number(this._sunState.lng)
     const now = new Date()
@@ -2325,6 +2590,32 @@ Page({
       return
     }
 
+    // 同一天 + 同一区域 → 直接用缓存，不再请求云函数（每天每区域只请求一次）。
+    // 这样一天之内连多少只蝴蝶都只有首次真正发请求，隔天 dateKey 变化自动失效重取。
+    const cachedSun = readCachedSunTimes(dateKey, lat, lng)
+    if (cachedSun) {
+      this._sunState.fetching = false
+      this._sunState.fetched = true
+      this._sunState.isManual = false
+      this._sunState.sunDateKey = dateKey
+      this._sunState.sunriseIso = cachedSun.sunriseIso
+      this._sunState.sunsetIso = cachedSun.sunsetIso
+      if (cachedSun.locationName) {
+        this._sunState.locationName = cachedSun.locationName
+      }
+      this._sunState.dayLengthSeconds = computeDayLengthSeconds(cachedSun.sunriseIso, cachedSun.sunsetIso, now)
+      this._sunState.dayLengthText = cachedSun.dayLengthText || formatDayLength(this._sunState.dayLengthSeconds)
+      this._sunState.lastFetchedAt = cachedSun.ts || Date.now()
+      this._sunState.errorText = ''
+      this.addLog(`日出日落取自当日缓存（${dateKey}）`)
+      const cachedView = this.recomputeSunView(this.data.canControl)
+      this.setData({ sun: { ...cachedView, fetching: false, fetched: true, errorText: '' } })
+      if (deviceId) {
+        this.pushSunScheduleToButterfly(deviceId)
+      }
+      return
+    }
+
     this._sunState.fetching = true
     this._sunState.errorText = ''
     this.setData({
@@ -2332,9 +2623,10 @@ Page({
       'sun.errorText': ''
     })
 
-    // 城市名缓存：命中则沿用缓存文字，本次不触发高德逆地址解析（省每日配额）
-    const cachedCity = getCachedSunCity(lat, lng)
-    const resolveCity = !cachedCity
+    // 城市名逆地址解析已降级为「备用」：日出日落时间直接按手机所在地的经纬度获取，
+    // 界面不再展示城市名，故默认不再调用高德/腾讯逆地址解析（省每日配额）。
+    const cachedCity = SUN_RESOLVE_CITY ? getCachedSunCity(lat, lng) : ''
+    const resolveCity = SUN_RESOLVE_CITY && !cachedCity
     if (cachedCity) {
       this._sunState.locationName = cachedCity
     }
@@ -2344,8 +2636,6 @@ Page({
         this._sunState.fetching = false
         this._sunState.fetched = true
         this._sunState.isManual = false
-        this._sunState.guardEnabled = false
-        this._sunState.guardArmedAt = 0
         this._sunState.sunDateKey = dateKey
         this._sunState.sunriseIso = res.sunrise
         this._sunState.sunsetIso = res.sunset
@@ -2364,145 +2654,310 @@ Page({
         this._sunState.dayLengthSeconds = computeDayLengthSeconds(res.sunrise, res.sunset, new Date())
         this._sunState.lastFetchedAt = Date.now()
         this._sunState.errorText = ''
+        // 写入当日缓存：之后同区域再连接任何蝴蝶都直接命中，不再请求云函数；
+        // 隔天 dateKey 变化即失效，自动重新获取。
+        writeCachedSunTimes({
+          dateKey,
+          lat,
+          lng,
+          sunriseIso: res.sunrise,
+          sunsetIso: res.sunset,
+          dayLengthText: this._sunState.dayLengthText,
+          locationName: this._sunState.locationName,
+          ts: Date.now()
+        })
         this.addLog(`日出 ${this._sunState.sunriseIso} · 日落 ${this._sunState.sunsetIso}${dateKey ? ` · ${dateKey}` : ''}`)
         const next = this.recomputeSunView(this.data.canControl)
         this.setData({ sun: { ...next, fetching: false, fetched: true, errorText: '' } })
-        this.maybeAutoTriggerSunEffect(next, now)
+        if (deviceId) {
+          this.pushSunScheduleToButterfly(deviceId)
+        }
       })
       .catch(err => {
         this._sunState.fetching = false
         this._sunState.errorText = sunFetchErrorText(err)
-        this._sunState.settingsOpen = true
         this.addLog(`获取日出日落失败：${(err && err.errMsg) || this._sunState.errorText}`)
         this.setData({
           sun: this.recomputeSunView(this.data.canControl, { ...this._sunState, fetching: false })
         })
-        wx.showModal({
-          title: this._sunState.errorText,
-          content: '请先在微信开发者工具里上传部署 getSunTimes 云函数。现在也可以展开下方设置，用占位时间测试守候交互。',
-          confirmText: '我知道了',
-          showCancel: false
-        })
+        if (!options.silent) {
+          wx.showModal({
+            title: this._sunState.errorText,
+            content: '请先在微信开发者工具里上传部署 getSunTimes 云函数后再试。',
+            confirmText: '我知道了',
+            showCancel: false
+          })
+        }
       })
   },
 
-  setSunTimesManually() {
-    const now = new Date()
-    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-    const sunrise = '06:00'
-    const sunset = '18:30'
-    const sunriseDate = new Date(`${today}T${sunrise}:00`)
-    const sunsetDate = new Date(`${today}T${sunset}:00`)
-    if (Number.isNaN(sunriseDate.getTime()) || Number.isNaN(sunsetDate.getTime())) {
-      wx.showToast({ title: '时间格式错误', icon: 'none', duration: 1200 })
-      return
+  // 点击卡片内的日出 / 日落文字（大时间、SUNSET / SUNRISE 标注）→ 立即播放对应灯效。
+  // 原「立即日出 / 立即日落」两个按钮已并入此处。
+  onSunEventTap(event) {
+    const dataset = (event && event.currentTarget && event.currentTarget.dataset) || {}
+    const which = dataset.event || ''
+    if (which === 'sunrise') {
+      this.triggerSunriseEffect()
+    } else if (which === 'sunset') {
+      this.triggerSunsetEffect()
     }
-    this._sunState.fetched = true
-    this._sunState.isManual = true
-    this._sunState.guardEnabled = false
-    this._sunState.guardArmedAt = 0
-    this._sunState.sunDateKey = today
-    this._sunState.sunriseIso = sunriseDate.toISOString()
-    this._sunState.sunsetIso = sunsetDate.toISOString()
-    this._sunState.dayLengthSeconds = Math.max(0, (sunsetDate.getTime() - sunriseDate.getTime()) / 1000)
-    this._sunState.dayLengthText = formatDayLength(this._sunState.dayLengthSeconds)
-    this._sunState.lastFetchedAt = Date.now()
-    this._sunState.errorText = '已使用占位值（06:00 / 18:30），请尽快部署云函数'
-    const next = this.recomputeSunView(this.data.canControl)
-    this.setData({ sun: next })
-    this.addLog('使用占位日出日落 (06:00 / 18:30)，请尽快部署 getSunTimes 云函数')
-    this.maybeAutoTriggerSunEffect(next, now)
   },
 
   triggerSunriseEffect() {
-    const now = new Date()
-    const sun = this.recomputeSunView(this.data.canControl, this._sunState || createDefaultSunState())
-    let triggerKey = ''
-    if (sun.inSunriseWindow) {
-      triggerKey = this.sunEffectTriggerKey('sunrise', now)
-      this._sunState.autoTriggered = this._sunState.autoTriggered || {}
-      this._sunState.autoTriggered[triggerKey] = 'pending'
-    }
-    this.sendSunEffectCmd(SUNRISE_CMD, '日出 45 分钟灯效', 'sunrise',
-      triggerKey ? { autoTriggerKey: triggerKey } : {})
+    this.sendSunEffectCmd(SUNRISE_CMD, '日出灯效', 'sunrise', {})
   },
 
   triggerSunsetEffect() {
+    this.sendSunEffectCmd(SUNSET_CMD, '日落灯效', 'sunset', {})
+  },
+
+  // 组 0x23 帧：[0x23][sr_h][sr_m][ss_h][ss_m][epoch ×4 LE]。
+  // 时刻未知时四个时刻字节全发 0 —— 固件把「全 0」读作**时刻省略**标记，
+  // 只校准软时钟、不排日程（见 papillon_sun_schedule.c 的 clock-only 分支）。
+  // 这一个约定同时保住了两件事：没定位也要能把时钟送过去，以及绝不拿
+  // 一个假时刻去排日程（假时刻会让设备在大白天熄灯）。
+  buildSunTimesFrame(sunriseIso, sunsetIso) {
+    const sunrise = parseSunIso(sunriseIso)
+    const sunset = parseSunIso(sunsetIso)
+    const hasTimes = !!(sunrise && sunset)
+    const srH = hasTimes ? sunrise.getHours() : 0
+    const srM = hasTimes ? sunrise.getMinutes() : 0
+    const ssH = hasTimes ? sunset.getHours() : 0
+    const ssM = hasTimes ? sunset.getMinutes() : 0
+    const epoch = Math.floor(Date.now() / 1000)
+    return {
+      hasTimes,
+      srH,
+      srM,
+      ssH,
+      ssM,
+      frame: [
+        0x23,
+        srH, srM, ssH, ssM,
+        epoch & 0xff, (epoch >> 8) & 0xff, (epoch >> 16) & 0xff, (epoch >> 24) & 0xff
+      ]
+    }
+  },
+
+  // 蝴蝶连接就绪后立刻校准一次软时钟（"每次连接都校准"的快路径）。
+  // 刻意不等定位、不等云函数：这两步都可能失败（未授权定位 / 云函数没部署 /
+  // 没网），而时钟是昼夜作息唯一的输入，拿不到等于整套作息失效。
+  // 时刻取 lastKnown；一份都没有就发纯时钟帧（时刻字节全 0）。
+  // 这台设备能不能接受「时刻省略」帧（0x23 四个时刻字节全 0）？
+  // 判据是状态包第 0 字节的协议版本 —— 它比 semver 更早可用（10 字节包就有，
+  // semver 要 19 字节），且语义上就是为能力协商准备的。
+  canSendClockOnlyFrame(deviceId, knownVersion) {
+    const session = this.sessions[deviceId]
+    const fromSession = session && session.status ? Number(session.status.version) : 0
+    const version = typeof knownVersion === 'number' ? knownVersion : fromSession
+    return version >= SUN_CLOCK_ONLY_STATUS_VERSION
+  },
+
+  // 连接就绪那一刻还不知道固件协议版本（状态包要等第一次 notify / read 才到），
+  // 但「时刻省略」帧必须按版本门禁，又不能干等 —— 所以先挂起，等第一个状态包
+  // 把版本带回来再决定发不发。状态轮询每 2 秒一次，最坏延迟 2 秒。
+  flushPendingClockSync(deviceId, statusVersion) {
+    const pending = this._pendingClockSync
+    if (!pending || pending.deviceId !== deviceId) {
+      return
+    }
+    // 超过 1 分钟才回来的状态包就不认了：那已经不是"连接后的第一个包"，
+    // 期间可能断连重连过，设备还是不是同一台都说不清。
+    if (Date.now() - pending.at > 60000) {
+      this._pendingClockSync = null
+      return
+    }
+    this._pendingClockSync = null
+    this.syncClockToButterfly(deviceId, statusVersion)
+  },
+
+  syncClockToButterfly(deviceId, knownVersion) {
+    if (!deviceId) {
+      return
+    }
+    const last = readLastKnownSunTimes()
+    const built = this.buildSunTimesFrame(last && last.sunriseIso, last && last.sunsetIso)
+    if (!built.hasTimes && !this.canSendClockOnlyFrame(deviceId, knownVersion)) {
+      // 老固件会把全 0 时刻当成"日出 = 日落 = 午夜"，每天半夜放一次日出。
+      // 宁可这一次不校时钟，也不能配一个假时刻上去。
+      this.addLog('固件不支持「时刻省略」时钟帧，已跳过；请升级到 1.4.0 以上')
+      return
+    }
+    this.addLog(built.hasTimes
+      ? `校准蝴蝶时钟（沿用上次时刻 ${pad(built.srH)}:${pad(built.srM)} / ${pad(built.ssH)}:${pad(built.ssM)}）`
+      : '校准蝴蝶时钟（尚未取得日出日落时刻，昼夜作息暂不可用）')
+    this.writeCommandToTargets([deviceId], built.frame, '时钟校准')
+  },
+
+  // 把指定日出/日落本地时间 + 当前 Unix epoch 组帧下发给单只蝴蝶，
+  // 蝴蝶据此维护软时钟并在到点时自主播放（见固件 papillon_sun_schedule）。
+  // 缺时刻时不再直接 return：退回 lastKnown 补上时刻，仍把新 epoch 送过去。
+  pushSunTimesToButterfly(deviceId, sunriseIso, sunsetIso, label) {
+    if (!deviceId) {
+      return
+    }
+    let srIso = sunriseIso
+    let ssIso = sunsetIso
+    if (!parseSunIso(srIso) || !parseSunIso(ssIso)) {
+      const last = readLastKnownSunTimes()
+      srIso = (last && last.sunriseIso) || ''
+      ssIso = (last && last.sunsetIso) || ''
+    }
+    const built = this.buildSunTimesFrame(srIso, ssIso)
+    const tag = label || '日出日落'
+    if (built.hasTimes) {
+      // 记下这次真正下发成功的时刻，供以后无网 / 未授权定位时兜底带时钟。
+      writeLastKnownSunTimes({ sunriseIso: srIso, sunsetIso: ssIso, ts: Date.now() })
+    } else if (!this.canSendClockOnlyFrame(deviceId)) {
+      this.addLog('固件不支持「时刻省略」时钟帧，已跳过；请升级到 1.4.0 以上')
+      return
+    }
+    this.writeCommandToTargets([deviceId], built.frame, `下发${tag}时间`, {
+      onComplete: () => {
+        this.addLog(built.hasTimes
+          ? `已下发${tag}时间至蝴蝶（${pad(built.srH)}:${pad(built.srM)} / ${pad(built.ssH)}:${pad(built.ssM)}）`
+          : `已下发${tag}时间至蝴蝶（时刻缺失，仅校准时钟）`)
+      }
+    })
+  },
+
+  // 蝴蝶连接就绪后自动下发：若已预约明日则优先下发明日时间，否则下发当日时间。
+  pushSunScheduleToButterfly(deviceId) {
+    const s = this._sunState
+    if (!s || !s.fetched || !deviceId) {
+      return
+    }
+    const todayKey = formatDateKey(new Date())
+    if (s.bookedDateKey && todayKey && s.bookedDateKey > todayKey &&
+        s.tomorrowSunriseIso && s.tomorrowSunsetIso) {
+      this.pushSunTimesToButterfly(deviceId, s.tomorrowSunriseIso, s.tomorrowSunsetIso, '明日日出日落')
+      return
+    }
+    this.pushSunTimesToButterfly(deviceId, s.sunriseIso, s.sunsetIso, '日出日落')
+  },
+
+  // 启动时从缓存恢复「明日已预约」状态，使「一天只能点一次」跨重启仍然生效。
+  restoreSunBooking() {
+    const s = this._sunState
+    if (!s) {
+      return
+    }
+    try {
+      const store = wx.getStorageSync(SUN_TIMES_CACHE_KEY)
+      if (!store || typeof store !== 'object' || Array.isArray(store)) {
+        return
+      }
+      const cache = store.booking
+      if (!cache || typeof cache !== 'object') {
+        return
+      }
+      const todayKey = formatDateKey(new Date())
+      if (!todayKey || cache.bookedOnKey !== todayKey) {
+        return
+      }
+      if (!cache.sunriseIso || !cache.sunsetIso) {
+        return
+      }
+      s.bookedOnKey = todayKey
+      s.bookedDateKey = cache.dateKey || ''
+      s.tomorrowSunriseIso = cache.sunriseIso
+      s.tomorrowSunsetIso = cache.sunsetIso
+    } catch (e) {
+      // 读取失败不影响主流程
+    }
+  },
+
+  // 「预约明日」：今日日出日落都结束后（日落已过）才可用；一天只能点一次。
+  // 取明日日出日落（缓存优先，未命中再走云函数）→ 下发给已连接的蝴蝶，并在卡片下方显示明日时间。
+  bookTomorrowSun() {
+    const s = this._sunState
+    if (!s) {
+      return
+    }
     const now = new Date()
-    const sun = this.recomputeSunView(this.data.canControl, this._sunState || createDefaultSunState())
-    let triggerKey = ''
-    if (sun.inSunsetWindow) {
-      triggerKey = this.sunEffectTriggerKey('sunset', now)
-      this._sunState.autoTriggered = this._sunState.autoTriggered || {}
-      this._sunState.autoTriggered[triggerKey] = 'pending'
+    const todayKey = formatDateKey(now)
+    const tomorrowKey = addDaysToDateKey(todayKey, 1)
+    const sunset = parseSunIso(s.sunsetIso)
+    const dayAdvanced = !!s.sunDateKey && !!todayKey && s.sunDateKey > todayKey
+    const todaySunDone = !!sunset && now.getTime() >= sunset.getTime()
+    if (!tomorrowKey || !(todaySunDone || dayAdvanced)) {
+      wx.showToast({ title: '今日日落后方可预约明日', icon: 'none', duration: 1500 })
+      return
     }
-    this.sendSunEffectCmd(SUNSET_CMD, '日落 45 分钟灯效', 'sunset',
-      triggerKey ? { autoTriggerKey: triggerKey } : {})
-  },
-
-  sunEffectTriggerKey(mode, now) {
-    if (!this._sunState || !mode || !now) {
-      return ''
+    // 一天只能点一次：当日已预约过则直接忽略
+    if (s.bookedOnKey && todayKey && s.bookedOnKey === todayKey) {
+      wx.showToast({ title: '今日已预约明日', icon: 'none', duration: 1200 })
+      return
     }
-    const dateKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-    return `${mode}:${dateKey}`
-  },
-
-  markSunEffectTriggered(mode, now) {
-    const triggerKey = this.sunEffectTriggerKey(mode, now)
-    if (!triggerKey) {
-      return ''
-    }
-    this._sunState.autoTriggered = this._sunState.autoTriggered || {}
-    this._sunState.autoTriggered[triggerKey] = Date.now()
-    return triggerKey
-  },
-
-  maybeAutoTriggerSunEffect(sun, now) {
-    if (!sun || !sun.fetched || !sun.guardEnabled || !this._pageVisible || !this.data.canControl || this.data.pendingCommand) {
+    const lat = Number(s.lat)
+    const lng = Number(s.lng)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      wx.showToast({ title: '经纬度格式无效', icon: 'none', duration: 1200 })
       return
     }
 
-    let mode = ''
-    const sunrise = parseSunIso(this._sunState.sunriseIso)
-    const sunset = parseSunIso(this._sunState.sunsetIso)
-    const nowMs = now.getTime()
-    const guardArmedAt = Number(this._sunState.guardArmedAt) || 0
-    const visibleSince = Number(this._pageVisibleSince) || 0
-    const sunriseReady = sunrise && guardArmedAt > 0 && visibleSince > 0 && guardArmedAt <= sunrise.getTime() && visibleSince <= sunrise.getTime()
-    const sunsetReady = sunset && guardArmedAt > 0 && visibleSince > 0 && guardArmedAt <= sunset.getTime() && visibleSince <= sunset.getTime()
-    const sunriseDue = sunriseReady && nowMs >= sunrise.getTime() && nowMs < sunrise.getTime() + SUN_AUTO_TRIGGER_GRACE_MS
-    const sunsetDue = sunsetReady && nowMs >= sunset.getTime() && nowMs < sunset.getTime() + SUN_AUTO_TRIGGER_GRACE_MS
-
-    if (sunriseDue && !sunsetDue) {
-      mode = 'sunrise'
-    } else if (sunsetDue && !sunriseDue) {
-      mode = 'sunset'
+    const finalize = (sunriseIso, sunsetIso, fromCache) => {
+      s.tomorrowSunriseIso = sunriseIso
+      s.tomorrowSunsetIso = sunsetIso
+      s.bookedOnKey = todayKey
+      s.bookedDateKey = tomorrowKey
+      s.booking = false
+      this.setData({ sun: { ...this.recomputeSunView(this.data.canControl), booking: false } })
+      const ids = this.controlTargetIds()
+      if (!ids.length) {
+        wx.showToast({ title: '已取到明日时间，连接蝴蝶后自动下发', icon: 'none', duration: 1800 })
+        this.addLog('预约明日：已取到明日时间，但蝴蝶未连接，未下发')
+        return
+      }
+      ids.forEach(id => this.pushSunTimesToButterfly(id, sunriseIso, sunsetIso, '明日日出日落'))
+      wx.showToast({ title: '明日时间已下发至蝴蝶', icon: 'success', duration: 1500 })
+      const sr = parseSunIso(sunriseIso)
+      const ss = parseSunIso(sunsetIso)
+      this.addLog(`预约明日：日出 ${sr ? formatTimeOfDay(sr) : '--:--'} · 日落 ${ss ? formatTimeOfDay(ss) : '--:--'}${fromCache ? '（缓存）' : ''}`)
     }
-    if (!mode) {
+
+    // 日落后自动获取的「当日」槽位可能已经是明日时间（resolveSunFetchDateKey 会把日期推到明日），
+    // 这种情况直接复用，避免为同一份明日时间重复请求云函数。
+    if (s.sunDateKey === tomorrowKey && s.sunriseIso && s.sunsetIso) {
+      finalize(s.sunriseIso, s.sunsetIso, true)
       return
     }
 
-    const triggerKey = this.sunEffectTriggerKey(mode, now)
-    this._sunState.autoTriggered = this._sunState.autoTriggered || {}
-    if (this._sunState.autoTriggered[triggerKey]) {
+    const cached = readCachedBookingTimes(tomorrowKey, lat, lng)
+    if (cached) {
+      finalize(cached.sunriseIso, cached.sunsetIso, true)
       return
     }
 
-    this._sunState.autoTriggered[triggerKey] = 'pending'
-    this.addLog(`进入${mode === 'sunrise' ? '日出' : '日落'}窗口，自动下发 45 分钟灯效`)
-    this.sendSunEffectCmd(mode === 'sunrise' ? SUNRISE_CMD : SUNSET_CMD,
-      `${mode === 'sunrise' ? '日出' : '日落'} 45 分钟灯效`,
-      mode,
-      { autoTriggerKey: triggerKey })
+    s.booking = true
+    this.setData({ 'sun.booking': true })
+    fetchSunTimesViaCloud(lat, lng, tomorrowKey, false)
+      .then(res => {
+        writeCachedBookingTimes({
+          dateKey: tomorrowKey,
+          lat,
+          lng,
+          sunriseIso: res.sunrise,
+          sunsetIso: res.sunset,
+          dayLengthText: res.dayLength || '',
+          locationName: s.locationName || '',
+          bookedOnKey: todayKey,
+          ts: Date.now()
+        })
+        finalize(res.sunrise, res.sunset, false)
+      })
+      .catch(err => {
+        s.booking = false
+        const msg = sunFetchErrorText(err)
+        this.setData({ sun: { ...this.recomputeSunView(this.data.canControl), booking: false } })
+        wx.showToast({ title: msg, icon: 'none', duration: 1500 })
+        this.addLog(`预约明日失败：${(err && err.errMsg) || msg}`)
+      })
   },
 
   sendSunEffectCmd(bytes, label, mode, options = {}) {
     const targetIds = this.controlTargetIds()
     if (!targetIds.length) {
-      if (options.autoTriggerKey && this._sunState && this._sunState.autoTriggered) {
-        delete this._sunState.autoTriggered[options.autoTriggerKey]
-      }
       this.addLog('设备还未准备好，无法下发日出/日落灯效')
       wx.showToast({ title: '请先连接电子蝴蝶', icon: 'none', duration: 1200 })
       return
@@ -2531,13 +2986,6 @@ Page({
           lightSyncState: result.failed ? 'fail' : 'success',
           lightSyncText: result.failed ? `${label}失败` : `${label}已启动`
         })
-        if (options.autoTriggerKey && this._sunState && this._sunState.autoTriggered) {
-          if (result.failed) {
-            delete this._sunState.autoTriggered[options.autoTriggerKey]
-          } else {
-            this._sunState.autoTriggered[options.autoTriggerKey] = Date.now()
-          }
-        }
         this.clearLightSyncSoon()
         wx.showToast({
           title: result.failed ? `${mode === 'sunrise' ? '日出' : '日落'}灯效失败` : `${mode === 'sunrise' ? '日出' : '日落'}灯效已启动`,
@@ -2567,19 +3015,17 @@ Page({
             fallback()
             return
           }
-          this._currentWifi = ssid
-          if (!this._otaInput) {
-            this._otaInput = { ssid: '', password: '' }
+          if (!this._wifiInput) {
+            this._wifiInput = { ssid: '', password: '' }
           }
-          this._otaInput.ssid = ssid
+          this._wifiInput.ssid = ssid
           this.setData({
-            ota: {
-              ...this.data.ota,
-              ssid,
-              detail: `已自动填入 ${ssid}，请补全密码`
-            }
+            'wifi.ssid': ssid,
+            'wifi.canSubmit': canSubmitWifi(ssid, this._wifiInput.password)
           })
           this.addLog(`自动填入手机当前 Wi-Fi：${ssid}`)
+          // 密码不会自动带入（微信拿不到），所以这里只提示已填 SSID
+          wx.showToast({ title: '已填入 SSID，请补全密码', icon: 'none', duration: 1500 })
         },
         fail: err => {
           this.addLog(`获取当前 Wi-Fi 失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
@@ -2594,25 +3040,33 @@ Page({
     }
   },
 
-  startOta() {
+  // ===== 08 · Wi-Fi 配置：只下发凭据，不触发升级（2026-09-13 与 OTA 解耦）=====
+  // 固件在 OTA 任务里按 take_wifi_credentials()（本次 BLE 缓冲）|| load_credentials(NVS)
+  // 取凭据，所以「先配网、再升级」两段式不需要任何固件改动：凭据会留在缓冲里，
+  // 直到 0x19 触发升级时才被取走并写进 NVS。
+  // 也因为没有进度可言（1~3 片，每片 50ms），这里不占用 ota 的进度通道，
+  // 失败只落在 wifi.errorText + 日志，不污染 otaState。
+  writeWifiCredentials() {
     const session = this.sessions[this.data.activeDeviceId]
-    if (!session || !session.otaCapable || !session.wifiCredCharacteristicId) {
-      this.addLog('当前固件不支持 OTA，请升级到最新版固件')
-      wx.showToast({ title: '当前固件不支持 OTA', icon: 'none', duration: 1500 })
+    if (!session || !session.wifiCredCharacteristicId) {
+      this.addLog('当前固件未提供 Wi-Fi 凭据特征，无法配置')
+      wx.showToast({ title: '当前固件不支持配网', icon: 'none', duration: 1500 })
       return
     }
-    if (!this._otaInput || !this._otaInput.ssid || !this._otaInput.password) {
+    const ssid = (this._wifiInput && this._wifiInput.ssid) || ''
+    const password = (this._wifiInput && this._wifiInput.password) || ''
+    if (!ssid || !password) {
       wx.showToast({ title: '请补全 Wi-Fi 名称和密码', icon: 'none', duration: 1200 })
       return
     }
-    if (this._otaInput.password.length < 8) {
+    if (password.length < 8) {
       wx.showToast({ title: '密码至少 8 位', icon: 'none', duration: 1200 })
       return
     }
 
-    const buffer = encodeWifiCredentials(this._otaInput.ssid, this._otaInput.password)
+    const buffer = encodeWifiCredentials(ssid, password)
     if (!buffer) {
-      const usedBytes = stringToUtf8Bytes(this._otaInput.ssid).length + 1 + stringToUtf8Bytes(this._otaInput.password).length
+      const usedBytes = stringToUtf8Bytes(ssid).length + 1 + stringToUtf8Bytes(password).length
       this.addLog(`Wi-Fi 信息超长：${usedBytes} 字节，设备上限 ${WIFI_CRED_MAX_LEN} 字节（中文按 UTF-8 计 3 字节/字）`)
       wx.showToast({ title: 'Wi-Fi 信息过长', icon: 'none', duration: 1500 })
       return
@@ -2622,43 +3076,34 @@ Page({
     const sessions = { ...this.sessions }
     const deviceId = session.deviceId
     const target = sessions[deviceId]
-    target.otaBusy = true
-    target.otaState = 'wifi'
-    target.otaProgress = 12
-    target.otaProgressTitle = '写入 Wi-Fi 凭据'
-    target.otaProgressDetail = `凭据 ${buffer.byteLength - 1} 字节，分 ${chunks.length} 片下发`
-    target.otaProgressFillClass = ''
-    target.otaFirmwareUrl = ''
-    target.otaStartedAt = Date.now()
-    target.otaWifiCredSent = false
-    // 记录升级前的固件版本，升级后重连读到新版本即可判定成功
-    target.otaBaselineFwCode = target.fwVersionCode || 0
-    this.syncSessionsToView(sessions, deviceId)
+    target.wifiBusy = true
+    target.wifiErrorText = ''
+    // 2026-09-15：进度写进 wifi 自己的字段（显示在 08 配网状态行），
+    // 不再借 06 的 lightSync 同步条 —— 那条是灯效/颜色/亮度的。
+    target.wifiDeliverState = 'syncing'
+    target.wifiDeliverText = '正在下发 Wi-Fi 凭据'
+    this.syncSessionsToView(sessions, deviceId, {
+      pendingCommand: 'wifi'
+    })
     this.writeWifiCredChunks(deviceId, target, chunks)
   },
 
   writeWifiCredChunks(deviceId, session, chunks, index = 0) {
     if (index >= chunks.length) {
-      this.finalizeWifiCredWrite(deviceId)
+      const sessions = { ...this.sessions }
+      const target = sessions[deviceId]
+      if (target) {
+        target.wifiBusy = false
+        target.wifiDeliverState = 'done'
+        target.wifiDeliverText = 'Wi-Fi 凭据已下发'
+      }
+      this.addLog('Wi-Fi 凭据已下发，等待设备回报')
+      this.syncSessionsToView(sessions, deviceId, {
+        pendingCommand: ''
+      })
+      wx.showToast({ title: '凭据已下发', icon: 'success', duration: 1200 })
       return
     }
-
-    const written = index
-    const totalChunks = chunks.length
-    const percent = 12 + Math.round((written / totalChunks) * 38)
-    const chunkBytes = chunks[index].byteLength
-
-    session.otaProgress = percent
-    session.otaProgressTitle = `写入凭据 ${written + 1}/${totalChunks}`
-    session.otaProgressDetail = `本片 ${chunkBytes} 字节`
-    this.setData({
-      ota: {
-        ...this.data.ota,
-        progressPercent: percent,
-        progressTitle: session.otaProgressTitle,
-        detail: session.otaProgressDetail
-      }
-    })
 
     wx.writeBLECharacteristicValue({
       deviceId,
@@ -2672,27 +3117,69 @@ Page({
         }, 50)
       },
       fail: err => {
-        this.markOtaFailed(deviceId, `凭据写入失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
+        const message = `凭据写入失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`
+        const sessions = { ...this.sessions }
+        const target = sessions[deviceId]
+        if (target) {
+          target.wifiBusy = false
+          target.wifiErrorText = message
+          target.wifiDeliverState = 'fail'
+          target.wifiDeliverText = 'Wi-Fi 凭据下发失败'
+        }
+        this.addLog(message)
+        this.syncSessionsToView(sessions, deviceId, {
+          pendingCommand: ''
+        })
+        wx.showToast({ title: 'Wi-Fi 凭据下发失败', icon: 'none', duration: 1500 })
       }
     })
   },
 
-  finalizeWifiCredWrite(deviceId) {
-    const sessions = { ...this.sessions }
-    const target = sessions[deviceId]
-    if (!target) {
+  // ===== 09 · OTA：只发 0x19（START_OTA），凭据由固件在 OTA 任务里自取 =====
+  // 前置条件 = ota.directUpgrade（NVS 存过 / 本次已在缓冲里）。
+  startOta() {
+    const session = this.sessions[this.data.activeDeviceId]
+    if (!session || !session.otaCapable) {
+      this.addLog('当前固件不支持 OTA，请升级到最新版固件')
+      wx.showToast({ title: '当前固件不支持 OTA', icon: 'none', duration: 1500 })
       return
     }
+    if (session.otaBusy) {
+      return
+    }
+    const ota = buildOtaViewState(session, this._latestFirmwareInfo)
+    if (!ota.directUpgrade) {
+      this.addLog('尚无 Wi-Fi 凭据：请先在 08 DEVICE → Wi-Fi 配置 下发凭据')
+      wx.showToast({ title: '请先完成 Wi-Fi 配置', icon: 'none', duration: 1500 })
+      this.gotoWifiConfig()
+      return
+    }
+
+    const sessions = { ...this.sessions }
+    const deviceId = session.deviceId
+    const target = sessions[deviceId]
+    target.otaBusy = true
+    target.otaState = 'ota'
     target.otaProgress = 55
     target.otaProgressTitle = '触发 OTA 下载'
     target.otaProgressDetail = '等待设备连接 Wi-Fi'
-    target.otaWifiCredSent = true
+    target.otaProgressFillClass = ''
+    // 记录升级前的固件版本，升级后重连读到新版本即可判定成功
+    target.otaBaselineFwCode = target.fwVersionCode || 0
     this.syncSessionsToView(sessions, deviceId, {
       pendingCommand: 'ota',
       lightSyncState: 'syncing',
       lightSyncText: 'OTA 升级准备中'
     })
+    this.triggerOta(deviceId)
+  },
 
+  // 只负责发 0x19 并开始守候；配网与之无关，见 writeWifiCredentials。
+  triggerOta(deviceId) {
+    const target = this.sessions[deviceId]
+    if (!target) {
+      return
+    }
     wx.writeBLECharacteristicValue({
       deviceId,
       serviceId: target.serviceId,
@@ -2855,16 +3342,31 @@ Page({
     const connected = connectedCount > 0
     const ready = !!(activeSession && activeSession.ready)
     const activeName = activeSession ? activeSession.name : DEVICE_NAME
-    const connectionText = connectedCount > 0
-      ? `${activeName} · ${sessionStateText(activeSession)}`
-      : (this.data.scanning ? '正在寻找 PAPILLON' : '')
 
-    const ota = buildOtaViewState(activeSession, this._otaInput, this._currentWifi, this._latestFirmwareInfo)
+    const deviceRecord = {
+      name: activeName,
+      deviceId: nextActiveDeviceId,
+      stateText: activeSession ? sessionStateText(activeSession) : '离线',
+      rssi: activeSession ? (activeSession.RSSI || 0) : 0,
+      rssiText: activeSession && activeSession.RSSI ? `${activeSession.RSSI} dBm` : '--',
+      // 带 codenum（1.3.0.64），与 09 OTA 的「当前固件版本」同一口径，见 deviceFirmwareText
+      firmware: deviceFirmwareText(activeSession) || '--',
+      sensor: flags.sensorAvailable ? 'SHT40 · Temp / Humidity' : '--'
+    }
+
+    const ota = buildOtaViewState(activeSession, this._latestFirmwareInfo)
+    // 配网与 OTA 各自独立的视图对象：一个是"设备侧凭据状态 + 手机侧草稿"，
+    // 一个是"版本对照 + 升级进度"，互不污染。
+    const wifi = buildWifiViewState(activeSession, this._wifiInput)
     // 日出日落视图记忆化：稳态（canControl 未变化）下跳过 buildSunViewState 日期运算与 sun 重发，
     // 只在设备连接/断开导致 canControl 变化时重算一次。sun 的子字段仍由各 sun.* setData 直接更新。
     const sunDirty = !this._sunView || this._sunViewCanControl !== canControl
     const sun = sunDirty ? this.recomputeSunView(canControl) : this._sunView
-    const sunBadgeText = sun.windowKey === 'sunrise' ? '日出窗口'
+    // 夜间休眠（状态包 BIT7）优先于窗口文案：休眠时灯是灭的，
+    // 这时再显示"日出窗口"会让人以为设备坏了。老固件 BIT7 恒 0，走原逻辑。
+    const sunBadgeText = flags.nightAsleep
+      ? '夜间休眠'
+      : sun.windowKey === 'sunrise' ? '日出窗口'
       : sun.windowKey === 'sunset' ? '日落窗口'
       : sun.windowKey === 'both' ? '日出+日落'
       : (sun.fetched ? '今日已知' : '等待获取')
@@ -2887,11 +3389,8 @@ Page({
       readyDeviceCount: readyCount,
       connectedDeviceCount: connectedCount,
       controlScope: effectiveScope,
-      controlScopeText: controlScopeText(effectiveScope, readyCount),
-      controlScopeAllEnabled: readyCount > 1,
-      connectionText,
-      connectionPillText: connectedCount > 1 ? `${connectedCount} 已连接` : (connected ? '已连接' : '未连接'),
-      lightSyncText: syncIdleText(effectiveScope, readyCount, canControl),
+      deviceRecord,
+      lightSyncText: syncIdleText(effectiveScope, readyCount),
       status,
       flags,
       brightnessDraft: brightness,
@@ -2903,7 +3402,7 @@ Page({
       offsetSyncText: activeSession ? activeSession.offsetSyncText : '等待设备状态',
       currentPlanetColor: computeCurrentPlanetColor(status && status.mode),
       ota,
-      otaBadgeText: buildOtaBadge(ota.capable, ota.unsupported, ota.outdated, ota.deviceVersionTag),
+      wifi,
       sunWindowMinutes: SUN_WINDOW_MINUTES,
       sunBadgeText,
       ...brightnessControlState(brightness),
@@ -2930,6 +3429,12 @@ Page({
       viewState.lightSyncText = this.data.lightSyncText
     }
 
+    // 连接状态跃迁并入同一次 setData，避免多跨一次逻辑层↔渲染层通道
+    const transitionMessage = this.stateTransitionLog(viewState.deviceRecord.stateText, viewState.activeDeviceName)
+    if (transitionMessage) {
+      viewState.logs = [`${this.logTimeLabel()} ${transitionMessage}`].concat(this.data.logs).slice(0, LOG_MAX_LINES)
+    }
+
     this.setData({
       ...viewState,
       ...extraData
@@ -2954,9 +3459,7 @@ Page({
     this.setData({
       devices: sessionList.map(item => deviceRowFromSession(item, activeDeviceId)),
       readyDeviceCount: readyCount,
-      connectedDeviceCount: connectedCount,
-      controlScopeAllEnabled: readyCount > 1,
-      connectionPillText: connectedCount > 1 ? `${connectedCount} 已连接` : (connectedCount > 0 ? '已连接' : '未连接')
+      connectedDeviceCount: connectedCount
     }, () => {
       if (typeof callback === 'function') {
         callback()
@@ -2987,6 +3490,10 @@ Page({
     this.syncSessionsToView(sessions, this.data.activeDeviceId, {}, callback)
   },
 
+  // 受控目标解析。
+  // ⚠️ 2026-09-13 起 WXML 的「当前 / 全部」切换行已删除（一次只连一只蝴蝶，
+  //    「全部」恒 disabled），controlScope 现在恒为 'active'；下面的 all 分支
+  //    **保留但休眠**——若日后恢复多设备并存，把切换 UI 加回来即可，逻辑无需重写。
   controlTargetIds() {
     const sessions = Object.values(this.sessions)
     if (this.data.controlScope === CONTROL_SCOPES.all && this.data.readyDeviceCount > 1) {
@@ -2995,15 +3502,11 @@ Page({
     return this.data.activeDeviceId && this.data.ready ? [this.data.activeDeviceId] : []
   },
 
-  setControlScope(event) {
-    const scope = event.currentTarget.dataset.scope
-    const nextScope = scope === CONTROL_SCOPES.all ? CONTROL_SCOPES.all : CONTROL_SCOPES.active
-    this.syncSessionsToView(this.sessions, this.data.activeDeviceId, {
-      controlScope: nextScope,
-      lightSyncState: 'idle'
-    })
-  },
-
+  // 切换「当前受控设备」。
+  // ⚠️ 2026-09-13 起 WXML 不再调用（设备列表搬到封面扫描面板后，行点击被移除，
+  // 只保留「连接」按钮）。保留实现是因为：连接流程里 syncSessionsToView(_, deviceId)
+  // 已顺带切换了当前设备，这个方法本身没错，未来多设备场景下「点名字切换控制对象」
+  // 仍是最直接的入口。若要彻底清理，先确认多设备切换不需要它。
   activateDevice(event) {
     const deviceId = event.currentTarget.dataset.deviceId
     if (!deviceId || !this.sessions[deviceId]) {
@@ -3053,12 +3556,28 @@ Page({
     })
   },
 
+  // 手动收起扫描结果面板：只折起列表，不停止扫描本身
+  // （想彻底停扫描用「断开」或连接设备，连接时 connectDevice 会 stopBluetoothDevicesDiscovery）
+  closeScanList() {
+    this.setData({ scanListVisible: false })
+  },
+
   startScan() {
+    // 一次只连一只蝴蝶（2026-09-13 产品定调）：
+    // 已连接时不允许再扫描换蝶 —— 必须先「断开」，断开后按钮自动恢复。
+    if (this.data.connected) {
+      wx.showToast({ title: '请先断开当前蝴蝶', icon: 'none' })
+      return
+    }
     this.track('scan_start')
+    // 借这次用户手势顺手申请模糊定位（位置接口须在用户主动触发下申请）。
+    // 不 await：定位失败/被拒都不该拖住扫描。坐标就绪后，蝴蝶连上时会用它取日出日落。
+    this.resolveSunGeo(true)
     this.setData({
       busy: true,
-      scanButtonText: '正在扫描...',
-      connectionText: '正在打开手机蓝牙'
+      // 扫描结果就地展开在按钮下方，不再需要滚到 DEVICE 章节去看列表
+      scanListVisible: true,
+      scanButtonText: '正在扫描...'
     })
 
     this.ensurePrivacyAuthorized(granted => {
@@ -3066,8 +3585,7 @@ Page({
         this.setData({
           busy: false,
           scanning: false,
-          scanButtonText: '扫描 PAPILLON',
-          connectionText: '需同意隐私协议后使用'
+          scanButtonText: '扫描 PAPILLON'
         })
         return
       }
@@ -3081,8 +3599,7 @@ Page({
           this.setData({
             busy: false,
             scanning: false,
-            scanButtonText: '重新扫描',
-            connectionText: '请打开手机蓝牙'
+            scanButtonText: '重新扫描'
           })
           this.addLog(`蓝牙初始化失败：${err.errMsg || err.errCode}`)
         }
@@ -3105,8 +3622,7 @@ Page({
         this.syncSessionsToView(sessions, this.data.activeDeviceId, {
           busy: false,
           scanning: true,
-          scanButtonText: '继续扫描',
-          connectionText: '正在寻找 PAPILLON'
+          scanButtonText: '继续扫描'
         })
         this.addLog('开始扫描 PAPILLON')
       },
@@ -3114,8 +3630,7 @@ Page({
         this.setData({
           busy: false,
           scanning: false,
-          scanButtonText: '重新扫描',
-          connectionText: '扫描启动失败'
+          scanButtonText: '重新扫描'
         })
         this.addLog(`扫描失败：${err.errMsg || err.errCode}`)
       }
@@ -3132,7 +3647,11 @@ Page({
     foundDevices.forEach(device => {
       const name = device.name || device.localName || ''
       const serviceUuids = (device.advertisServiceUUIDs || []).map(normalizeUuid)
-      const looksLikePapillon = looksLikePapillonName(name) || serviceUuids.indexOf(SERVICE_UUID) >= 0
+      // 终端也广播 PAPILLON-NEST-xxxxxx，会被名字判据 `PAPILLON-` 前缀误认成蝴蝶，
+      // 然后以「蝴蝶」身份进 session 列表 —— 所有蝴蝶逻辑（状态包解析 / OTA /
+      // 温湿度）会跑在一个根本没有状态包的设备上。名字给人看，UUID 给程序分流。
+      const isNest = serviceUuids.indexOf(NEST_PROV_SERVICE_UUID) >= 0
+      const looksLikePapillon = !isNest && (looksLikePapillonName(name) || serviceUuids.indexOf(SERVICE_UUID) >= 0)
 
       if (!looksLikePapillon || !device.deviceId) {
         return
@@ -3170,30 +3689,6 @@ Page({
     this.syncSessionsToView(sessions, this.data.activeDeviceId || firstNewDeviceId)
   },
 
-  // 单操作焦点：把除 targetDeviceId 之外、且处于"已连接/正在连接/已就绪"任一活跃态
-  // 的设备一次性断掉。复用 disconnectTargets（已含 closeBLEConnection +
-  // resetSessionConnection + syncSessionsToView）。被扫到但尚未连接的设备不在此列，
-  // 保留在列表里供用户后续切换。
-  dropOtherActiveSessions(targetDeviceId, targetName) {
-    const sessions = this.sessions || {}
-    const otherIds = Object.keys(sessions).filter(id => {
-      if (id === targetDeviceId) return false
-      const s = sessions[id]
-      return !!(s && (s.connected || s.connecting || s.ready))
-    })
-    if (otherIds.length === 0) {
-      return
-    }
-    const names = otherIds
-      .map(id => (sessions[id] && sessions[id].name) || id)
-      .filter(Boolean)
-      .join('、')
-    this.disconnectTargets(otherIds)
-    this.addLog(
-      `已切换为单设备模式，自动断开 ${otherIds.length} 台：${names}（准备连接 ${targetName || targetDeviceId}）`
-    )
-  },
-
   connectDevice(event) {
     const deviceId = event.currentTarget.dataset.deviceId
     const device = this.sessions[deviceId] || this.data.devices.find(item => item.deviceId === deviceId)
@@ -3211,15 +3706,21 @@ Page({
       this.syncSessionsToView(sessions, deviceId)
       return
     }
-    // 单操作焦点：切到新设备前先断开其它已连接/正在连接的设备，
-    // 避免屏幕上只显示 activeSession 但蓝牙层还并联着其它设备，
-    // 造成"我按下去的命令到底发到哪只蝴蝶"这种状态混淆。
-    this.dropOtherActiveSessions(deviceId, session.name)
+    // 一次只连一只蝴蝶（2026-09-13 产品定调）：
+    // 连新的之前先把其它已连接的会话全部断掉，杜绝两台并存。
+    // 放在这里而不是只靠 UI 禁用扫描，是为了任何入口（含后续加的快捷入口）都生效。
+    const staleIds = Object.keys(sessions).filter(id => id !== deviceId && sessions[id].connected)
+    if (staleIds.length) {
+      staleIds.forEach(id => {
+        wx.closeBLEConnection({ deviceId: id })
+        resetSessionConnection(sessions[id])
+      })
+      this.addLog(`已断开先前的 ${staleIds.length} 台连接，改为连接 ${session.name}`)
+    }
     session.connecting = true
     sessions[deviceId] = session
     this.syncSessionsToView(sessions, deviceId, {
-      busy: true,
-      connectionText: `正在连接 ${device ? device.name : DEVICE_NAME}`
+      busy: true
     })
 
     if (this.data.scanning) {
@@ -3236,8 +3737,7 @@ Page({
           this.setData({
             busy: false,
             scanning: false,
-            scanButtonText: '重新扫描',
-            connectionText: '已连接，正在发现服务'
+            scanButtonText: '重新扫描'
           })
         })
         this.addLog(`${session.name} 已连接`)
@@ -3267,8 +3767,7 @@ Page({
           resetSessionConnection(item)
         }, () => {
           this.setData({
-            busy: false,
-            connectionText: '连接失败'
+            busy: false
           })
         })
         this.addLog(`${session.name} 连接失败：${err.errMsg || err.errCode}`)
@@ -3286,8 +3785,7 @@ Page({
             resetSessionConnection(item)
           }, () => {
             this.setData({
-              busy: false,
-              connectionText: '未找到 PAPILLON 服务'
+              busy: false
             })
           })
           this.addLog('未找到 PAPILLON 服务')
@@ -3296,10 +3794,6 @@ Page({
 
         this.updateSession(deviceId, item => {
           item.serviceId = service.uuid
-        }, () => {
-          this.setData({
-            connectionText: '已找到服务，正在读取通道'
-          })
         })
         this.addLog('已找到 PAPILLON 服务')
         this.discoverCharacteristics(deviceId, service.uuid)
@@ -3309,8 +3803,7 @@ Page({
           resetSessionConnection(item)
         }, () => {
           this.setData({
-            busy: false,
-            connectionText: '服务发现失败'
+            busy: false
           })
         })
         this.addLog(`服务发现失败：${err.errMsg || err.errCode}`)
@@ -3336,8 +3829,7 @@ Page({
             resetSessionConnection(item)
           }, () => {
             this.setData({
-              busy: false,
-              connectionText: '状态或命令通道缺失'
+              busy: false
             })
           })
           this.addLog('未找到状态通知或命令写入通道')
@@ -3399,8 +3891,7 @@ Page({
           resetSessionConnection(item)
         }, () => {
           this.setData({
-            busy: false,
-            connectionText: '通道发现失败'
+            busy: false
           })
         })
         this.addLog(`通道发现失败：${err.errMsg || err.errCode}`)
@@ -3426,10 +3917,17 @@ Page({
         }, () => {
           this.setData({
             busy: false,
-            lightSyncState: 'idle'
+            lightSyncState: 'idle',
+            // 连接真正就绪（notify 订阅成功）→ 收起扫描列表。
+            // 此刻封面银蝶已变彩蝶（connectedDeviceCount > 0），
+            // 列表消失 + 蝴蝶变色是同一个动作，用户不用再点一次。
+            scanListVisible: false
           })
         })
         this.addLog('状态通知已开启')
+        // 蝴蝶接入即自动确保当日同区域日出日落已就绪，并把时间下发给这只蝴蝶
+        // （命中缓存只读、未命中才请求云函数）。
+        this.ensureSunTimesOnConnect(deviceId)
         // iOS 微信 BLE 兼容：订阅后先 read 一次特征值，强制 CCCD 写入确认，
         // 避免连续订阅时第一个 notify 通道静默失效（ACK 正常但 STATUS 收不到）。
         // 同时直接检查 success 回调里的 res.value——部分微信版本在 success 里直接返回数据。
@@ -3479,8 +3977,7 @@ Page({
           item.connecting = false
         }, () => {
           this.setData({
-            busy: false,
-            connectionText: '通知开启失败'
+            busy: false
           })
         })
         this.addLog(`通知开启失败：${err.errMsg || err.errCode}`)
@@ -3597,11 +4094,19 @@ Page({
         const fallbackView = new DataView(statusBuffer)
         const fallbackTemperature = fallbackView.getInt16(5, true) / 100
         const fallbackHumidity = fallbackView.getUint16(7, true) / 100
+        const fallbackTemperatureTone = temperatureStateTone(fallbackTemperature, true)
+        const fallbackHumidityTone = humidityStateTone(fallbackHumidity, true)
         this.setData({
           'status.temperature': fallbackTemperature,
           'status.humidity': fallbackHumidity,
           'status.temperatureText': `${fallbackTemperature.toFixed(1)}°C`,
           'status.humidityText': `${Math.round(fallbackHumidity)}%`,
+          'status.temperatureReading': fallbackTemperature.toFixed(1),
+          'status.humidityReading': `${Math.round(fallbackHumidity)}`,
+          'status.temperatureStateTone': fallbackTemperatureTone,
+          'status.humidityStateTone': fallbackHumidityTone,
+          'status.temperatureStateTier': readingTierText(fallbackTemperatureTone),
+          'status.humidityStateTier': readingTierText(fallbackHumidityTone),
           'status.filterReady': true,
           'status.temperatureStateText': '已读取',
           'status.humidityStateText': '已读取',
@@ -3833,6 +4338,10 @@ Page({
     const statusFwVersion = hasFwVersion ? `${statusFwMajor}.${statusFwMinor}.${statusFwPatch}` : ''
     const temperatureWarning = (flags & STATUS_FLAGS.temperatureWarning) !== 0
     const humidityWarning = (flags & STATUS_FLAGS.humidityWarning) !== 0
+    // BIT7（V45 昼夜作息）：夜间静置满 1 小时后设备灭灯待机。注意它是**待机**
+    // 不是**离线** —— BLE 广播一直在，手机随时能连上，连上即苏醒。
+    // 老固件该位恒 0，所以这里只会读到 false，等价于"不支持"。
+    const nightAsleep = (flags & STATUS_FLAGS.nightAsleep) !== 0
     const temperatureAlertActive = hasEnvAlertFlags
       ? (envAlertFlags & ENV_ALERT_FLAGS.temperatureActive) !== 0
       : temperatureWarning
@@ -3854,22 +4363,32 @@ Page({
       wifiConnected,
       wifiCredSaved,
       wifiError,
-      wifiReady: wifiCredSaved && wifiConnected,
-      wifiPending: wifiCredReceived && !wifiCredSaved && !wifiError
+      wifiReady: wifiCredSaved && wifiConnected
     }
     const sensorDataReady = parsedFlags.filterReady ||
       (parsedFlags.sensorAvailable && parsedFlags.sensorReadOk)
     const temperatureStatusText = temperatureStateText(temperature, sensorDataReady)
     const humidityStatusText = humidityStateText(humidity, sensorDataReady)
+    const temperatureTone = temperatureStateTone(temperature, sensorDataReady)
+    const humidityTone = humidityStateTone(humidity, sensorDataReady)
     const temperatureGauge = temperatureGaugePercent(temperature, sensorDataReady)
     const humidityGauge = humidityGaugePercent(humidity, sensorDataReady)
     const shouldResetEffectClock = session.status.mode !== mode || !session.effectStartedAt
     // 状态包第 0 字节是"状态协议版本"，不是固件版本。固件版本优先级：
     //   1) 状态包自带的 semver（第 16~18 字节，iOS/Android 都可靠送达）
-    //   2) FW_VERSION 只读特征读到的（部分 iOS 不上报，可能为空）
+    //   2) **保留**上一次解析出的有效版本（FW_VERSION 特征回包写回的也是这个字段）
     //   3) 兜底"未知"
-    const knownFirmwareVersion = session.fwVersionCode > 0 ? session.status.deviceVersion : ''
-    const deviceVersion = statusFwVersion || knownFirmwareVersion || '未知'
+    // ⚠️ 第 2 级必须是「保留」而不是重算。parseStatus 有两条入口：完整 20 字节 notify，
+    //    和 parseAck() 切出的 10 字节状态前缀兜底（那条路 hasFwVersion 恒为 false）。
+    //    少了这级保留，一次「请求状态」的 ACK 回包就会把上一条完整包解析出的 `1.3.0`
+    //    覆盖成字符串 '未知' —— 表现为「FIRMWARE 一行间歇性什么都不显示」。
+    // ⚠️ 保留时同样要校验：全 0 的 semver（固件那三字节没填）不是有效版本号，
+    //    否则会把「0.0.0」当成真实版本一路带下去。
+    const prevDeviceVersion = String((session.status && session.status.deviceVersion) || '')
+    const validPrevVersion = isValidSemver(prevDeviceVersion) && !/^0(\.0)+$/.test(prevDeviceVersion.trim())
+      ? prevDeviceVersion
+      : ''
+    const deviceVersion = statusFwVersion || validPrevVersion || '未知'
     const wifiStatusText = buildWifiStatusText(wifiCredReceived, wifiConnected, wifiCredSaved, wifiError)
     const nextStatus = {
       version,
@@ -3884,12 +4403,14 @@ Page({
       humidity,
       temperatureText: sensorDataReady ? `${temperature.toFixed(1)}°C` : '--.-°C',
       humidityText: sensorDataReady ? `${Math.round(humidity)}%` : '--%',
+      temperatureReading: sensorDataReady ? temperature.toFixed(1) : '--.-',
+      humidityReading: sensorDataReady ? `${Math.round(humidity)}` : '--',
       temperatureStateText: temperatureStatusText,
       humidityStateText: humidityStatusText,
-      temperatureStateTone: temperatureStateTone(temperature, sensorDataReady),
-      humidityStateTone: humidityStateTone(humidity, sensorDataReady),
-      humidityIconTier: humidityIconTier(humidity, sensorDataReady),
-      temperatureIconTier: temperatureIconTier(temperature, sensorDataReady),
+      temperatureStateTone: temperatureTone,
+      humidityStateTone: humidityTone,
+      temperatureStateTier: readingTierText(temperatureTone),
+      humidityStateTier: readingTierText(humidityTone),
       temperatureGaugeStyle: gaugeStyle(temperatureGauge),
       temperatureGaugeMarkerStyle: gaugeMarkerStyle(temperatureGauge),
       humidityGaugeStyle: gaugeStyle(humidityGauge),
@@ -3940,6 +4461,13 @@ Page({
     } else if (!prevFlags.wifiError && wifiError) {
       wx.showToast({ title: 'Wi-Fi 凭据无效', icon: 'none', duration: 1800 })
     }
+    // 昼夜作息状态翻转只写日志、不弹 Toast：它每小时最多发生两次，且在夜间
+    // 无人值守时发生，弹窗只会吵到用户。留痕是为了定位"为什么灯自己灭了"。
+    if (prevFlags.nightAsleep !== nightAsleep) {
+      this.addLog(nightAsleep
+        ? '蝴蝶进入夜间休眠（灯已灭，BLE 仍可连接）'
+        : '蝴蝶已苏醒')
+    }
 
     const activeDeviceId = this.data.activeDeviceId || deviceId
     if (deviceId === activeDeviceId) {
@@ -3948,7 +4476,25 @@ Page({
       this.refreshDeviceRows(sessions)
     }
 
+    // 连接后挂起的时钟校准在这里收口：此刻才知道协议版本，能安全判断
+    // 这台设备吃不吃得下「时刻省略」帧。
+    this.flushPendingClockSync(deviceId, version)
+
     this.addLog(`${session.name} 状态 ${bufferToHex(buffer)}`)
+
+    // 一次性固件版本探针：把状态包里与版本有关的形状摊平成一行人话。
+    // 08 的 FIRMWARE 行有三个数据源（状态包 semver / FW_VERSION 特征 / 设备信息特征），
+    // 只显示 '--' 时无法区分是哪一条断了 —— 这条日志直接给出分诊结论：
+    //   「状态包固件 未携带」        → 设备跑的是老固件（第 16~18 字节是后加的）→ 需 OTA
+    //   「状态包固件 1.3.0」但行仍 '--' → 渲染层问题，查 deviceRecord 的刷新时机
+    if (!nextSession.versionProbeLogged) {
+      nextSession.versionProbeLogged = true
+      const fwBytes = hasFwVersion ? `${statusFwMajor}.${statusFwMinor}.${statusFwPatch}` : '未携带'
+      // code 为 null 才是「未读到」；0 是「读到了但固件没带发布号」，两者的
+      // 排障含义完全不同，所以用 Number.isFinite 而不是 `|| '未读到'`。
+      const probeCode = Number.isFinite(nextSession.fwVersionCode) ? nextSession.fwVersionCode : '未读到'
+      this.addLog(`固件版本探针：包长 ${buffer.byteLength} / 协议 v${version} / 状态包固件 ${fwBytes} / FW_VERSION 特征 code ${probeCode}（build ${nextSession.fwBuild || '—'}） / 设备信息特征 ${nextSession.deviceInfoText ? '有' : '无'}`)
+    }
   },
 
   sendSimpleCommand(event) {
@@ -4092,7 +4638,7 @@ Page({
     this.lightSyncTimer = setTimeout(() => {
       this.setData({
         lightSyncState: 'idle',
-        lightSyncText: syncIdleText(this.data.controlScope, this.data.readyDeviceCount, this.data.canControl)
+        lightSyncText: syncIdleText(this.data.controlScope, this.data.readyDeviceCount)
       })
       this.lightSyncTimer = null
     }, 1400)
@@ -4345,6 +4891,8 @@ Page({
     return { color: scaleRgb(color, brightness), active: true }
   },
 
+  // 【保留】逐颗灯位构建 —— 02 章已不再渲染它（Freeze §6：Butterfly 不是 LED preview）。
+  // 留作 MAINTENANCE → 诊断 里「灯板工程视图」的能力储备，届时直接复用即可。
   buildBoardDots(effectFrame) {
     const sides = ['A', 'B']
     return sides.reduce((dots, side) => {
@@ -4365,13 +4913,49 @@ Page({
     }, [])
   },
 
-  buildBlueLedDots() {
-    const active = this.data.connected
-    return BLUE_LED_POSITIONS.map(position => ({
-      id: position.id,
-      active,
-      style: blueLedStyle(position)
-    }))
+  // 02 BUTTERFLY 图版：蝶身光感
+  //   mode       → 辉光的色相（core / amber / moss / vermilion）
+  //   brightness → 辉光强度（.butterfly-aura 的 opacity 基底）
+  //   连接态      → 亮 / 只剩极弱一层
+  //   温湿度告警   → 强制朱砂，且不受亮度影响
+  //
+  // 蝴蝶贴图（银→彩的显形）不再经过这里 —— 它是纯 CSS 关键帧（.butterfly-swap-*），
+  // 与飞行 / 振翅共用同一根 11s 轴。走 data 反而会因为刷新时机不同步而漂。
+  //
+  // 呼吸不用 JS 驱动：官方《渲染性能优化》明确「避免通过连续 setData 改变界面的形式来实现动画」，
+  // 而呼吸就是一条纯正弦 opacity 曲线 —— 交给 CSS animation（.butterfly-lit 的 butterfly-breathe，
+  // 8000ms 8 段不规则节奏，FREEZE §9.2）。
+  // 亮度用「嵌套 opacity」表达：外层 .butterfly-aura 给基底（亮度/告警），
+  // 中间 .butterfly-aura-rise 给「何时起光」，内层 animation 走 0.55→0.95，三者相乘。
+  // 于是 JS 只在 mode / brightness / 连接态 / 告警变化时 setData 一次。
+  buildButterflyStage(alertsActive) {
+    const connected = !!this.data.connected
+    const brightness = clampNumber(this.data.brightnessDraft, 0, 255)
+    const alerting = !!alertsActive
+    const variant = butterflyLightVariant(this.data.status.mode, alerting)
+    // 色相随 mode / 告警换；mode 0（全灭）时 variant 为空串 → 空类名，不亮
+    const glowClass = butterflyGlowClass(variant)
+
+    let lightBase = 0
+    if (alerting) {
+      lightBase = 1
+    } else if (connected && variant) {
+      lightBase = brightness / 255
+    } else if (!connected) {
+      // OFFLINE · 等待呼吸：没通电也要"活着" —— 留一层弱辉光，跟着 CSS
+      // butterfly-breathe 曲线脉动（有效光 0.30×0.55~0.95 = 0.17~0.29），
+      // CONNECTED 时同档是 0.29~0.51，区分清晰。
+      // ⚠️ 禁止把 OFFLINE 做成灰纸板 —— 蝶永远在呼吸。
+      lightBase = 0.30
+    }
+
+    return {
+      presence: connected ? 'CONNECTED' : 'OFFLINE',
+      visualState: connected ? 'BREATHING' : 'RESTING',
+      specimenNo: butterflySpecimenNo(this.data.deviceRecord.deviceId || this.data.activeDeviceName),
+      glowClass,
+      lightBase: lightBase.toFixed(3)
+    }
   },
 
   refreshSimulation() {
@@ -4379,35 +4963,28 @@ Page({
       return
     }
 
-    // === 板载 LED 预览动画全暂停（灯光同步未实装） ===
-    // 手机端 JS 预览与固件 C 渲染是两套独立实现，没有任何 mode 能保证两边一致。
-    // 后续需要：BLE 真实回传 LED 状态包 → 用回传数据驱动 boardLedDots，
-    // 到那时再放开这个早退，并把 simulationStateFor 路径换成回传数据。
-    //
-    // 首次进入页面时（_boardLedDots 未建）会构造一次节点结构，让 24 颗 LED
-    // 有占位样式，之后不再重绘。
-    if (this._boardLedDots) {
+    // 帧计数仍然推进：ENVIRONMENT 的环境卡告警闪烁（v1 遗留）还在用它，
+    // 等 05 章换皮时一并改为 CSS 动画。蝶身光感已不依赖它。
+    this._simFrame = ((this._simFrame || 0) + 1) % 720
+
+    const alertsActive = !!(this.data.flags.temperatureAlertActive || this.data.flags.humidityAlertActive)
+    // 只在状态真的变了才 setData —— 静止时一个字节都不发
+    const signature = [
+      this.data.status.mode,
+      this.data.brightnessDraft,
+      this.data.connected,
+      this.data.activeDeviceName,
+      this.data.deviceRecord.deviceId,
+      alertsActive ? 1 : 0
+    ].join('|')
+    if (signature === this._staticSignature) {
       return
     }
+    this._staticSignature = signature
 
-    const mode = this.data.status.mode
-    const effectFrame = this.effectFrameFor(mode)
-    const patch = {}
-
-    if (!this._boardLedDots) {
-      this._boardLedDots = this.buildBoardDots(effectFrame)
-      patch.boardLedDots = this._boardLedDots
-    }
-
-    // 蓝色指示灯只依赖连接状态，连接不变时不重发
-    if (this._blueLedConnected !== this.data.connected) {
-      this._blueLedConnected = this.data.connected
-      patch.blueLedDots = this.buildBlueLedDots()
-    }
-
-    if (Object.keys(patch).length > 0) {
-      this.setData(patch)
-    }
+    this.setData({
+      butterflyStage: this.buildButterflyStage(alertsActive)
+    })
   },
 
   onTemperatureInput(event) {
@@ -4673,6 +5250,15 @@ Page({
     this.disconnectTargets(targetIds)
   },
 
+  toggleDeviceRecord() {
+    this.setData({ deviceRecordExpanded: !this.data.deviceRecordExpanded })
+  },
+
+  // 09 工程信息折叠区（校准 / 诊断 / 日志 三段平铺）· 默认折叠
+  toggleEngineering() {
+    this.setData({ engineeringExpanded: !this.data.engineeringExpanded })
+  },
+
   handleAdapterStateChange(res) {
     if (!res.available) {
       const sessions = { ...this.sessions }
@@ -4682,9 +5268,8 @@ Page({
       this.syncSessionsToView(sessions, this.data.activeDeviceId, {
         busy: false,
         scanning: false,
-        connectionText: '手机蓝牙不可用',
         lightSyncState: 'idle',
-        lightSyncText: '待连接'
+        lightSyncText: ''
       })
       this.addLog('手机蓝牙不可用')
     }
@@ -4705,7 +5290,6 @@ Page({
         resetSessionConnection(item)
       }, () => {
         this.setData({
-          connectionText: '连接已断开',
           lightSyncState: 'idle'
         })
       })
@@ -4713,13 +5297,57 @@ Page({
     }
   },
 
+  logTimeLabel() {
+    const now = new Date()
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`
+  },
+
+  // 连接状态跃迁 → 日志。只记「已就绪 / 进入提醒 / 提醒解除」三类：
+  // 可连接 / 连接中 / 发现服务 属中间态太碎，且连接与断开各自已有日志，重复记会刷屏。
+  // 提醒日志成对出现：进入与恢复要么都记、要么都不记——否则日志里会留下一条孤立的「超限」。
+  // 冷却只作用于提醒对，且窗口内最多落一对；就绪日志不受冷却约束。
+  stateTransitionLog(stateText, deviceName) {
+    const previous = this._lastStateText
+    if (stateText === previous) {
+      return ''
+    }
+    this._lastStateText = stateText
+
+    const label = deviceName || DEVICE_NAME
+    const now = Date.now()
+
+    if (stateText === '提醒中') {
+      if (now < (this._alertLogCooldownUntil || 0)) {
+        // 冷却中：这一轮提醒整对都不记，避免出现无配对的「超限」
+        this._alertEpisodeLogged = false
+        return ''
+      }
+      this._alertEpisodeLogged = true
+      this._alertLogCooldownUntil = now + ALERT_LOG_COOLDOWN_MS
+      return `${label} 温湿度超限，进入提醒`
+    }
+
+    if (previous === '提醒中') {
+      if (!this._alertEpisodeLogged) {
+        // 进入时就被冷却挡掉了，恢复也不记，保持成对
+        return ''
+      }
+      this._alertEpisodeLogged = false
+      this._alertLogCooldownUntil = now + ALERT_LOG_COOLDOWN_MS
+      return `${label} 温湿度恢复正常`
+    }
+
+    if (stateText === '已就绪') {
+      return `${label} 已就绪，可以调它的光`
+    }
+    return ''
+  },
+
   addLog(message) {
     if (this._unloaded) {
       return
     }
-    const now = new Date()
-    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`
-    const logs = [`${time} ${message}`].concat(this.data.logs).slice(0, 12)
+    const logs = [`${this.logTimeLabel()} ${message}`].concat(this.data.logs).slice(0, LOG_MAX_LINES)
     this.setData({ logs })
   }
 })

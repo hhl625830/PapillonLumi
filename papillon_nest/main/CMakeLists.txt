@@ -15,6 +15,7 @@ idf_component_register(
         "nest_touch.c"
         "nest_ui.c"
         "nest_wifi.c"
+        "nest_wifi_prov.c"
         "nest_wifi_ui.c"
         "nest_espnow.c"
         "nest_font_16_loader.c"

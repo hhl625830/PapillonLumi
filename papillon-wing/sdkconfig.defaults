@@ -1,6 +1,17 @@
 CONFIG_IDF_TARGET="esp32c3"
 CONFIG_PAPILLON_NTP_SERVER="ntp.aliyun.com"
 CONFIG_PAPILLON_TIMEZONE="CST-8"
+
+# Semantic firmware version (human display + OTA manifest). It must live here
+# rather than only in sdkconfig: the Kconfig defaults are 1.2.1, so a
+# reconfigure from scratch (or a deleted sdkconfig) silently reverts the
+# reported version to 1.2.1 while the build counter keeps climbing. That
+# mismatch makes OTA logs unreadable and is exactly the kind of thing that
+# only shows up when you are trying to work out which image a device runs.
+# Bump MINOR for a protocol-visible feature, PATCH for fixes.
+CONFIG_PAPILLON_FIRMWARE_VERSION_MAJOR=1
+CONFIG_PAPILLON_FIRMWARE_VERSION_MINOR=4
+CONFIG_PAPILLON_FIRMWARE_VERSION_PATCH=0
 CONFIG_PAPILLON_BLUE_LED_ACTIVE_HIGH=y
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
@@ -42,11 +53,40 @@ CONFIG_PM_ENABLE=y
 CONFIG_PM_DFS_INIT_AUTO=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 
+# DEFAULT mode is the sleep/fallback effect (explicit 0x09, five-minute idle
+# timeout, sunrise/sunset tail). A leftover low user brightness would make the
+# breathing effect look broken rather than dim, so the renderer applies a floor
+# of 208 on the effective brightness in that mode only. Derived so the breathing
+# trough stays >= ~20% PWM and the peak <= ~57% PWM at cap=180. Battery builds
+# should lower this to 128..160; 0 disables the floor.
+CONFIG_PAPILLON_DEFAULT_MIN_BRIGHTNESS=208
+
+# Autonomous day/night schedule. The device seeds a soft clock from the epoch the
+# mini program pushes in SET_SUN_TIMES (0x23) and sleeps at night on its own.
+# "Sleep" here means the LEDs go dark: the CPU and BLE radio stay up so the phone
+# can still reach the device and so esp_timer keeps the clock accurate (a couple
+# of seconds a day, versus tens of minutes of error under deep sleep with the
+# internal RC). Deep sleep stays off - see Kconfig for the hardware it needs.
+CONFIG_PAPILLON_NIGHT_SCHEDULE_ENABLE=y
+CONFIG_PAPILLON_PREDAWN_WAKE_MINUTES=60
+CONFIG_PAPILLON_PREDAWN_MAX_BRIGHTNESS=96
+CONFIG_PAPILLON_NIGHT_SLEEP_IDLE_MINUTES=60
+CONFIG_PAPILLON_CLOCK_PERSIST_MINUTES=15
+CONFIG_PAPILLON_NIGHT_DEEP_SLEEP=n
+
 # OTA server identity is verified against the bundled public CA set.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_DEFAULT_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_MAX_CERTS=200
+
+# ...and the *image* is verified against the sha256 the release manifest
+# advertises. TLS only proves who served the bytes; it says nothing about
+# whether those bytes are the released build. If the manifest cannot be
+# fetched the check degrades to "no verification" and the update still runs —
+# only a digest that was fetched and then mismatched aborts. See
+# papillon_ota.c and Kconfig for the full policy.
+CONFIG_PAPILLON_OTA_VERIFY_SHA256=y
 
 # uxTaskGetSystemState() powers the periodic stack/heap report.
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y

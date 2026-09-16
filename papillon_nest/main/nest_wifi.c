@@ -220,6 +220,21 @@ const char *nest_wifi_get_ssid(void)
     return s_active_ssid;
 }
 
+bool nest_wifi_get_rssi(int8_t *rssi)
+{
+    if (!rssi || s_state != NEST_WIFI_STATE_CONNECTED) {
+        return false;
+    }
+
+    wifi_ap_record_t ap = { 0 };
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        return false;
+    }
+
+    *rssi = ap.rssi;
+    return true;
+}
+
 esp_err_t nest_wifi_connect(const char *ssid, const char *password)
 {
     if (!ssid || ssid[0] == '\0') {

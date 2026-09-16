@@ -1,0 +1,770 @@
+#include "nest_wifi_prov.h"
+
+#include <string.h>
+
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "host/ble_gap.h"
+#include "host/ble_gatt.h"
+#include "host/ble_hs.h"
+#include "host/ble_hs_adv.h"
+#include "host/ble_hs_mbuf.h"
+#include "host/ble_uuid.h"
+#include "nest_ble_central.h"
+#include "nest_wifi.h"
+#include "nest_wifi_ui.h"
+#include "os/os_mbuf.h"
+#include "services/gap/ble_svc_gap.h"
+
+#ifndef CONFIG_PAPILLON_NEST_DEVICE_PREFIX
+#define CONFIG_PAPILLON_NEST_DEVICE_PREFIX "PAPILLON-"
+#endif
+
+static const char *TAG = "nest_wifi_prov";
+
+/* ---------------------------------------------------------------- protocol */
+
+/* Same ceiling as papillon-wing so one mini-program implementation covers both.
+ * The protocol's own maximum is 1 + 32 + 1 + 64 = 98 bytes (1-byte length
+ * header + SSID + NUL + password); the chunk loop tolerates any split. */
+#define NEST_PROV_CRED_MAX_LEN 128
+#define NEST_PROV_STATUS_LEN 4
+#define NEST_PROV_RSSI_UNKNOWN 0x7F
+
+/* flags byte of the status packet */
+#define NEST_PROV_FLAG_CRED_SAVED 0x01    /* bit0: NVS holds a usable credential */
+#define NEST_PROV_FLAG_BLOB_RECEIVED 0x02 /* bit1: this blob arrived complete   */
+#define NEST_PROV_FLAG_STORE_FAILED 0x04  /* bit2: NVS write failed, no connect */
+
+/* An unfinished blob older than this is treated as abandoned: the next write
+ * starts a fresh blob instead of being appended to the stale one. Without this
+ * a single dropped chunk would poison every later attempt until reboot (the
+ * butterfly has no such guard because it never sees repeated attempts). */
+#define NEST_PROV_CHUNK_STALE_MS 5000
+
+/* Advertising window while the overlay is open and no phone has connected.
+ * Restarted on every client disconnect, so a retry after a failure is not
+ * penalised. */
+#define NEST_PROV_ADV_TIMEOUT_MS 180000
+
+#define NEST_PROV_BLE_NAME_MAX 32
+
+#define NEST_PROV_LOCK()                                                                           \
+    do {                                                                                           \
+        if (s_lock) {                                                                              \
+            xSemaphoreTake(s_lock, portMAX_DELAY);                                                 \
+        }                                                                                          \
+    } while (0)
+#define NEST_PROV_UNLOCK()                                                                         \
+    do {                                                                                           \
+        if (s_lock) {                                                                              \
+            xSemaphoreGive(s_lock);                                                                \
+        }                                                                                          \
+    } while (0)
+
+/* Canonical UUIDs: 9f7d00{seq}-3d5a-4f6b-9f8d-8b6f3a2c0001, same family and
+ * tail as the butterfly (9f7d0001..0007) but a non-overlapping sequence range,
+ * so "which device am I talking to" is answered by the UUID alone. */
+#define NEST_PROV_UUID_INIT(seq)                                                                   \
+    BLE_UUID128_INIT(0x01, 0x00, 0x2c, 0x3a, 0x6f, 0x8b, 0x8d, 0x9f, 0x6b, 0x4f, 0x5a, 0x3d, seq,   \
+                     0x00, 0x7d, 0x9f)
+
+static const ble_uuid128_t s_service_uuid = NEST_PROV_UUID_INIT(0x10);
+static const ble_uuid128_t s_cred_uuid = NEST_PROV_UUID_INIT(0x11);
+static const ble_uuid128_t s_status_uuid = NEST_PROV_UUID_INIT(0x12);
+static const ble_uuid128_t s_ssid_uuid = NEST_PROV_UUID_INIT(0x13);
+
+static uint16_t s_cred_handle;
+static uint16_t s_status_handle;
+static uint16_t s_ssid_handle;
+
+/* -------------------------------------------------------------- module state */
+
+static SemaphoreHandle_t s_lock;
+static bool s_registered;
+static char s_ble_name[NEST_PROV_BLE_NAME_MAX] = "PAPILLON-NEST";
+
+/* Credential blob reassembly (BLE host task writes, app task consumes). */
+static uint8_t s_cred_buf[NEST_PROV_CRED_MAX_LEN];
+static size_t s_cred_len;
+static size_t s_cred_pos;
+static bool s_cred_active;
+static int64_t s_cred_last_ms;
+
+/* Cross-task flags, all guarded by s_lock. */
+static bool s_blob_received;   /* a complete, well-formed blob is in s_cred_buf  */
+static bool s_apply_pending;   /* the app task still has to act on it            */
+static bool s_store_failed;    /* nest_wifi_connect() failed at the NVS step     */
+static bool s_forced_failed;   /* connect call failed before the state machine
+                                * could move (see apply_pending_credentials())   */
+
+/* Client (phone) link. */
+static uint16_t s_conn_handle = 0xFFFF;
+static bool s_client_connected;
+static bool s_notify_enabled;
+static bool s_notify_dirty;
+
+/* Advertising reconciliation. s_adv_on mirrors the radio; the poll compares it
+ * against the *desired* state instead of starting/stopping on every event. */
+static bool s_adv_on;
+static bool s_mode;          /* overlay open = provisioning mode */
+static bool s_adv_stop;      /* one-shot: provisioned or timed out */
+static int64_t s_mode_start_ms;
+
+static nest_wifi_state_t s_last_state = NEST_WIFI_STATE_DISABLED;
+
+static int nest_prov_gap_event(struct ble_gap_event *event, void *arg);
+static int nest_prov_access_cb(uint16_t conn_handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg);
+
+/* READ order matters for the WeChat mini program: the first notify/read
+ * characteristic of a service can fail to reach
+ * onBLECharacteristicValueChange, so the write-only credential channel is
+ * placed first and the notify status channel second - exactly the workaround
+ * papillon_ble.c uses (see its COMMAND/STATUS ordering comment). */
+static const struct ble_gatt_svc_def s_gatt_svcs[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &s_service_uuid.u,
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                /* 9f7d0011 - chunked [total_len]SSID\0PASSWORD */
+                .uuid = &s_cred_uuid.u,
+                .access_cb = nest_prov_access_cb,
+                .val_handle = &s_cred_handle,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+            },
+            {
+                /* 9f7d0012 - 4-byte provisioning status (notify + read). Kept
+                 * at 4 bytes so it fits the default ATT MTU (23 -> 20 bytes)
+                 * and never depends on MTU negotiation. */
+                .uuid = &s_status_uuid.u,
+                .access_cb = nest_prov_access_cb,
+                .val_handle = &s_status_handle,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+            },
+            {
+                /* 9f7d0013 - current SSID, read-only. v1 optional: the mini
+                 * program just wrote the SSID, but this lets a later version
+                 * show "which network am I on" after a reboot. */
+                .uuid = &s_ssid_uuid.u,
+                .access_cb = nest_prov_access_cb,
+                .val_handle = &s_ssid_handle,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            { 0 },
+        },
+    },
+    { 0 },
+};
+
+static int64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+static void build_ble_name(void)
+{
+    uint8_t mac[6] = { 0 };
+    esp_err_t ret = esp_read_mac(mac, ESP_MAC_BT);
+    if (ret != ESP_OK) {
+        ret = esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    }
+
+    if (ret == ESP_OK) {
+        snprintf(s_ble_name, sizeof(s_ble_name), "%sNEST-%02X%02X%02X", CONFIG_PAPILLON_NEST_DEVICE_PREFIX, mac[3],
+                 mac[4], mac[5]);
+    } else {
+        snprintf(s_ble_name, sizeof(s_ble_name), "%sNEST", CONFIG_PAPILLON_NEST_DEVICE_PREFIX);
+        ESP_LOGW(TAG, "read MAC failed, using default BLE name");
+    }
+}
+
+/* ------------------------------------------------------------- status packet */
+
+/* Provisional layer safety net. nest_wifi_connect() stores credentials first
+ * and only then dials, so an NVS error means no connection was ever attempted
+ * (the phone must be told "not remembered", not "wrong password"). A failure
+ * *after* that point is trickier: start_connect() has already moved the state
+ * machine to CONNECTING, and if esp_wifi_set_config/connect then fails the
+ * state machine parks there - the phone would wait forever. In that case we
+ * report FAILED ourselves until the next attempt, without teaching nest_wifi.c
+ * about a state it does not own. */
+static uint8_t flags_snapshot(void)
+{
+    NEST_PROV_LOCK();
+    uint8_t flags = 0;
+    if (s_blob_received) {
+        flags |= NEST_PROV_FLAG_BLOB_RECEIVED;
+    }
+    if (s_store_failed) {
+        flags |= NEST_PROV_FLAG_STORE_FAILED;
+    }
+    NEST_PROV_UNLOCK();
+
+    /* nest_wifi_has_saved_credentials() hits NVS, so it stays outside the lock:
+     * holding the module lock across a flash read would stall the BLE host
+     * task, which needs the same lock inside its write callback. */
+    if (nest_wifi_has_saved_credentials()) {
+        flags |= NEST_PROV_FLAG_CRED_SAVED;
+    }
+    return flags;
+}
+
+static uint8_t effective_state(void)
+{
+    bool forced;
+    NEST_PROV_LOCK();
+    forced = s_forced_failed;
+    NEST_PROV_UNLOCK();
+
+    return forced ? (uint8_t)NEST_WIFI_STATE_FAILED : (uint8_t)nest_wifi_get_state();
+}
+
+static void build_status_packet(uint8_t out[NEST_PROV_STATUS_LEN])
+{
+    int8_t rssi = 0;
+    bool have_rssi = nest_wifi_get_rssi(&rssi);
+
+    out[0] = effective_state();
+    out[1] = flags_snapshot();
+    out[2] = have_rssi ? (uint8_t)rssi : NEST_PROV_RSSI_UNKNOWN;
+    out[3] = 0;
+}
+
+static void push_status(void)
+{
+    uint16_t conn;
+    bool enabled;
+
+    /* Snapshot first, then drop the lock: ble_gatts_notify_custom() grabs the
+     * NimBLE host lock, and taking it while holding ours is one half of a
+     * deadlock with the host task's write callback. */
+    NEST_PROV_LOCK();
+    conn = s_conn_handle;
+    enabled = s_client_connected && s_notify_enabled;
+    NEST_PROV_UNLOCK();
+
+    if (!enabled) {
+        return;
+    }
+
+    uint8_t packet[NEST_PROV_STATUS_LEN];
+    build_status_packet(packet);
+
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(packet, sizeof(packet));
+    if (!om) {
+        ESP_LOGW(TAG, "notify: out of mbufs");
+        return;
+    }
+
+    int rc = ble_gatts_notify_custom(conn, s_status_handle, om);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "status notify failed: rc=%d", rc);
+        return;
+    }
+    ESP_LOGI(TAG, "status -> state=%u flags=0x%02x rssi=%d", (unsigned)packet[0], packet[1],
+             (int)(int8_t)packet[2]);
+}
+
+/* ------------------------------------------------------- credential handling */
+
+static void cred_reset_locked(void)
+{
+    s_cred_active = false;
+    s_cred_len = 0;
+    s_cred_pos = 0;
+}
+
+/* Reassemble a chunked "[total_len]SSID\0PASSWORD" write. Runs on the NimBLE
+ * host task, so it only touches RAM and flags - no NVS, no Wi-Fi calls. */
+static int handle_cred_write(struct os_mbuf *om)
+{
+    uint8_t data[NEST_PROV_CRED_MAX_LEN + 1];
+    uint16_t len = 0;
+    uint16_t om_len = OS_MBUF_PKTLEN(om);
+
+    if (om_len == 0 || om_len > sizeof(data)) {
+        NEST_PROV_LOCK();
+        cred_reset_locked();
+        NEST_PROV_UNLOCK();
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+
+    int rc = ble_hs_mbuf_to_flat(om, data, sizeof(data), &len);
+    if (rc != 0 || len == 0) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    int64_t t = now_ms();
+    bool started_new = false;
+
+    NEST_PROV_LOCK();
+
+    /* A blob that has sat incomplete past the stale window is abandoned: treat
+     * this write as the header of a new one instead of appending to garbage. */
+    if (s_cred_active && t - s_cred_last_ms > NEST_PROV_CHUNK_STALE_MS) {
+        ESP_LOGW(TAG, "credential blob timed out after %u byte(s), restarting", (unsigned)s_cred_pos);
+        cred_reset_locked();
+    }
+
+    if (!s_cred_active) {
+        uint8_t total = data[0];
+        if (total == 0 || total > NEST_PROV_CRED_MAX_LEN) {
+            NEST_PROV_UNLOCK();
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        s_cred_len = total;
+        s_cred_pos = 0;
+        s_cred_active = true;
+        /* A new blob invalidates the previous outcome. */
+        s_blob_received = false;
+        s_store_failed = false;
+        s_forced_failed = false;
+        started_new = true;
+        memcpy(s_cred_buf, &data[1], len - 1);
+        s_cred_pos = len - 1;
+    } else {
+        if (s_cred_pos + len > sizeof(s_cred_buf)) {
+            cred_reset_locked();
+            NEST_PROV_UNLOCK();
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        memcpy(&s_cred_buf[s_cred_pos], data, len);
+        s_cred_pos += len;
+    }
+    s_cred_last_ms = t;
+
+    bool complete = s_cred_pos >= s_cred_len;
+    if (!complete) {
+        NEST_PROV_UNLOCK();
+        ESP_LOGI(TAG, "credential chunk %u/%u byte(s) (%s)", (unsigned)s_cred_pos, (unsigned)s_cred_len,
+                 started_new ? "new blob" : "continuation");
+        return 0;
+    }
+
+    /* The blob is complete: close the window for more chunks, but KEEP
+     * s_cred_len / s_cred_pos - they are the only record of how long the blob
+     * is, and both the shape check below and apply_pending_credentials() on the
+     * app task still need that length. Zeroing it here (the obvious reading of
+     * "reset") makes memchr() scan nothing, so every credential write would be
+     * rejected as malformed. Only the failure paths may fully reset. */
+    s_cred_active = false;
+
+    /* Validate the SSID\0PASSWORD shape before reporting success - a malformed
+     * blob (dropped chunk) must not be announced as "received" and then leave
+     * the phone waiting for a connection that never starts. */
+    const char *sep = (const char *)memchr(s_cred_buf, '\0', s_cred_len);
+    bool ok = false;
+    if (sep) {
+        size_t ssid_len = (size_t)(sep - (const char *)s_cred_buf);
+        size_t pass_len = s_cred_len - ssid_len - 1;
+        ok = ssid_len > 0 && ssid_len < NEST_WIFI_SSID_LEN && pass_len < NEST_WIFI_PASS_LEN;
+    }
+
+    if (ok) {
+        s_blob_received = true;
+        s_apply_pending = true;
+        s_notify_dirty = true;
+    }
+    NEST_PROV_UNLOCK();
+
+    ESP_LOGI(TAG, "credential blob complete (%u byte(s), valid=%s)", (unsigned)s_cred_len, ok ? "yes" : "no");
+    if (!ok) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    return 0;
+}
+
+/* Runs on the app task (never on the BLE host task): NVS writes and
+ * esp_wifi_connect() must not stall the NimBLE timing. */
+static void apply_pending_credentials(void)
+{
+    char ssid[NEST_WIFI_SSID_LEN] = { 0 };
+    char password[NEST_WIFI_PASS_LEN] = { 0 };
+
+    NEST_PROV_LOCK();
+    if (!s_apply_pending) {
+        NEST_PROV_UNLOCK();
+        return;
+    }
+    s_apply_pending = false;
+
+    const char *sep = (const char *)memchr(s_cred_buf, '\0', s_cred_len);
+    if (sep) {
+        size_t ssid_len = (size_t)(sep - (const char *)s_cred_buf);
+        size_t pass_len = s_cred_len - ssid_len - 1;
+        /* memcpy, not strlcpy: the blob is length-delimited and was already
+         * range-checked in handle_cred_write(). */
+        memcpy(ssid, s_cred_buf, ssid_len);
+        memcpy(password, sep + 1, pass_len);
+    }
+    NEST_PROV_UNLOCK();
+
+    if (ssid[0] == '\0') {
+        ESP_LOGW(TAG, "apply: empty SSID, ignored");
+        return;
+    }
+
+    /* One driver at a time: the phone now owns the flow, so retire the
+     * on-screen overlay (which also drops provisioning mode and stops
+     * advertising). They would otherwise both call nest_wifi_connect() and the
+     * later tap would silently overwrite what the phone asked for. */
+    if (nest_wifi_ui_is_open()) {
+        nest_wifi_ui_close();
+    }
+
+    ESP_LOGI(TAG, "applying credentials for \"%s\"", ssid);
+    esp_err_t ret = nest_wifi_connect(ssid, password);
+
+    NEST_PROV_LOCK();
+    if (ret == ESP_OK) {
+        s_store_failed = false;
+        s_forced_failed = false;
+    } else if (nest_wifi_error_is_storage(ret)) {
+        /* Credentials never reached NVS: nothing was dialled and the network
+         * will not be remembered. Reported separately so the user does not
+         * retype a perfectly good password. */
+        s_store_failed = true;
+        s_forced_failed = false;
+    } else {
+        s_store_failed = false;
+        /* The state machine may already sit in CONNECTING with nothing driving
+         * it; report FAILED to the phone instead of letting it time out. */
+        s_forced_failed = true;
+    }
+    s_notify_dirty = true;
+    NEST_PROV_UNLOCK();
+
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "connect failed: %s (storage=%s)", esp_err_to_name(ret),
+                 nest_wifi_error_is_storage(ret) ? "yes" : "no");
+    }
+}
+
+/* ------------------------------------------------------------- advertising */
+
+static void start_advertising(void)
+{
+    struct ble_hs_adv_fields fields;
+    struct ble_hs_adv_fields rsp_fields;
+    struct ble_gap_adv_params adv_params;
+
+    /* ADV is 31 bytes: flags (3) + one 128-bit service UUID (18) leaves no room
+     * for a namable product string, so the name goes in the scan response.
+     * The mini program filters on the service UUID (not the name) - the name is
+     * for humans, the UUID is for routing. */
+    memset(&fields, 0, sizeof(fields));
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.uuids128 = &s_service_uuid;
+    fields.num_uuids128 = 1;
+    fields.uuids128_is_complete = 1;
+
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "set advertising data failed: rc=%d", rc);
+        return;
+    }
+
+    memset(&rsp_fields, 0, sizeof(rsp_fields));
+    rsp_fields.name = (const uint8_t *)s_ble_name;
+    rsp_fields.name_len = (uint8_t)strlen(s_ble_name);
+    rsp_fields.name_is_complete = 1;
+
+    rc = ble_gap_adv_rsp_set_fields(&rsp_fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "set scan response data failed: rc=%d", rc);
+        return;
+    }
+
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+
+    rc = ble_gap_adv_start(nest_ble_central_own_addr_type(), NULL, BLE_HS_FOREVER, &adv_params,
+                           nest_prov_gap_event, NULL);
+    if (rc == BLE_HS_EALREADY) {
+        /* Already on air (e.g. a failed connect attempt left it running). */
+        NEST_PROV_LOCK();
+        s_adv_on = true;
+        NEST_PROV_UNLOCK();
+        return;
+    }
+    if (rc != 0) {
+        ESP_LOGE(TAG, "start advertising failed: rc=%d", rc);
+        return;
+    }
+
+    NEST_PROV_LOCK();
+    s_adv_on = true;
+    NEST_PROV_UNLOCK();
+    ESP_LOGI(TAG, "advertising as %s (service 9f7d0010)", s_ble_name);
+}
+
+static void stop_advertising(void)
+{
+    int rc = ble_gap_adv_stop();
+
+    NEST_PROV_LOCK();
+    s_adv_on = false;
+    NEST_PROV_UNLOCK();
+
+    if (rc == 0 || rc == BLE_HS_EALREADY) {
+        ESP_LOGI(TAG, "advertising stopped");
+    } else {
+        ESP_LOGW(TAG, "stop advertising failed: rc=%d", rc);
+    }
+}
+
+/* Reconcile the radio with the requested mode. Advertising is deliberately NOT
+ * always-on: an always-on advertisement means anyone in range can rewrite the
+ * device's Wi-Fi, and the terminal is already scanning for butterflies - the
+ * two GAP roles compete for the same radio. */
+static void reconcile_advertising(void)
+{
+    bool mode;
+    bool stop;
+    bool on;
+    bool client;
+    int64_t started;
+
+    NEST_PROV_LOCK();
+    mode = s_mode;
+    stop = s_adv_stop;
+    on = s_adv_on;
+    client = s_client_connected;
+    started = s_mode_start_ms;
+    NEST_PROV_UNLOCK();
+
+    if (mode && !stop && !client && now_ms() - started > NEST_PROV_ADV_TIMEOUT_MS) {
+        ESP_LOGW(TAG, "provisioning window expired after %d s; reopen Wi-Fi setup to retry",
+                 NEST_PROV_ADV_TIMEOUT_MS / 1000);
+        NEST_PROV_LOCK();
+        s_adv_stop = true;
+        NEST_PROV_UNLOCK();
+        stop = true;
+    }
+
+    bool want = mode && !stop && !client;
+    if (want && !on) {
+        start_advertising();
+    } else if (!want && on) {
+        stop_advertising();
+    }
+}
+
+/* ------------------------------------------------------------------ GATT IO */
+
+static int append_status(struct os_mbuf *om)
+{
+    uint8_t packet[NEST_PROV_STATUS_LEN];
+    build_status_packet(packet);
+
+    int rc = os_mbuf_append(om, packet, sizeof(packet));
+    return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
+static int append_ssid(struct os_mbuf *om)
+{
+    /* While connected the AP SSID; otherwise the last attempted one, which is
+     * also what the on-screen overlay shows. Empty is legal - a fresh device
+     * has never connected to anything. */
+    const char *ssid = nest_wifi_get_ssid();
+    size_t len = ssid ? strlen(ssid) : 0;
+    if (len == 0) {
+        return 0;
+    }
+    int rc = os_mbuf_append(om, ssid, (uint16_t)len);
+    return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
+static int nest_prov_access_cb(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
+                               void *arg)
+{
+    (void)conn_handle;
+    (void)arg;
+
+    switch (ctxt->op) {
+    case BLE_GATT_ACCESS_OP_READ_CHR:
+        if (attr_handle == s_status_handle) {
+            return append_status(ctxt->om);
+        }
+        if (attr_handle == s_ssid_handle) {
+            return append_ssid(ctxt->om);
+        }
+        return BLE_ATT_ERR_UNLIKELY;
+
+    case BLE_GATT_ACCESS_OP_WRITE_CHR:
+        if (attr_handle == s_cred_handle) {
+            return handle_cred_write(ctxt->om);
+        }
+        return BLE_ATT_ERR_UNLIKELY;
+
+    default:
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+}
+
+static int nest_prov_gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status == 0) {
+            NEST_PROV_LOCK();
+            s_conn_handle = event->connect.conn_handle;
+            s_client_connected = true;
+            s_notify_dirty = true;
+            NEST_PROV_UNLOCK();
+            ESP_LOGI(TAG, "mini program connected, handle=%u", event->connect.conn_handle);
+        } else {
+            /* Connectable advertising stops on a failed attempt; the poll
+             * restarts it on the next pass. */
+            NEST_PROV_LOCK();
+            s_adv_on = false;
+            NEST_PROV_UNLOCK();
+            ESP_LOGW(TAG, "connection failed, status=%d", event->connect.status);
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_DISCONNECT:
+        NEST_PROV_LOCK();
+        if (event->disconnect.conn.conn_handle != s_conn_handle) {
+            NEST_PROV_UNLOCK();
+            return 0; /* a butterfly link, not our provisioning client */
+        }
+        s_conn_handle = 0xFFFF;
+        s_client_connected = false;
+        s_notify_enabled = false;
+        s_adv_on = false;
+        /* Fresh window: a retry after a failure must not inherit the elapsed
+         * time of the previous attempt. */
+        s_mode_start_ms = now_ms();
+        NEST_PROV_UNLOCK();
+        ESP_LOGI(TAG, "mini program disconnected, reason=%d", event->disconnect.reason);
+        return 0;
+
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        if (event->subscribe.attr_handle == s_status_handle) {
+            NEST_PROV_LOCK();
+            s_notify_enabled = event->subscribe.cur_notify;
+            s_notify_dirty = true; /* send the current state immediately */
+            NEST_PROV_UNLOCK();
+            ESP_LOGI(TAG, "status notify %s", event->subscribe.cur_notify ? "enabled" : "disabled");
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        NEST_PROV_LOCK();
+        s_adv_on = false;
+        NEST_PROV_UNLOCK();
+        ESP_LOGI(TAG, "advertising complete, reason=%d", event->adv_complete.reason);
+        return 0;
+
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "mtu updated: %u", event->mtu.value);
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+/* --------------------------------------------------------------- public API */
+
+esp_err_t nest_wifi_prov_ble_register(void)
+{
+    if (s_registered) {
+        return ESP_OK;
+    }
+
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
+        ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "create provisioning lock failed");
+    }
+
+    build_ble_name();
+
+    /* Keeps the GAP name consistent with the scan-response name set later in
+     * start_advertising(); without this the device answers to NimBLE's default
+     * "nimble" name. */
+    int rc = ble_svc_gap_device_name_set(s_ble_name);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "set device name failed: rc=%d", rc);
+        return ESP_FAIL;
+    }
+
+    rc = ble_gatts_count_cfg(s_gatt_svcs);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "count GATT services failed: rc=%d", rc);
+        return ESP_FAIL;
+    }
+
+    rc = ble_gatts_add_svcs(s_gatt_svcs);
+    if (rc != 0) {
+        /* BLE_HS_EBUSY here means we were called too late: a GAP procedure
+         * (the butterfly scan) is already running, so the service will never
+         * appear. Fail loudly instead of shipping a dead provisioning path. */
+        ESP_LOGE(TAG, "add GATT services failed: rc=%d%s", rc,
+                 rc == BLE_HS_EBUSY ? " (called after a GAP procedure started?)" : "");
+        return ESP_FAIL;
+    }
+
+    s_registered = true;
+    ESP_LOGI(TAG, "provisioning service ready (9f7d0010, name %s)", s_ble_name);
+    return ESP_OK;
+}
+
+void nest_wifi_prov_set_mode(bool enabled)
+{
+    NEST_PROV_LOCK();
+    if (s_mode == enabled) {
+        NEST_PROV_UNLOCK();
+        return;
+    }
+    s_mode = enabled;
+    /* Entering provisioning mode clears the previous window: a fresh open must
+     * always be able to advertise, even right after a success or a timeout. */
+    s_adv_stop = false;
+    s_mode_start_ms = now_ms();
+    NEST_PROV_UNLOCK();
+    ESP_LOGI(TAG, "provisioning mode %s", enabled ? "on" : "off");
+}
+
+void nest_wifi_prov_poll(void)
+{
+    if (!s_lock) {
+        return;
+    }
+
+    apply_pending_credentials();
+
+    nest_wifi_state_t state = nest_wifi_get_state();
+
+    NEST_PROV_LOCK();
+    if (state != s_last_state) {
+        s_last_state = state;
+        s_notify_dirty = true;
+        if (state == NEST_WIFI_STATE_CONNECTED) {
+            /* Provisioned: keep the advertisement off until the overlay is
+             * reopened. Failing states keep it on so the phone can retry. */
+            s_adv_stop = true;
+            s_forced_failed = false;
+            s_store_failed = false;
+        }
+    }
+    bool dirty = s_notify_dirty;
+    s_notify_dirty = false;
+    NEST_PROV_UNLOCK();
+
+    if (dirty) {
+        push_status();
+    }
+
+    reconcile_advertising();
+}

@@ -1,0 +1,293 @@
+/* ============================================================================
+   PAPILLON Lumi · 微信小程序 V2.0 — Design Tokens (CSS Custom Properties)
+   ----------------------------------------------------------------------------
+   概念：THE LIVING SPECIMEN（会呼吸的标本）
+   底座：Warm Editorial × Editorial Monocle（+ Natural History 编号原语）
+   用途：供 Phase 3 高保真 HTML 原型直接 :root 引用。
+   单位：以 375px 视口为基准的 px 值（注释中给出小程序 rpx 换算，1px ↔ 2rpx）。
+   纪律：五色令牌由用户冻结，本文件不改色值；层级靠墨色浓淡与排版，不靠色块/阴影。
+   严禁：深蓝卡 / 青蓝红状态 / SaaS 卡片 / 工程术语外露 / 圆角 >2px / 彩色渐变。
+   ============================================================================ */
+
+:root {
+  /* ==========================================================================
+     1. 色彩 · 基色（用户冻结，不可改）
+     ======================================================================== */
+  --color-paper:          #EFE5D0;  /* 基底纸面 · 约 60% */
+  --color-ink:            #1A1612;  /* 正文/线稿/图版底 · 约 30–35% */
+  --color-vermilion:      #B5394A;  /* 朱砂 Accent */
+  --color-ochre:          #C28A3B;  /* 赭石 Accent */
+  --color-moss:           #66755A;  /* 苔绿 Accent */
+
+  /* ==========================================================================
+     2. 色彩 · PAPER 派生层级（极克制的纸面明暗）
+     ======================================================================== */
+  --color-paper-raised:   #F7F0E1;  /* 纸面提亮 · 仅图版底 */
+  --color-paper-deep:     #E7DAC0;  /* 纸面下沉 · 内嵌/展开底 */
+  --color-paper-tint:     #E2D9C5;  /* 极淡分区底 */
+
+  /* ==========================================================================
+     3. 色彩 · INK 透明度阶梯（层级的主要手段）
+     ======================================================================== */
+  --ink-100:  #1A1612;                    /* 主标题/正文/图版底       */
+  --ink-80:   rgba(26, 22, 18, 0.80);     /* 次级正文/强线 (#453F38)  */
+  --ink-64:   rgba(26, 22, 18, 0.64);     /* 页码/拉丁注/副信息(#676156)*/
+  --ink-48:   rgba(26, 22, 18, 0.48);     /* 小注/eyebrow (#898275)   */
+  --ink-32:   rgba(26, 22, 18, 0.32);     /* 强分隔线/虚线 (#ABA393)  */
+  --ink-18:   rgba(26, 22, 18, 0.18);     /* 标准 hairline (#C9C0AE)  */
+  --ink-10:   rgba(26, 22, 18, 0.10);     /* 极淡规则线 (#DAD0BD)     */
+  --ink-06:   rgba(26, 22, 18, 0.06);     /* 纸面淡纹/zebra (#E2D9C5) */
+
+  /* ==========================================================================
+     4. 光效色 GLOW · 稀缺资源
+     仅允许出现在 BUTTERFLY / EXPERIENCE / LIGHT 三章，且必须落在 INK 深底图版上。
+     禁止用于文字/图标/边框/状态 chrome。禁止蓝/青/紫/纯白/霓虹。
+     ======================================================================== */
+  --glow-amber:       #F2B15A;                  /* 暖呼吸/日出日落 */
+  --glow-vermilion:   #D9586A;                  /* 炽热/火星/脉冲 */
+  --glow-moss:        #8FA478;                  /* 极光/星河/生命 */
+  --glow-core:        #FCEFD2;                  /* 蝶心白光（最亮点）*/
+  --glow-halo:        rgba(242, 177, 90, 0.28); /* 光晕柔光 alpha  */
+
+  /* ==========================================================================
+     5. 语义状态（无彩色状态语言 · 6rpx 圆点 + 大写标签）
+     ======================================================================== */
+  --state-live:       var(--color-moss);   /* 已连接 CONNECTED */
+  --state-standby:    var(--color-ochre);  /* 守护中/守候中 STANDING BY */
+  --state-offline:    var(--ink-48);       /* 未连接 OFFLINE */
+  --state-progress:   var(--ink-100);      /* 进行中/OTA */
+  --state-error:      var(--color-vermilion); /* 仅 ERROR/极端档，禁首页 chrome */
+
+  /* 温湿度 tier（沿用三档机制，仅换调色板）
+     温度: COLD→ink-48 · COMFORT→moss · WARM→ochre · HOT→vermilion
+     湿度: DRY→ochre · COMFORT→moss · HUMID→ink-80
+     湿度阈值(V2.0 冻结): DRY <40% · COMFORT 40–65% · HUMID >65%（36%→DRY）*/
+  --tier-cold:        var(--ink-48);
+  --tier-comfort:     var(--color-moss);
+  --tier-warm:        var(--color-ochre);
+  --tier-hot:         var(--color-vermilion);
+  --tier-dry:         var(--color-ochre);
+  --tier-humid:       var(--ink-80);
+
+  /* ==========================================================================
+     6. 排版 · 字体族
+     ======================================================================== */
+  --font-serif-display: "Playfair Display", "Cormorant Garamond", "EB Garamond",
+                        Georgia, "Times New Roman", serif;
+  --font-serif-text:    "Songti SC", "STSong", "Noto Serif SC",
+                        "Source Han Serif SC", "Source Han Serif CN", Georgia, serif;
+  --font-sans-label:    "Inter", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB",
+                        "Microsoft YaHei", sans-serif;
+  --font-mono-data:     "IBM Plex Mono", "JetBrains Mono", "SFMono-Regular",
+                        "Menlo", "Consolas", monospace;
+
+  /* ==========================================================================
+     7. 排版 · 字号阶梯（px / rpx）· 可读下限 = caption(12px/24rpx)
+     ======================================================================== */
+  --fs-display:   44px;  /* 88rpx  封面主标题 PAPILLON */
+  --fs-h1:        32px;  /* 64rpx  章节中文大标题 */
+  --fs-h2:        24px;  /* 48rpx  二级标题/读数主数字 */
+  --fs-h3:        19px;  /* 38rpx  三级标题 */
+  --fs-lead:      17px;  /* 34rpx  引导句/诗性副题 */
+  --fs-body:      15px;  /* 30rpx  正文 */
+  --fs-body-sm:   14px;  /* 28rpx  次要正文 */
+  --fs-caption:   12px;  /* 24rpx  图注/拉丁双名（可读下限）*/
+  --fs-micro:     11px;  /* 22rpx  eyebrow/页码/大写小注 */
+  --fs-nano:      10px;  /* 20rpx  绝对下限 · 仅纯装饰拉丁编号 */
+
+  /* ==========================================================================
+     8. 排版 · 字重（衬线标题禁 700+）
+     ======================================================================== */
+  --fw-serif:     400;
+  --fw-serif-mid: 500;
+  --fw-label:     500;
+  --fw-label-strong: 600;
+  --fw-mono:      400;
+
+  /* ==========================================================================
+     9. 排版 · 字距（大写拉丁宽字距 = 编辑感头号信号）
+     ======================================================================== */
+  --ls-display:   -0.005em; /* 大字微收 */
+  --ls-title-cn:   0.04em;  /* 中文标题 */
+  --ls-body:       0.01em;
+  --ls-label-caps: 0.20em;  /* 大写拉丁 eyebrow/页码/小注 */
+  --ls-label-wide: 0.22em;  /* 注释条 */
+  --ls-mono:       0.02em;
+
+  /* ==========================================================================
+     10. 排版 · 行高
+     ======================================================================== */
+  --lh-display: 1.06;
+  --lh-h1:      1.22;
+  --lh-h2:      1.28;
+  --lh-h3:      1.35;
+  --lh-lead:    1.70;
+  --lh-body:    1.78;   /* 编辑式正文大行高 */
+  --lh-caption: 1.55;
+  --lh-micro:   1.40;
+
+  /* ==========================================================================
+     11. 布局 · 栅格（单列长卷 · 375 基准）
+     ======================================================================== */
+  --page-margin:  24px;  /* 48rpx  两侧外边距 */
+  --content-w:    327px; /* 654rpx 375 - 24×2 */
+  --measure:      327px; /* 正文最大行宽 */
+  --baseline:     4px;   /* 8rpx 基线单位 */
+
+  /* ==========================================================================
+     12. 间距阶梯（4 的倍数）
+     ======================================================================== */
+  --space-2:   2px;
+  --space-4:   4px;
+  --space-8:   8px;
+  --space-12:  12px;
+  --space-16:  16px;
+  --space-24:  24px;
+  --space-32:  32px;
+  --space-48:  48px;
+  --space-64:  64px;
+  --space-80:  80px;
+
+  /* 不规则留白节奏（垂直韵律靠不等距呼吸建立编辑感）*/
+  --breath-tight: 72px;   /* 144rpx 紧接小节间 */
+  --breath-base:  104px;  /* 208rpx 标准章节间 */
+  --breath-loose: 152px;  /* 304rpx 主角章节前后（Butterfly/Experience）*/
+
+  /* ==========================================================================
+     13. 圆角（0 或极小 · 圆形仅用于圆点/光晕/弧线）
+     ======================================================================== */
+  --radius-0:    0;
+  --radius-hair: 1px;    /* 允许的最大矩形圆角 */
+  --radius-round:2px;    /* 上限 */
+  --radius-dot:  999px;  /* 仅圆点/光晕/弧线 */
+
+  /* ==========================================================================
+     14. 分隔线 / 规则（去卡片化的主力手段）
+     ======================================================================== */
+  --rule-hair:    1px;
+  --rule-strong:  1px;
+  --rule-tick:    2px;    /* eyebrow 短横线 */
+  --rule-tick-w:  48px;   /* 96rpx 短横线长度 */
+  --dash-gap:     6px;    /* 虚线节奏 1px 6px（repeating-linear-gradient）*/
+  --rule-double-gap: 4px; /* 编辑式双规线间距 */
+  --rule-color-hair:   var(--ink-18);
+  --rule-color-strong: var(--ink-32);
+  --rule-color-faint:  var(--ink-10);
+  --rule-color-tick:   var(--ink-80);
+
+  /* ==========================================================================
+     15. 纸感与深度（纸是平的 · 默认零阴影）
+     ======================================================================== */
+  --paper-grain-opacity: 0.025;  /* ≤2.5% 极细纸纹 · 不做旧 */
+  --shadow-none:  none;
+  --shadow-plate: 0 1px 0 rgba(26,22,18,.05), 0 18px 40px -28px rgba(26,22,18,.22);
+  --shadow-pop:   0 2px 0 rgba(26,22,18,.06), 0 24px 56px -30px rgba(26,22,18,.26);
+
+  /* ==========================================================================
+     16. Z-index 阶梯
+     ======================================================================== */
+  --z-base:       0;
+  --z-pagenum:    10;
+  --z-sticky:     100;
+  --z-disclosure: 150;
+  --z-overlay:    300;
+  --z-toast:      400;
+
+  /* ==========================================================================
+     17. 动效（呼吸感 · 克制 · 无回弹）
+     ======================================================================== */
+  --dur-fast:  180ms;
+  --dur-base:  320ms;
+  --dur-slow:  560ms;
+  --dur-breath:3200ms;                        /* 呼吸循环 */
+  --ease-editorial: cubic-bezier(.4, 0, .2, 1);   /* 标准缓动 */
+  --ease-breath:    cubic-bezier(.45, 0, .55, 1); /* 呼吸缓动 */
+
+  /* 安全区（避开小程序胶囊按钮）*/
+  --safe-top: 44px; /* 88rpx */
+}
+
+/* ============================================================================
+   基础归一 & 语义工具类（可选，供原型快速引用）
+   ============================================================================ */
+
+/* 纸面基底 */
+.paper-surface {
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-serif-text);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 大写拉丁小注统一模板（eyebrow / 页码 / 标签）*/
+.label-caps {
+  font-family: var(--font-mono-data);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-label);
+  letter-spacing: var(--ls-label-caps);
+  text-transform: uppercase;   /* 仅拉丁；中文禁用 */
+  color: var(--ink-48);
+}
+
+/* 等宽读数（数字对齐）*/
+.readout {
+  font-family: var(--font-mono-data);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--ls-mono);
+}
+
+/* 拉丁注释条 */
+.annotation-bar {
+  font-family: var(--font-mono-data);
+  font-size: var(--fs-micro);
+  letter-spacing: var(--ls-label-wide);
+  text-transform: uppercase;
+  color: var(--ink-48);
+  text-align: center;
+  border-top: var(--rule-hair) solid var(--rule-color-faint);
+  padding-block: var(--space-8);
+}
+
+/* Editorial divider */
+.rule            { border: 0; border-top: var(--rule-hair) solid var(--rule-color-hair); }
+.rule--strong    { border-top-color: var(--rule-color-strong); }
+.rule--faint     { border-top-color: var(--rule-color-faint); }
+.rule--dashed    {
+  border: 0;
+  height: var(--rule-hair);
+  background-image: repeating-linear-gradient(
+    to right, var(--ink-32) 0, var(--ink-32) 1px, transparent 1px, transparent var(--dash-gap));
+}
+.rule--tick {
+  border: 0;
+  width: var(--rule-tick-w);
+  height: var(--rule-tick);
+  background: var(--rule-color-tick);
+}
+
+/* 折叠区（编辑式披露 · 非卡片）*/
+.disclosure { border-top: var(--rule-hair) solid var(--rule-color-hair); }
+.disclosure__body { border-left: var(--rule-hair) solid var(--rule-color-hair); padding-left: var(--space-16); }
+
+/* 光效台（唯一允许大面积 INK 的容器）*/
+.specimen-plate {
+  background: var(--color-ink);
+  border-radius: var(--radius-hair);
+  box-shadow: var(--shadow-plate);
+}
+
+/* 呼吸动效 */
+@keyframes breath {
+  from { opacity: 0.45; }
+  to   { opacity: 1; }
+}
+.is-breathing { animation: breath var(--dur-breath) var(--ease-breath) infinite alternate; }
+
+/* 无障碍：减弱动效 */
+@media (prefers-reduced-motion: reduce) {
+  .is-breathing { animation: none; opacity: 1; }
+  * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}

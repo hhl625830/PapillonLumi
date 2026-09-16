@@ -128,6 +128,11 @@ void papillon_persistence_mark_dirty(void)
 static void persistence_task(void *arg)
 {
     (void)arg;
+    /* Self-register: see app_main.c::register_with_task_wdt() for why a
+     * centralised esp_task_wdt_add() loses the race against this task. */
+    if (esp_task_wdt_add(NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "task watchdog registration failed");
+    }
     while (true) {
         esp_task_wdt_reset();
 

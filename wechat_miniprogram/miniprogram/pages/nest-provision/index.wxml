@@ -1,0 +1,92 @@
+<view id="nest-prov" class="nest-prov-page">
+
+  <!-- 引导语：这一页只做一件事；顺带点明终端与电子蝴蝶在联网语义上的根本差别
+       （终端常驻在线 / 蝴蝶只在升级时临时联网），避免用户拿 08 章那套经验来理解。 -->
+  <view class="lede">
+    <text class="lede-title">给终端设备配网</text>
+    <text class="lede-desc">把家里的 Wi-Fi 通过蓝牙交给 PAPILLON NEST。终端会记住它并长期在线 —— 校时与日出日落都依赖联网；电子蝴蝶不需要常驻联网，它的 Wi-Fi 只在升级时临时使用。</text>
+  </view>
+
+  <view class="wifi-config-status wifi-config-status-{{statusTone}}">
+    <view class="wifi-config-head">
+      <view class="wifi-config-label">
+        <view class="wifi-pilot wifi-pilot-{{statusTone}}">
+          <view class="wifi-pilot-mark"></view>
+        </view>
+        <text class="wifi-config-title">配网状态</text>
+      </view>
+      <view class="wifi-config-states">
+        <view wx:if="{{deliverText}}" class="wifi-config-state wifi-config-deliver wifi-config-deliver-{{deliverState}}">{{deliverText}}</view>
+        <view class="wifi-config-state">{{statusText}}</view>
+        <text wx:if="{{rssiText}}" class="wifi-config-rssi">{{rssiText}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{errorText}}" class="wifi-error">{{errorText}}</view>
+
+  <!-- 终端设备：扫描 → 连接 → 断开。列表只收广播里带 9f7d0010 的设备。 -->
+  <view class="nest-block">
+    <view class="nest-block-head">
+      <text class="nest-block-title">终端设备</text>
+      <text wx:if="{{connected}}" class="nest-block-action" bindtap="disconnect">断开</text>
+    </view>
+
+    <view wx:if="{{connected}}" class="nest-current">
+      <text class="nest-current-name">{{deviceName}}</text>
+      <text class="nest-current-sub">蓝牙已连接</text>
+    </view>
+
+    <block wx:else>
+      <button wx:if="{{needPrivacyTap}}" class="primary-btn nest-scan-btn" bindtap="authorizeAndScan">同意隐私协议后扫描</button>
+      <button wx:else class="primary-btn nest-scan-btn" bindtap="startScan" loading="{{scanning}}" disabled="{{connecting}}">{{listing ? '继续扫描' : '扫描终端设备'}}</button>
+
+      <view wx:if="{{listing}}" class="scan-panel">
+        <view class="scan-panel-head">
+          <text class="scan-panel-title">{{scanning ? '正在寻找' : '发现'}} {{devices.length}} 台</text>
+        </view>
+        <view wx:if="{{devices.length}}" class="scan-list">
+          <view wx:for="{{devices}}" wx:key="deviceId" class="scan-item" data-device-id="{{item.deviceId}}" bindtap="connectDevice">
+            <view class="scan-item-main">
+              <text class="scan-item-name">{{item.name}}</text>
+              <text class="scan-item-id">{{item.rssiText}}</text>
+            </view>
+            <view class="scan-connect-btn">{{connectId === item.deviceId ? '连接中' : '连接'}}</view>
+          </view>
+        </view>
+        <view wx:else class="scan-empty">{{emptyHint}}</view>
+      </view>
+    </block>
+  </view>
+
+  <!-- Wi-Fi 凭据。字段名与 08 章那套保持一致（页面级样式不跨页共享，类名沿用全站统一的
+       那一套），所以这里看起来就是 08 那一块的同一个控件，只是配的是终端。 -->
+  <view class="nest-block">
+    <view class="nest-block-head">
+      <text class="nest-block-title">Wi-Fi</text>
+    </view>
+
+    <view class="wifi-field">
+      <text class="wifi-field-label">Wi-Fi 名称（SSID）</text>
+      <input class="wifi-input" placeholder="请输入要让终端连接的网络名称" value="{{ssidText}}" bindinput="onSsidInput" disabled="{{!ready || deliverState === 'syncing'}}" maxlength="32" />
+    </view>
+
+    <view class="wifi-field">
+      <text class="wifi-field-label">Wi-Fi 密码</text>
+      <view class="wifi-password-wrap">
+        <input class="wifi-input" password="{{!passwordVisible}}" placeholder="WPA2 至少 8 位" value="{{password}}" bindinput="onPasswordInput" disabled="{{!ready || deliverState === 'syncing'}}" maxlength="64" />
+        <view class="wifi-password-toggle {{passwordVisible ? 'wifi-password-toggle-on' : ''}}" bindtap="togglePasswordView" hover-class="wifi-password-toggle-hover">
+          <view class="wifi-password-eye"></view>
+        </view>
+      </view>
+    </view>
+
+    <view class="wifi-actions">
+      <button class="primary-btn" bindtap="writeCredentials" loading="{{deliverState === 'syncing'}}" disabled="{{!ready || deliverState === 'syncing' || !canSubmit}}">下发 Wi-Fi 凭据</button>
+      <button class="secondary-btn" bindtap="fillCurrentWifi" disabled="{{!ready || deliverState === 'syncing'}}">填入手机当前 Wi-Fi</button>
+    </view>
+
+    <view class="wifi-note">凭据写进终端的 NVS：立即生效，断电重启后也会自动重连。换网络只需再走一遍这一页。</view>
+  </view>
+
+</view>

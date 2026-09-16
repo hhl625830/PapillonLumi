@@ -8,6 +8,7 @@ idf_component_register(
         "led_strip_encoder.c"
         "papillon_battery.c"
         "papillon_ble.c"
+        "papillon_daynight.c"
         "papillon_device_info.c"
 
         "papillon_effects.c"
@@ -18,6 +19,7 @@ idf_component_register(
         "papillon_persistence.c"
         "papillon_runtime.c"
         "papillon_sensor.c"
+        "papillon_sun_schedule.c"
         "papillon_state.c"
         "papillon_wifi.c"
     INCLUDE_DIRS "."

@@ -20,6 +20,7 @@
 #include "nest_touch.h"
 #include "nest_ui.h"
 #include "nest_wifi.h"
+#include "nest_wifi_prov.h"
 #include "nest_wifi_ui.h"
 
 static const char *TAG = "papillon_nest";
@@ -397,6 +398,13 @@ void app_main(void)
             nest_ui_update_wifi_state(wifi_state == NEST_WIFI_STATE_CONNECTED);
             ESP_LOGI(TAG, "Wi-Fi state: %d", (int)wifi_state);
         }
+
+        /* BLE provisioning channel. Runs here, not in the NimBLE callback:
+         * applying credentials means writing NVS and reconfiguring Wi-Fi, and
+         * flash access inside the BLE host task would stall its timing. The
+         * same call also pushes state changes to the phone and reconciles the
+         * provisioning advertisement. */
+        nest_wifi_prov_poll();
 
         vTaskDelay(pdMS_TO_TICKS(NEST_MAIN_LOOP_PERIOD_MS));
     }

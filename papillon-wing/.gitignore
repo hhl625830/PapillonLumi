@@ -15,6 +15,15 @@ managed_components/
 /firmware_build_number
 /main/firmware_version.h
 /firmware_manifest.json
+# --release also writes a frozen copy per release: firmware_manifest-<code>.json
+/firmware_manifest-*.json
+
+# Timestamped backups written by scripts/merge_release_log.py. The log itself
+# is tracked, so these are only a belt-and-braces copy — not repo content.
+*.bak-*
+
+# Python bytecode from the helper scripts.
+__pycache__/
 
 # Cadence/Allegro temporary files and logs.
 *.dwl

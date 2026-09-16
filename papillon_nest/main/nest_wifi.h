@@ -40,6 +40,12 @@ bool nest_wifi_is_connected(void);
 /* SSID of the active/last connection attempt; empty string when unknown. */
 const char *nest_wifi_get_ssid(void);
 
+/* RSSI (dBm) of the current association. Returns false - leaving *rssi
+ * untouched - when not connected or when the driver has no figure yet; callers
+ * that need a wire value must pick their own "unknown" sentinel rather than
+ * inventing one out of a stale reading. */
+bool nest_wifi_get_rssi(int8_t *rssi);
+
 /* Save credentials to NVS and start connecting.
  * Returns an ESP_ERR_NVS_* code when the credentials could not be stored; in
  * that case no connection is started, because the user would otherwise believe

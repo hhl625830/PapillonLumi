@@ -12,12 +12,14 @@
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "firmware_stamp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "papillon_battery.h"
 #include "papillon_ble.h"
+#include "papillon_daynight.h"
 #include "papillon_effects.h"
 #include "papillon_events.h"
 #include "papillon_flash_guard.h"
@@ -25,6 +27,7 @@
 #include "papillon_runtime.h"
 #include "papillon_sensor.h"
 #include "papillon_ota.h"
+#include "papillon_sun_schedule.h"
 #include "papillon_pm.h"
 #include "papillon_state.h"
 #include "papillon_wifi.h"
@@ -41,6 +44,11 @@
 #define STATUS_FLAG_SENSOR_FILTER_READY BIT4
 #define STATUS_FLAG_TEMPERATURE_WARNING BIT5
 #define STATUS_FLAG_HUMIDITY_WARNING BIT6
+/* BIT7 was the last free bit in the status flags byte. Set while the day/night
+ * scheduler has put the butterfly to sleep for the night: the mini program can
+ * show "休眠中" instead of the plain OFF it would otherwise infer from mode 0,
+ * and older phone builds simply ignore an unknown bit. */
+#define STATUS_FLAG_NIGHT_ASLEEP BIT7
 
 /* How long a command may wait for a slot in the command queue before it is
  * refused. Long enough to ride out a burst of ESP-NOW group frames, short
@@ -113,6 +121,7 @@ uint8_t status_flags(void)
     if (sensor.filter_ready) flags |= STATUS_FLAG_SENSOR_FILTER_READY;
     if (papillon_sensor_temperature_warning_active()) flags |= STATUS_FLAG_TEMPERATURE_WARNING;
     if (papillon_sensor_humidity_warning_active()) flags |= STATUS_FLAG_HUMIDITY_WARNING;
+    if (papillon_daynight_is_asleep()) flags |= STATUS_FLAG_NIGHT_ASLEEP;
     return flags;
 }
 
@@ -276,14 +285,51 @@ static void handle_command(const papillon_ble_command_t *command)
         break;
 
     case PAPILLON_BLE_CMD_SUNRISE:
-        set_mode(PAPILLON_BLE_MODE_SUNRISE);
-        ESP_LOGI(TAG, "command SUNRISE");
+    case PAPILLON_BLE_CMD_SUNSET: {
+        /* 防重复触发。设备现在会按本地时钟自主进入日出/日落，而小程序 V1 的
+         * 逻辑是"进入窗口且已连接就下发 0x1b/0x1c"（见
+         * docs/phase4_completion.md）——两套逻辑同时生效时，手机在特效播到
+         * 第 20 分钟时补发一帧，set_mode() 会把相位重置回 0，45 分钟的日出
+         * 就从头再放一遍。这里把"已经在播同一段"的请求吞掉。
+         * 用户主动点按钮想**重放**时，先切到别的模式再点即可。 */
+        const papillon_ble_mode_t target = (command->id == PAPILLON_BLE_CMD_SUNRISE)
+                                         ? PAPILLON_BLE_MODE_SUNRISE
+                                         : PAPILLON_BLE_MODE_SUNSET;
+        if (papillon_runtime_get_mode() == target &&
+            (esp_timer_get_time() - s_sun_transition_start_us) <
+                (int64_t)papillon_sun_effect_duration_ms(target) * 1000LL) {
+            ESP_LOGI(TAG, "ignore duplicate %s trigger: effect already running",
+                     target == PAPILLON_BLE_MODE_SUNRISE ? "sunrise" : "sunset");
+            break;
+        }
+        set_mode(target);
+        ESP_LOGI(TAG, "command %s", target == PAPILLON_BLE_MODE_SUNRISE ? "SUNRISE" : "SUNSET");
         break;
+    }
 
-    case PAPILLON_BLE_CMD_SUNSET:
-        set_mode(PAPILLON_BLE_MODE_SUNSET);
-        ESP_LOGI(TAG, "command SUNSET");
+    case PAPILLON_BLE_CMD_SET_SUN_TIMES: {
+        /* Reassemble the 9-byte frame the mini program pushed:
+         *   r,g,b,brightness = sr_h, sr_m, ss_h, ss_m
+         *   upper_bound_x100 = epoch low 16-bit, value_x100 = epoch high 16-bit */
+        uint8_t sr_h = command->r;
+        uint8_t sr_m = command->g;
+        uint8_t ss_h = command->b;
+        uint8_t ss_m = command->brightness;
+        uint32_t epoch = (uint32_t)(uint16_t)command->upper_bound_x100
+                       | ((uint32_t)(uint16_t)command->value_x100 << 16);
+        /* 这一帧同时承担两件事：配置当天日出/日落时刻，以及**校准软时钟**。
+         * 小程序应当在每次连接建立后都发一次（不只是首次连接）——设备没有
+         * 电池后备 RTC，断电期间时间不前进，而 esp_timer 驱动的软时钟在
+         * 正常运行时一天只漂一两秒，所以"每次连接校准一次"就足够让
+         * 日出前苏醒窗口保持在分钟级精度。详见
+         * docs/DAYNIGHT_V45_MINIPROGRAM_ALIGN.md。 */
+        papillon_sun_schedule_set(sr_h, sr_m, ss_h, ss_m, epoch);
+        ESP_LOGI(TAG, "command SET_SUN_TIMES sr=%02u:%02u ss=%02u:%02u epoch=%u local_min=%d clock_fresh=%d",
+                  sr_h, sr_m, ss_h, ss_m, (unsigned)epoch,
+                  papillon_sun_schedule_local_minute(),
+                  (int)papillon_sun_schedule_clock_fresh());
         break;
+    }
 
     case PAPILLON_BLE_CMD_MUSIC_MODE:
         set_mode(PAPILLON_BLE_MODE_MUSIC);
@@ -508,11 +554,61 @@ static bool command_cb(const papillon_ble_command_t *command, void *ctx)
 
 static void update_idle_mode(void)
 {
+    /* 夜间休眠期间必须跳过 idle 回退。runtime_idle_tick() 只对
+     * DEFAULT / SUNRISE / SUNSET 豁免，而休眠就是 mode=OFF —— 不拦住这里的话，
+     * 设备睡着 5 分钟后会被自己的 idle 超时重新拉回 DEFAULT 呼吸，
+     * "夜间休眠"就变成了"夜间亮 5 分钟、暗 55 分钟"的循环。 */
+    if (papillon_daynight_is_asleep()) {
+        papillon_runtime_reset_idle();
+        return;
+    }
+
     /* BLE 连接意味着小程序正在使用设备,禁用 idle timeout,避免固件自动切回
      * 呼吸灯与小程序 UI 不同步。仅当手机完全断开后才允许 idle 回退。 */
     if (papillon_runtime_idle_tick(LOOP_TICK_MS, IDLE_DEFAULT_TIMEOUT_MS, papillon_ble_is_connected())) {
         ESP_LOGI(TAG, "idle timeout reached, enter default breathing mode");
         set_mode(PAPILLON_BLE_MODE_DEFAULT);
+        render_current_mode();
+        notify_status();
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Day / night schedule
+ *
+ * 1 Hz: the phase boundaries are minutes wide, so there is nothing to gain from
+ * running this at the 50 ms loop rate, and the periodic NVS clock snapshot it
+ * drives can block for up to a second under the flash guard — which is
+ * acceptable here and would not be in the render task.
+ * ------------------------------------------------------------------------ */
+#define DAYNIGHT_TICK_MS 1000u
+static uint32_t s_daynight_acc_ms;
+
+/* "有人在用这台设备吗". BLE 连着就算。nest 终端（ESP-NOW 群控）目前还没启用，
+ * 见 app_main 里 init_wave_phase() 上方的注释；等它上线后这里要并上
+ * papillon_espnow 的 peer 在线状态，否则蝴蝶会因为"终端没连"而在
+ * 用户正通过 nest 控制它的时候睡过去。 */
+static bool peer_attached(void)
+{
+    return papillon_ble_is_connected();
+}
+
+static void run_daynight_tick(void)
+{
+    /* 时钟快照回写：把断电时的时钟倒退窗口压到 Kconfig 的间隔内。 */
+    papillon_sun_schedule_tick(s_daynight_acc_ms);
+
+    const papillon_daynight_action_t action = papillon_daynight_tick(s_daynight_acc_ms, peer_attached());
+
+    if (action == PAPILLON_DN_ACT_SLEEP) {
+        set_mode(PAPILLON_BLE_MODE_OFF);
+        render_current_mode();
+        /* 先 notify 再 arm：notify 让小程序收到"我熄灯了"的状态包，
+         * arm_sleep() 在开了 deep sleep 的构建里不再返回。 */
+        notify_status();
+        (void)papillon_daynight_arm_sleep();
+    } else if (action == PAPILLON_DN_ACT_WAKE) {
+        set_mode(papillon_daynight_resume_mode());
         render_current_mode();
         notify_status();
     }
@@ -553,17 +649,38 @@ static void check_sun_effect_timeout(void)
  * Inter-task signaling goes through esp_event. The persistence_task
  * remains a separate prio-2 task because NVS writes are bursty. */
 
+/* Register the calling task with the task watchdog.
+ *
+ * Self-registration rather than a centralised esp_task_wdt_add() in app_main():
+ * xTaskCreate() returns with the new task already runnable, and every periodic
+ * task here outranks main_task, so each one reaches its first
+ * esp_task_wdt_reset() long before a centralised call could execute. That race
+ * is the boot-log burst of "task_wdt: esp_task_wdt_reset: task not found", and
+ * until the central call eventually landed those tasks were unwatched. */
+static void register_with_task_wdt(void)
+{
+    esp_err_t rc = esp_task_wdt_add(NULL);
+    if (rc != ESP_OK) {
+        ESP_LOGW(TAG, "task watchdog registration failed: %s", esp_err_to_name(rc));
+    }
+}
+
 static void cmd_task(void *arg)
 {
     (void)arg;
     papillon_ble_command_t command = { 0 };
 
+    register_with_task_wdt();
+
     while (true) {
         if (xQueueReceive(s_command_queue, &command, pdMS_TO_TICKS(COMMAND_QUEUE_RECV_TIMEOUT_MS)) == pdTRUE) {
             esp_task_wdt_reset();
             /* Any incoming command from BLE/ESP-NOW resets the idle timer
-             * so the device stays on the user-selected mode while in use. */
+             * so the device stays on the user-selected mode while in use.
+             * It also counts as day/night activity: a user driving the device
+             * at 03:00 must not have it go dark under them. */
             papillon_runtime_reset_idle();
+            papillon_daynight_notify_activity();
             handle_command(&command);
         }
         /* Feed the watchdog while idle in the queue so a peer that stops
@@ -579,9 +696,22 @@ static void render_task(void *arg)
     (void)arg;
     uint32_t elapsed_ms = 0;
 
+    register_with_task_wdt();
+
     while (true) {
         esp_task_wdt_reset();
         check_sun_effect_timeout();
+
+        /* Autonomous sunrise/sunset: once the local clock crosses a configured
+         * event and it has not played today, switch into the matching effect.
+         * The effect renderer reverts to default mode on its own when done. */
+        papillon_ble_mode_t sun_mode = papillon_sun_schedule_check();
+        if (sun_mode != 0) {
+            ESP_LOGI(TAG, "scheduled sun event, enter mode %d", (int)sun_mode);
+            set_mode(sun_mode);
+            render_current_mode();
+            notify_status();
+        }
         if (elapsed_ms >= frame_interval_ms()) {
             elapsed_ms = 0;
             render_current_mode();
@@ -595,6 +725,8 @@ static void notify_task(void *arg)
 {
     (void)arg;
     uint32_t elapsed_ms = 0;
+
+    register_with_task_wdt();
 
     while (true) {
         esp_task_wdt_reset();
@@ -646,6 +778,18 @@ static void report_task_health(void)
         ESP_LOGI(TAG, "sensor healthy=%s failures=%lu", papillon_sensor_is_healthy() ? "yes" : "no",
                  (unsigned long)papillon_sensor_failure_count());
     }
+
+    /* 昼夜作息一行快照。排查"日出没播"时这是第一手证据：相位、距日出还有
+     * 多久、时钟是否可信、是否已休眠，四个量一起看就能分清是"还没到点"、
+     * "时钟没校准"还是"时刻没配"。时钟不可信时 phase() 一律返回 UNKNOWN，
+     * 这一行会原样显示出来，不会伪装成一个具体相位。 */
+    ESP_LOGI(TAG, "daynight phase=%s asleep=%s local_min=%d until_sunrise=%d min clock=%s/%s",
+             papillon_daynight_phase_name(),
+             papillon_daynight_is_asleep() ? "yes" : "no",
+             papillon_sun_schedule_local_minute(),
+             papillon_sun_schedule_minutes_until_sunrise(),
+             papillon_sun_schedule_has_times() ? "times" : "no-times",
+             papillon_sun_schedule_clock_fresh() ? "fresh" : "stale");
 }
 
 static bool boot_self_test_passed(void)
@@ -715,11 +859,19 @@ static void idle_task(void *arg)
     (void)arg;
     uint32_t elapsed_ms = 0;
 
+    register_with_task_wdt();
+
     while (true) {
         esp_task_wdt_reset();
         update_env_alert_state();
         blue_leds_tick(false, NULL);
         update_idle_mode();
+
+        s_daynight_acc_ms += LOOP_TICK_MS;
+        if (s_daynight_acc_ms >= DAYNIGHT_TICK_MS) {
+            run_daynight_tick();
+            s_daynight_acc_ms = 0;
+        }
 
         if (elapsed_ms >= STACK_REPORT_INTERVAL_MS) {
             elapsed_ms = 0;
@@ -834,6 +986,18 @@ static void ensure_boot_partition_selected(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "PAPILLON BLE phone debug firmware starting");
+    /* Print the stamp on the first line after boot: it is the only way to tell
+     * from a serial console which image is actually running. version_code and
+     * build differ by design (see firmware_stamp.h) — version_code advances
+     * only on `--release`, and `release=no` means this is a verification build
+     * that merely reports the previous release's number. During release
+     * verification this line answers "did the flashed bytes come from the
+     * build I just published?" without needing the mini program. */
+    ESP_LOGI(TAG, "firmware %s version_code=%u build=%u release=%s git %s built %s",
+             PAPILLON_FW_VERSION_NAME, (unsigned)PAPILLON_FW_VERSION_CODE,
+             (unsigned)PAPILLON_FW_BUILD,
+             PAPILLON_FW_IS_RELEASE ? "yes" : "no",
+             PAPILLON_FW_GIT_SHA, PAPILLON_FW_BUILD_DATE);
     ESP_LOGI(TAG, "GPIO A=%d, GPIO B=%d, LEDs per group=%d", BOARD_WS2812_GROUP_A_GPIO, BOARD_WS2812_GROUP_B_GPIO,
              BOARD_WS2812_LEDS_PER_GROUP);
 
@@ -873,6 +1037,12 @@ void app_main(void)
     ESP_ERROR_CHECK(papillon_persistence_init());
     ESP_ERROR_CHECK(papillon_persistence_start(&s_persist_task_handle));
 
+    /* Restore any sunrise/sunset schedule + soft clock the mini program pushed
+     * on a previous connect, so the butterfly can still fire at the right local
+     * time after a reboot even before the phone reconnects. */
+    papillon_sun_schedule_init();
+    papillon_daynight_init();
+
     /* ESP-NOW group control is disabled for now — it will be wired up
      * together with the papillon_nest control terminal. The wave effect's
      * per-device phase offset still hashes the chip MAC, so a BLE-initiated
@@ -899,21 +1069,22 @@ void app_main(void)
     ESP_ERROR_CHECK(papillon_sensor_start(&s_sensor_task_handle));
     BaseType_t notify_rc = xTaskCreate(notify_task, "notify", 2048, NULL, 2, &s_notify_task_handle);
     ESP_ERROR_CHECK(notify_rc == pdTRUE ? ESP_OK : ESP_FAIL);
-    BaseType_t idle_rc = xTaskCreate(idle_task, "idle", 1024, NULL, 1, &s_idle_task_handle);
+    /* 2048 B（原 1024 B）：idle 任务除了 env_alert 状态机、idle 超时和蓝灯 tick，
+     * 现在每 1 s 还要跑昼夜作息 tick，而后者每 15 min 会走一次
+     * papillon_sun_schedule_tick() -> persist() -> nvs_open/commit，
+     * NVS 那条调用链本身就要几百字节。1024 B 在这里是明确不够的，
+     * 溢出会表现为"每 15 分钟复位一次"这种极难定位的故障。
+     * 真实余量仍以 report_task_health() 打出的高水位为准。 */
+    BaseType_t idle_rc = xTaskCreate(idle_task, "idle", 2048, NULL, 1, &s_idle_task_handle);
     ESP_ERROR_CHECK(idle_rc == pdTRUE ? ESP_OK : ESP_FAIL);
 
-    /* Watch every periodic task we own. cmd_task used to block on its queue
-     * with portMAX_DELAY but its recv now uses a 1 s timeout so it can also
-     * keep the WDT fed. ota_task is deliberately excluded: it blocks on a
-     * HTTPS download for minutes, which would be a false-positive TWDT trip. */
-    esp_task_wdt_add(s_render_task_handle);
-    esp_task_wdt_add(s_sensor_task_handle);
-    esp_task_wdt_add(s_notify_task_handle);
-    esp_task_wdt_add(s_cmd_task_handle);
-    esp_task_wdt_add(s_idle_task_handle);
-    if (s_persist_task_handle != NULL) {
-        esp_task_wdt_add(s_persist_task_handle);
-    }
+    /* Each periodic task registers itself with the task watchdog on entry —
+     * see register_with_task_wdt(). Registering them from here raced with the
+     * tasks themselves: they outrank main_task, so they are already spinning
+     * in their loops by the time this point is reached. ota_task and
+     * boot_validation_task are deliberately left unregistered: both block for
+     * far longer than the TWDT timeout (an HTTPS download, and a soak delay),
+     * which would be a false-positive trip. */
 
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
     /* Do not confirm an OTA image immediately. Give the new firmware a short

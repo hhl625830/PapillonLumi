@@ -1,0 +1,478 @@
+/* 终端配网页（papillon_nest）。沿用 08 章那批 v1 字面值（#172033 / #e5ebf2 / #f4f7fb /
+   #8d99aa），与 purchase.wxss 同一处理方式：**页面级样式不跨页共享，这里自带一份，
+   类名沿用全站统一的那套，不另起名字** —— 这样 08 与这一页的配网控件长得完全一样，
+   日后要合并成自定义组件时也只是搬家，不用改类名。 */
+
+.nest-prov-page {
+  padding: 32rpx 40rpx 80rpx;
+}
+
+/* ---------------------------------------------------------------- 引导语 */
+.lede {
+  padding-bottom: 24rpx;
+}
+
+.lede-title {
+  display: block;
+  font-size: 40rpx;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #172033;
+}
+
+.lede-desc {
+  display: block;
+  margin-top: 10rpx;
+  font-size: 23rpx;
+  line-height: 1.7;
+  color: #6a7689;
+}
+
+/* ---------------------------------------------------------------- 按钮
+   （与 index.wxss 的 button / .primary-btn / .secondary-btn 同源） */
+button {
+  height: 74rpx;
+  margin: 0;
+  border-radius: 8rpx;
+  line-height: 74rpx;
+  font-size: 26rpx;
+  font-weight: 700;
+}
+
+button::after {
+  border: 0;
+}
+
+.primary-btn {
+  color: #ffffff;
+  background: #172033;
+}
+
+.secondary-btn {
+  color: #172033;
+  background: #e9eef5;
+}
+
+.primary-btn[disabled],
+.secondary-btn[disabled] {
+  color: #a2acba !important;
+  background: #edf1f6 !important;
+}
+
+/* ================================================================ 配网状态行
+   —— 以下整块与 index.wxss 的 08 配网块逐行同源。**不要单独改这里**：
+   两颗灯 / 两条 chip 的语义（尤其「亮起 = 已联网」）必须与 08 一致。 */
+
+.wifi-config-status {
+  margin-top: 14rpx;
+  padding: 16rpx 20rpx 20rpx;
+  border: 1rpx solid #e5ebf2;
+  border-radius: 14rpx;
+  background: #f4f7fb;
+}
+
+.wifi-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  /* 两个状态挤不下时整行换行（子项自己也会换行），别去压标题 */
+  flex-wrap: wrap;
+}
+
+.wifi-config-title {
+  font-size: 24rpx;
+  font-weight: 800;
+  color: #172033;
+}
+
+/* ⚠️ 终端这一页的「亮起」判据 = **已联网（state=3）**，与 08 章蝴蝶那套**不同**：
+   蝴蝶的配网是「投递」，永远没有联网稳态，所以它收到凭据就算成功（credReady ∪ connected）；
+   终端的配网是「加网」，已联网才是它唯一的事实 —— 停在「已收到凭据」说明还在路上，不算成。
+   两套判据各自成立，别为了「统一」把它改成 08 那一条（会变成凭据一到就亮绿而实际没连上）。 */
+.wifi-config-label {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.wifi-pilot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36rpx;
+  height: 36rpx;
+  border-radius: 50%;
+  /* 未点亮时只是个极淡的线稿图标，不占视觉重量（实底留给亮态） */
+  background: transparent;
+}
+
+/* 图标本体。灰＝未点亮版。 */
+.wifi-pilot-mark {
+  width: 24rpx;
+  height: 12rpx;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='151 394 722 362'%3E%3Cpath d='M413.602909 657.035636L512 755.432727l98.373818-98.397091a139.264 139.264 0 0 0-196.770909 0z' fill='%239aa6b6'/%3E%3Cpath d='M282.437818 525.893818l65.582546 65.559273c90.507636-90.507636 237.405091-90.507636 327.912727 0l65.605818-65.559273c-126.743273-126.766545-332.334545-126.766545-459.101091 0z' fill='%239aa6b6'/%3E%3Cpath d='M151.272727 394.705455l65.582546 65.582545c162.978909-162.978909 427.333818-162.978909 590.312727 0L872.727273 394.705455c-199.237818-199.237818-522.24-199.237818-721.454546 0z' fill='%239aa6b6'/%3E%3C/svg%3E");
+}
+
+/* ⚠️ 「变白」在浅底上必须靠**底色沉下去**托住：本块底色 #f4f7fb 亮度 246，
+   纯白图标压上去只剩 9 级动态范围 ≈ 隐形 —— 所以亮态同时把圆底换成实色。
+   别删 background 只留白图标，那样灯会「灭」。 */
+.wifi-pilot-ok {
+  background: #127464;
+}
+
+.wifi-pilot-err {
+  background: #c0392b;
+}
+
+/* ⚠️ 这两条必须比上面的 `.wifi-pilot-mark` 单类名多一层，否则白纹换不上去。 */
+.wifi-pilot-ok .wifi-pilot-mark,
+.wifi-pilot-err .wifi-pilot-mark {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='151 394 722 362'%3E%3Cpath d='M413.602909 657.035636L512 755.432727l98.373818-98.397091a139.264 139.264 0 0 0-196.770909 0z' fill='%23ffffff'/%3E%3Cpath d='M282.437818 525.893818l65.582546 65.559273c90.507636-90.507636 237.405091-90.507636 327.912727 0l65.605818-65.559273c-126.743273-126.766545-332.334545-126.766545-459.101091 0z' fill='%23ffffff'/%3E%3Cpath d='M151.272727 394.705455l65.582546 65.582545c162.978909-162.978909 427.333818-162.978909 590.312727 0L872.727273 394.705455c-199.237818-199.237818-522.24-199.237818-721.454546 0z' fill='%23ffffff'/%3E%3C/svg%3E");
+}
+
+.wifi-config-state {
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  font-size: 20rpx;
+  font-weight: 700;
+  color: #6b7686;
+  background: #e6ecf3;
+}
+
+.wifi-config-status-ok .wifi-config-state {
+  color: #1f9d57;
+  background: #eafaf1;
+}
+
+.wifi-config-status-err .wifi-config-state {
+  color: #c0392b;
+  background: #fdeaec;
+}
+
+.wifi-config-states {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8rpx;
+  min-width: 0;
+}
+
+/* ⚠️ 三条色调**必须**写成三级选择器：上面的设备侧色调是
+   `.wifi-config-status-ok .wifi-config-state`（两级），若这里只写单类名，
+   两级那条会把手机侧的进度色一并盖掉（两个 chip 在同一个 .wifi-config-status 里）。 */
+.wifi-config-status .wifi-config-states .wifi-config-deliver-syncing {
+  /* 进行中用蓝 —— 全站「正在发送」只有这一种颜色 */
+  color: #2369b4;
+  background: #eef6ff;
+}
+
+.wifi-config-status .wifi-config-states .wifi-config-deliver-done {
+  color: #1f9d57;
+  background: #eafaf1;
+}
+
+.wifi-config-status .wifi-config-states .wifi-config-deliver-fail {
+  color: #c0392b;
+  background: #fdeaec;
+}
+
+/* RSSI 读数：不是状态，是数值 —— 所以不给胶囊底，用等宽字与 chip 区分开，
+   且**不参与** statusTone 的着色（避免「绿胶囊里再套一个绿数字」）。 */
+.wifi-config-rssi {
+  font-size: 20rpx;
+  font-weight: 700;
+  color: #6b7686;
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.wifi-error {
+  margin-top: 12rpx;
+  font-size: 21rpx;
+  line-height: 1.45;
+  color: #c0392b;
+}
+
+/* ---------------------------------------------------------------- 区块 */
+.nest-block {
+  margin-top: 56rpx;
+}
+
+.nest-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding-bottom: 12rpx;
+  border-bottom: 1rpx solid #e5ebf2;
+}
+
+.nest-block-title {
+  font-size: 26rpx;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #172033;
+}
+
+.nest-block-action {
+  flex: 0 0 auto;
+  padding: 0 6rpx;
+  font-size: 23rpx;
+  font-weight: 700;
+  color: #7b8493;
+}
+
+.nest-block-action:active {
+  opacity: 0.55;
+}
+
+/* ⚠️ 不要写 `.nest-block > button`：那两个按钮在 WXML 里位于 `<block wx:else>` 内，
+   `<block>` 在真机上不产生 DOM（子节点直接成为 .nest-block 的子元素）**看起来**能命中，
+   但只要日后给这一段加一层 wrapper，规则就静默失效 —— 静默是重点。
+   用显式类名，与结构解耦。 */
+.nest-scan-btn {
+  margin-top: 20rpx;
+}
+
+.nest-current {
+  margin-top: 20rpx;
+  padding: 18rpx 20rpx;
+  border: 1rpx solid #e5ebf2;
+  border-radius: 10rpx;
+  background: #f7f9fc;
+}
+
+.nest-current-name {
+  display: block;
+  font-size: 26rpx;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #172033;
+}
+
+.nest-current-sub {
+  display: block;
+  margin-top: 4rpx;
+  font-size: 20rpx;
+  color: #8b95a5;
+}
+
+/* ---------------------------------------------------------------- 扫描面板
+   （与 index.wxss 的 .scan-* 同源） */
+.scan-panel {
+  margin-top: 24rpx;
+  padding: 18rpx 20rpx;
+  border: 1rpx solid #e5ebf2;
+  border-radius: 10rpx;
+  background: rgba(255, 255, 255, 0.92);
+  box-sizing: border-box;
+}
+
+.scan-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14rpx;
+}
+
+.scan-panel-title {
+  font-size: 24rpx;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #172033;
+}
+
+.scan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+}
+
+.scan-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  min-height: 92rpx;
+  padding: 14rpx 16rpx;
+  border: 1rpx solid #eef2f7;
+  border-radius: 8rpx;
+  background: #ffffff;
+  box-sizing: border-box;
+}
+
+.scan-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.scan-item-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 26rpx;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #172033;
+}
+
+.scan-item-id {
+  display: block;
+  margin-top: 4rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 20rpx;
+  color: #8b95a5;
+}
+
+.scan-connect-btn {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 120rpx;
+  height: 58rpx;
+  border-radius: 8rpx;
+  font-size: 22rpx;
+  font-weight: 700;
+  color: #ffffff;
+  background: #172033;
+}
+
+.scan-empty {
+  padding: 16rpx 0;
+  font-size: 22rpx;
+  line-height: 1.6;
+  color: #8b95a5;
+  text-align: center;
+}
+
+/* ---------------------------------------------------------------- 表单
+   （与 index.wxss 的 08 配网字段同源） */
+.wifi-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  margin-top: 14rpx;
+}
+
+.wifi-field + .wifi-field {
+  border-top: 1rpx solid #f4f7fb;
+  padding-top: 14rpx;
+}
+
+.wifi-field-label {
+  font-size: 21rpx;
+  font-weight: 700;
+  color: #7b8493;
+}
+
+.wifi-input {
+  height: 78rpx;
+  padding: 0 20rpx;
+  border: 1rpx solid #e5ebf2;
+  border-radius: 8rpx;
+  background: #f7f9fc;
+  font-size: 26rpx;
+  font-weight: 700;
+  color: #172033;
+  box-sizing: border-box;
+}
+
+.wifi-input[disabled] {
+  color: #a2acba;
+  background: #edf1f6;
+}
+
+.wifi-password-wrap {
+  position: relative;
+}
+
+.wifi-password-wrap .wifi-input {
+  padding-right: 84rpx;
+}
+
+.wifi-password-toggle {
+  position: absolute;
+  right: 6rpx;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 64rpx;
+  height: 64rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wifi-password-toggle-hover {
+  opacity: 0.55;
+}
+
+.wifi-password-eye {
+  width: 38rpx;
+  height: 22rpx;
+  border: 2rpx solid #6b7280;
+  border-radius: 50%;
+  background: transparent;
+  position: relative;
+  box-sizing: border-box;
+}
+
+.wifi-password-eye::before {
+  content: '';
+  position: absolute;
+  width: 10rpx;
+  height: 10rpx;
+  background: #6b7280;
+  border-radius: 50%;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* 明文态：眼睛变成蓝色，并出现一道斜线表示「看得见」 */
+.wifi-password-toggle-on .wifi-password-eye {
+  border-color: #2563eb;
+}
+
+.wifi-password-toggle-on .wifi-password-eye::before {
+  background: #2563eb;
+}
+
+.wifi-password-toggle-on .wifi-password-eye::after {
+  content: '';
+  position: absolute;
+  width: 50rpx;
+  height: 2rpx;
+  background: #2563eb;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(-32deg);
+  border-radius: 1rpx;
+}
+
+.wifi-actions {
+  display: grid;
+  /* 右列用 auto：次要按钮按内容定宽（固定 220rpx 会裁掉「填入手机当前 Wi-Fi」的尾巴，
+     与 index.wxss 的 08 配网块同一条规则、同一处修正）。 */
+  grid-template-columns: 1fr auto;
+  gap: 14rpx;
+  margin-top: 18rpx;
+}
+
+.wifi-note {
+  margin-top: 12rpx;
+  font-size: 21rpx;
+  line-height: 1.5;
+  color: #8d99aa;
+}

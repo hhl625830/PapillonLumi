@@ -19,7 +19,7 @@ PapillonLumi 不只作为一个产品保存，还作为以后硬件 + 固件 + A
 | 固件工程 | `papillon-wing/` | ESP-IDF 工程，目标 ESP32-C3 |
 | 硬件工程 | `Hardware/` | 原理图、PCB、库、3D、规格书和外形资料 |
 | AI 工程师目录 | `AI/` | 协作规则、架构、决策、调试历史、审查清单 |
-| 多蝴蝶与蝶巢方案 | `AI/Design/PapillonMultiButterflyNestV0.md` | 多只电子蝴蝶身份、温湿度灯光语言和智能硬件中枢 V0 |
+| 蝶巢终端 V0 设计 | `AI/Design/PapillonNestV0_DesignSpec-2026-09-10.md` | 6 界面动作内容与灯效、已实现代码基线（V0.4）、关键决策与待定项 |
 | 版本记录 | `CHANGELOG.md` | 项目演进历史 |
 | 当前任务 | `TODO.md` | 待确认、待实现、待验证事项 |
 | 项目经验 | `LESSONS.md` | 可复用知识沉淀 |

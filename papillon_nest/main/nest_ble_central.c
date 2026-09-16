@@ -16,6 +16,7 @@
 #include "nest_device_store.h"
 #include "nest_papillon_protocol.h"
 #include "nest_ui.h"
+#include "nest_wifi_prov.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "nvs_flash.h"
@@ -441,6 +442,20 @@ esp_err_t nest_ble_central_init(void)
     ble_svc_gap_init();
     ble_svc_gatt_init();
 
+    /* The terminal is a GATT *server* only for Wi-Fi provisioning, and that
+     * table has to be registered right here - after ble_svc_gatt_init() but
+     * before the host task runs. ble_gatts_add_svcs() returns BLE_HS_EBUSY as
+     * soon as any GAP procedure is active, and the on-sync hook below starts
+     * scanning immediately, so there is no later opportunity.
+     *
+     * Failure is not fatal: the butterfly control path (central role) is
+     * independent of the provisioning service, so keep the stack up and only
+     * lose the phone setup path. */
+    esp_err_t prov_ret = nest_wifi_prov_ble_register();
+    if (prov_ret != ESP_OK) {
+        ESP_LOGE(TAG, "BLE provisioning unavailable: %s", esp_err_to_name(prov_ret));
+    }
+
     ble_hs_cfg.reset_cb = nest_ble_on_reset;
     ble_hs_cfg.sync_cb = nest_ble_on_sync;
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
@@ -478,6 +493,15 @@ esp_err_t nest_ble_central_start_scan(void)
     s_scanning = true;
     ESP_LOGI(TAG, "scanning for %s", CONFIG_PAPILLON_NEST_DEVICE_PREFIX);
     return ESP_OK;
+}
+
+/* Own address type inferred on sync. Exposed for the provisioning advertiser:
+ * it runs its own GAP callback (ble_gap_adv_start takes a per-instance cb, so
+ * phone events never reach nest_ble_gap_event) but must advertise on the same
+ * identity the central role uses. */
+uint8_t nest_ble_central_own_addr_type(void)
+{
+    return s_own_addr_type;
 }
 
 esp_err_t nest_ble_central_request_current_status(void)
