@@ -14,6 +14,7 @@
 #include "nest_effect.h"
 #include "nest_espnow.h"
 #include "nest_lcd.h"
+#include "nest_page_manager.h"
 #include "nest_player.h"
 #include "nest_radio.h"
 #include "nest_sd.h"
@@ -58,6 +59,67 @@ static bool is_tap_release(const nest_touch_event_t *event)
     return event && event->duration_ms < NEST_TOUCH_LONG_PRESS_MS &&
            abs_diff_u16(event->x, event->start_x) <= NEST_TOUCH_TAP_MAX_PX &&
            abs_diff_u16(event->y, event->start_y) <= NEST_TOUCH_TAP_MAX_PX;
+}
+
+/* Reference distance for a committed swipe. The driver only reports a swipe
+ * once it has recognised one, so this is a scale, not a live threshold. */
+#define NEST_SWIPE_COMMIT_PX 60
+
+/* Horizontal speed of the gesture, signed, px/s. Estimated from the fields
+ * nest_touch already reports - the driver is deliberately left untouched. */
+static int16_t swipe_velocity_px_s(const nest_touch_event_t *event)
+{
+    if (!event || event->duration_ms == 0) {
+        return 0;
+    }
+
+    int32_t dx = (int32_t)event->x - (int32_t)event->start_x;
+    int32_t velocity = dx * 1000 / (int32_t)event->duration_ms;
+    if (velocity > INT16_MAX) {
+        return INT16_MAX;
+    }
+    if (velocity < INT16_MIN) {
+        return INT16_MIN;
+    }
+    return (int16_t)velocity;
+}
+
+/* How decisively the gesture was committed, 0..1000. */
+static int16_t swipe_progress_permille(const nest_touch_event_t *event)
+{
+    if (!event) {
+        return 0;
+    }
+
+    int32_t dx = (int32_t)event->x - (int32_t)event->start_x;
+    int32_t dy = (int32_t)event->y - (int32_t)event->start_y;
+    int32_t distance = dx < 0 ? -dx : dx;
+    int32_t abs_dy = dy < 0 ? -dy : dy;
+    if (abs_dy > distance) {
+        distance = abs_dy;
+    }
+
+    int32_t permille = distance * 1000 / NEST_SWIPE_COMMIT_PX;
+    if (permille > NEST_PAGE_PROGRESS_PERMILLE_FULL) {
+        permille = NEST_PAGE_PROGRESS_PERMILLE_FULL;
+    }
+    return (int16_t)permille;
+}
+
+/* Every world switch goes through the page manager, carrying the gesture that
+ * caused it. The manager - not this file - owns the world list and the order. */
+static void request_next_page(int8_t direction, const nest_touch_event_t *event)
+{
+    transition_context_t gesture = {
+        .velocity_px_s = swipe_velocity_px_s(event),
+        .progress_permille = swipe_progress_permille(event),
+        /* The driver reports a swipe only after the finger lifted, so a
+         * reported gesture is never interrupted mid-flight; the flag stays
+         * wired up for the future streaming gesture state machine. */
+        .interrupted = false,
+        .reversed = false,
+    };
+    (void)nest_page_manager_request_next_ex(direction, &gesture);
 }
 
 /* Batch A moved status requests behind the radio facade but dropped the body
@@ -177,15 +239,30 @@ static void handle_touch_event(const nest_touch_event_t *event)
             break;
         }
 
-        if (nest_ui_get_page() == NEST_UI_PAGE_MUSIC && is_tap_release(event)) {
+        /* COLOR is a cross-screen overlay now: while it is open its palette
+         * owns the tap, whatever world happens to be showing underneath. */
+        if (nest_ui_color_overlay_visible() && is_tap_release(event)) {
+            uint8_t index = 0;
+            nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
+            if (control == NEST_UI_CONTROL_COLOR_SYNC) {
+                nest_ui_light_color_t color;
+                nest_ui_get_current_color(&color);
+                send_current_color(&color, true);
+            } else if (control == NEST_UI_CONTROL_NONE) {
+                /* Tap outside the palette dismisses it. */
+                nest_ui_set_color_overlay(false);
+            }
+            break;
+        }
+
+        if (nest_page_manager_get_page() == NEST_PAGE_MUSIC && is_tap_release(event)) {
             uint8_t index = 0;
             nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
             if (control == NEST_UI_CONTROL_MUSIC_PREV || control == NEST_UI_CONTROL_MUSIC_PLAY ||
                 control == NEST_UI_CONTROL_MUSIC_NEXT) {
                 nest_ui_handle_music_control(control);
             }
-        } else if ((nest_ui_get_page() == NEST_UI_PAGE_EFFECT || nest_ui_get_page() == NEST_UI_PAGE_COLOR) &&
-                   is_tap_release(event)) {
+        } else if (nest_page_manager_get_page() == NEST_PAGE_COSMOS && is_tap_release(event)) {
             uint8_t index = 0;
             nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
             if (control == NEST_UI_CONTROL_EFFECT) {
@@ -198,7 +275,7 @@ static void handle_touch_event(const nest_touch_event_t *event)
                 request_status_if_ready();
                 nest_ui_show_device_snapshot();
             }
-        } else if (nest_ui_get_page() == NEST_UI_PAGE_ENV && is_tap_release(event)) {
+        } else if (nest_page_manager_get_page() == NEST_PAGE_TIME && is_tap_release(event)) {
             uint8_t index = 0;
             if (nest_ui_control_at(event->x, event->y, &index) == NEST_UI_CONTROL_WIFI_CONFIG) {
                 nest_wifi_ui_open();
@@ -213,42 +290,47 @@ static void handle_touch_event(const nest_touch_event_t *event)
     case NEST_TOUCH_EVENT_SWIPE_LEFT:
         if (!s_brightness_dragging && !s_hue_dragging) {
             s_swipe_active = true;
-            nest_ui_next_page(1);
+            request_next_page(1, event);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_RIGHT:
         if (!s_brightness_dragging && !s_hue_dragging) {
             s_swipe_active = true;
-            nest_ui_next_page(-1);
+            request_next_page(-1, event);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_UP:
-        if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
+        if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_COSMOS) {
             s_swipe_active = true;
             send_current_effect(nest_ui_select_next_light_effect(1));
-        } else if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_MUSIC) {
+        } else if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_MUSIC) {
             s_swipe_active = true;
             nest_ui_handle_music_control(NEST_UI_CONTROL_MUSIC_NEXT);
         }
         break;
 
     case NEST_TOUCH_EVENT_SWIPE_DOWN:
-        if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_EFFECT) {
+        if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_COSMOS) {
             s_swipe_active = true;
             send_current_effect(nest_ui_select_next_light_effect(-1));
-        } else if (!s_brightness_dragging && !s_hue_dragging && nest_ui_get_page() == NEST_UI_PAGE_MUSIC) {
+        } else if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_MUSIC) {
             s_swipe_active = true;
             nest_ui_handle_music_control(NEST_UI_CONTROL_MUSIC_PREV);
         }
         break;
 
     case NEST_TOUCH_EVENT_SINGLE_CLICK:
-    case NEST_TOUCH_EVENT_DOUBLE_CLICK:
     case NEST_TOUCH_EVENT_LONG_PRESS:
         request_status_if_ready();
         nest_ui_show_device_snapshot();
+        break;
+
+    case NEST_TOUCH_EVENT_DOUBLE_CLICK:
+        /* COLOR lost its slot in the world sequence, so the palette needs a
+         * gesture of its own: double tap summons / dismisses it. */
+        nest_ui_set_color_overlay(!nest_ui_color_overlay_visible());
         break;
 
     default:
@@ -303,6 +385,9 @@ void app_main(void)
     nest_device_store_init();
     ESP_ERROR_CHECK(nest_lcd_init());
     nest_ui_init();
+    /* Page manager adopts whatever world nest_ui came up on, then owns every
+     * subsequent switch. */
+    nest_page_manager_init();
 
     /* Wi-Fi first: it owns netif/event loop and powers ESP-NOW + SNTP. */
     esp_err_t wifi_ret = nest_wifi_init();

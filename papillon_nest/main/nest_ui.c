@@ -82,7 +82,12 @@ typedef enum {
 
 typedef struct {
     lv_obj_t *screen;
-    lv_obj_t *pages[4];
+    /* One container per world; NEST_PAGE_COUNT keeps this in step with the
+     * enum. COLOR is not a world any more, so the palette and the brightness
+     * ring hang off `color_overlay` instead of a page of their own. */
+    lv_obj_t *pages[NEST_PAGE_COUNT];
+    lv_obj_t *color_overlay;
+    bool color_overlay_visible;
     lv_obj_t *clock_time;
     lv_obj_t *clock_date;
     lv_obj_t *clock_status;
@@ -119,7 +124,7 @@ typedef struct {
     bool boot_finished;
     bool boot_skip_requested;
     nest_ui_boot_phase_t boot_phase;
-    nest_ui_page_t page;
+    nest_page_t page;
     uint8_t effect_index;
     uint16_t hue;
     float bright_angle;
@@ -378,7 +383,24 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text, uint32_t color_h
     return label;
 }
 
-static void set_page_visible_locked(nest_ui_page_t page)
+/* Defined below; the overlay needs to repaint the palette when it opens. */
+static void update_color_page(void);
+
+static void apply_color_overlay_locked(bool visible)
+{
+    s_ui.color_overlay_visible = visible;
+    if (!s_ui.color_overlay) {
+        return;
+    }
+    if (visible) {
+        lv_obj_clear_flag(s_ui.color_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_ui.color_overlay);
+    } else {
+        lv_obj_add_flag(s_ui.color_overlay, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void set_page_visible_locked(nest_page_t page)
 {
     for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_ui.pages); ++i) {
         if (i == page) {
@@ -387,12 +409,40 @@ static void set_page_visible_locked(nest_ui_page_t page)
             lv_obj_add_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
+    /* The palette floats above the worlds, so it never survives a switch. */
+    apply_color_overlay_locked(false);
     if (s_ui.page_dots) {
-        char dots[5] = { '.', '.', '.', '.', '\0' };
+        char dots[NEST_PAGE_COUNT + 1];
+        for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
+            dots[i] = '.';
+        }
+        dots[NEST_PAGE_COUNT] = '\0';
         dots[page] = '*';
         lv_label_set_text(s_ui.page_dots, dots);
     }
-    nest_music_set_visible(page == NEST_UI_PAGE_MUSIC);
+    nest_music_set_visible(page == NEST_PAGE_MUSIC);
+}
+
+bool nest_ui_color_overlay_visible(void)
+{
+    if (!nest_lcd_lock(1000)) {
+        return false;
+    }
+    bool visible = s_ui.color_overlay_visible;
+    nest_lcd_unlock();
+    return visible;
+}
+
+void nest_ui_set_color_overlay(bool visible)
+{
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    apply_color_overlay_locked(visible);
+    if (visible) {
+        update_color_page();
+    }
+    nest_lcd_unlock();
 }
 
 static void update_clock_page(void)
@@ -515,13 +565,38 @@ static lv_obj_t *make_page(lv_obj_t *parent)
     return page;
 }
 
+/* Placeholder world: switchable and visible in the page dots, but no content
+ * until its batch lands. */
+static void make_placeholder_page(lv_obj_t *page, const char *title)
+{
+    lv_obj_t *label = make_label(page, title, 0x8A93A3, &lv_font_montserrat_24);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(label);
+    lv_obj_t *hint = make_label(page, "coming soon", 0x4A5262, &lv_font_montserrat_14);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 34);
+}
+
 static void setup_pages(void)
 {
-    s_ui.pages[NEST_UI_PAGE_ENV] = make_page(s_ui.screen);
-    s_ui.pages[NEST_UI_PAGE_EFFECT] = make_page(s_ui.screen);
-    s_ui.pages[NEST_UI_PAGE_COLOR] = make_page(s_ui.screen);
-    s_ui.pages[NEST_UI_PAGE_MUSIC] = make_page(s_ui.screen);
-    nest_music_create(s_ui.pages[NEST_UI_PAGE_MUSIC]);
+    s_ui.pages[NEST_PAGE_TIME] = make_page(s_ui.screen);
+    s_ui.pages[NEST_PAGE_COSMOS] = make_page(s_ui.screen);
+    s_ui.pages[NEST_PAGE_NATURE] = make_page(s_ui.screen);
+    s_ui.pages[NEST_PAGE_MUSIC] = make_page(s_ui.screen);
+    s_ui.pages[NEST_PAGE_RHYTHM] = make_page(s_ui.screen);
+    nest_music_create(s_ui.pages[NEST_PAGE_MUSIC]);
+
+    /* TODO(T08): NATURE content arrives with nest_season + nest_world_nature.
+     * TODO(T11): RHYTHM content arrives with nest_world_rhythm (H1/H2/H3/H4 gate). */
+    make_placeholder_page(s_ui.pages[NEST_PAGE_NATURE], "NATURE");
+    make_placeholder_page(s_ui.pages[NEST_PAGE_RHYTHM], "RHYTHM");
+
+    /* COLOR is no longer a world: the palette + brightness ring live on this
+     * overlay so the same controls stay reachable from any world. Created last
+     * so it stacks above every page. */
+    s_ui.color_overlay = make_page(s_ui.screen);
+    s_ui.color_overlay_visible = false;
+    lv_obj_add_flag(s_ui.color_overlay, LV_OBJ_FLAG_HIDDEN);
 
     for (uint8_t i = 0; i < 60; ++i) {
         float angle = (float)i * (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
@@ -535,7 +610,7 @@ static void setup_pages(void)
             .x = (lv_coord_t)lroundf(180.0f + cosf(angle) * outer_radius),
             .y = (lv_coord_t)lroundf(180.0f + sinf(angle) * outer_radius),
         };
-        s_ui.clock_ticks[i] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], i % 5 == 0 ? 0xF2F2F7 : 0x3A3A3F,
+        s_ui.clock_ticks[i] = make_line(s_ui.pages[NEST_PAGE_TIME], i % 5 == 0 ? 0xF2F2F7 : 0x3A3A3F,
                         i % 5 == 0 ? 4 : 2);
         lv_line_set_points(s_ui.clock_ticks[i], s_ui.clock_tick_points[i], 2);
     }
@@ -547,26 +622,31 @@ static void setup_pages(void)
         float angle = (float)i * (2.0f * NEST_UI_PI / 12.0f) - NEST_UI_PI / 2.0f;
         int32_t x = (int32_t)lroundf(cosf(angle) * 126.0f);
         int32_t y = (int32_t)lroundf(sinf(angle) * 126.0f);
-        s_ui.clock_numbers[i] = make_label(s_ui.pages[NEST_UI_PAGE_ENV], clock_number_text[i], 0xF2F2F7,
+        s_ui.clock_numbers[i] = make_label(s_ui.pages[NEST_PAGE_TIME], clock_number_text[i], 0xF2F2F7,
                                             &lv_font_montserrat_24);
         lv_obj_set_style_text_align(s_ui.clock_numbers[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(s_ui.clock_numbers[i], LV_ALIGN_CENTER, x, y);
     }
 
-    s_ui.clock_hands[0] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], 0xD9D9DE, 7);
-    s_ui.clock_hands[1] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], 0x3A3A3F, 5);
-    s_ui.clock_hands[2] = make_line(s_ui.pages[NEST_UI_PAGE_ENV], 0xFF8C2B, 2);
+    s_ui.clock_hands[0] = make_line(s_ui.pages[NEST_PAGE_TIME], 0xD9D9DE, 7);
+    s_ui.clock_hands[1] = make_line(s_ui.pages[NEST_PAGE_TIME], 0x3A3A3F, 5);
+    s_ui.clock_hands[2] = make_line(s_ui.pages[NEST_PAGE_TIME], 0xFF8C2B, 2);
 
-    /* Butterfly environment: temperature left, humidity right (fixed slots). */
-    s_ui.clock_temp = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "--", 0x8A93A3, &lv_font_montserrat_20);
+    /* Butterfly environment: temperature left, humidity right (fixed slots).
+     * TODO(C-7): TIME is supposed to own time only (manual §4.1). The user has
+     * decided to drop butterfly temp/humi in favour of networked weather, which
+     * is a product change slated for batch 6 - so the rendering stays exactly
+     * as it is today until that change lands. Do not strip it in an
+     * architecture-only batch. */
+    s_ui.clock_temp = make_label(s_ui.pages[NEST_PAGE_TIME], "--", 0x8A93A3, &lv_font_montserrat_20);
     lv_obj_align(s_ui.clock_temp, LV_ALIGN_CENTER, -68, -46);
-    s_ui.clock_humi = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "--", 0x8A93A3, &lv_font_montserrat_20);
+    s_ui.clock_humi = make_label(s_ui.pages[NEST_PAGE_TIME], "--", 0x8A93A3, &lv_font_montserrat_20);
     lv_obj_align(s_ui.clock_humi, LV_ALIGN_CENTER, 68, -46);
 
     /* Wi-Fi status icon (three arcs + dot, apex up). */
     static const int32_t wifi_arc_sizes[] = { 12, 20, 28 };
     for (uint8_t i = 0; i < 3; ++i) {
-        lv_obj_t *arc = lv_arc_create(s_ui.pages[NEST_UI_PAGE_ENV]);
+        lv_obj_t *arc = lv_arc_create(s_ui.pages[NEST_PAGE_TIME]);
         lv_obj_remove_style(arc, NULL, LV_PART_KNOB | LV_STATE_ANY);
         lv_obj_remove_style(arc, NULL, LV_PART_INDICATOR | LV_STATE_ANY);
         lv_obj_set_size(arc, wifi_arc_sizes[i], wifi_arc_sizes[i]);
@@ -578,7 +658,7 @@ static void setup_pages(void)
         lv_obj_align(arc, LV_ALIGN_CENTER, 0, -95);
         s_ui.wifi_arcs[i] = arc;
     }
-    s_ui.wifi_dot = lv_obj_create(s_ui.pages[NEST_UI_PAGE_ENV]);
+    s_ui.wifi_dot = lv_obj_create(s_ui.pages[NEST_PAGE_TIME]);
     lv_obj_remove_style_all(s_ui.wifi_dot);
     lv_obj_set_size(s_ui.wifi_dot, 5, 5);
     lv_obj_set_style_radius(s_ui.wifi_dot, LV_RADIUS_CIRCLE, 0);
@@ -586,48 +666,48 @@ static void setup_pages(void)
     lv_obj_set_style_bg_opa(s_ui.wifi_dot, LV_OPA_COVER, 0);
     lv_obj_align(s_ui.wifi_dot, LV_ALIGN_CENTER, 0, -95);
 
-    s_ui.clock_time = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "", 0x000000, &lv_font_montserrat_14);
-    s_ui.clock_date = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "", 0x000000, &lv_font_montserrat_14);
-    s_ui.clock_status = make_label(s_ui.pages[NEST_UI_PAGE_ENV], "", 0x000000, &lv_font_montserrat_14);
+    s_ui.clock_time = make_label(s_ui.pages[NEST_PAGE_TIME], "", 0x000000, &lv_font_montserrat_14);
+    s_ui.clock_date = make_label(s_ui.pages[NEST_PAGE_TIME], "", 0x000000, &lv_font_montserrat_14);
+    s_ui.clock_status = make_label(s_ui.pages[NEST_PAGE_TIME], "", 0x000000, &lv_font_montserrat_14);
     lv_obj_add_flag(s_ui.clock_time, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_ui.clock_date, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_ui.clock_status, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t *clock_hub = make_ring(s_ui.pages[NEST_UI_PAGE_ENV], 9, 0, 0xFF8C2B, LV_OPA_COVER);
+    lv_obj_t *clock_hub = make_ring(s_ui.pages[NEST_PAGE_TIME], 9, 0, 0xFF8C2B, LV_OPA_COVER);
     lv_obj_set_style_bg_opa(clock_hub, LV_OPA_COVER, 0);
     lv_obj_center(clock_hub);
 
     const int32_t orbit_sizes[] = { 108, 136, 164, 192, 224, 252, 280 };
     for (uint8_t i = 0; i < NEST_UI_COUNT_OF(orbit_sizes); ++i) {
-        lv_obj_t *orbit = make_ring(s_ui.pages[NEST_UI_PAGE_EFFECT], orbit_sizes[i], 1, 0x26313D, LV_OPA_50);
+        lv_obj_t *orbit = make_ring(s_ui.pages[NEST_PAGE_COSMOS], orbit_sizes[i], 1, 0x26313D, LV_OPA_50);
         lv_obj_center(orbit);
     }
-    lv_obj_t *sun = lv_obj_create(s_ui.pages[NEST_UI_PAGE_EFFECT]);
+    lv_obj_t *sun = lv_obj_create(s_ui.pages[NEST_PAGE_COSMOS]);
     lv_obj_remove_style_all(sun);
     lv_obj_set_size(sun, 36, 36);
     lv_obj_set_style_radius(sun, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(sun, lv_color_hex(0xFF5D6C), 0);
     lv_obj_set_style_bg_opa(sun, LV_OPA_COVER, 0);
     lv_obj_center(sun);
-    s_ui.effect_status = make_label(s_ui.pages[NEST_UI_PAGE_EFFECT], "水星", 0xFF5D6C, &nest_font_planet_20);
+    s_ui.effect_status = make_label(s_ui.pages[NEST_PAGE_COSMOS], "水星", 0xFF5D6C, &nest_font_planet_20);
     lv_obj_set_style_text_align(s_ui.effect_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_ui.effect_status, LV_ALIGN_BOTTOM_MID, 0, -22);
     for (uint8_t i = 0; i < 9; ++i) {
         float angle = ((float)i / 9.0f) * 2.0f * NEST_UI_PI - NEST_UI_PI / 2.0f;
         int32_t x = (int32_t)lroundf(cosf(angle) * s_planet_radii[i]);
         int32_t y = (int32_t)lroundf(sinf(angle) * s_planet_radii[i]);
-        s_ui.planet_images[i] = make_image(s_ui.pages[NEST_UI_PAGE_EFFECT], s_planet_sources[i]);
+        s_ui.planet_images[i] = make_image(s_ui.pages[NEST_PAGE_COSMOS], s_planet_sources[i]);
         lv_obj_align(s_ui.planet_images[i], LV_ALIGN_CENTER, x, y);
         set_obj_transform(s_ui.planet_images[i], 0, s_planet_base_zooms[i]);
-        s_ui.planet_labels[i] = make_label(s_ui.pages[NEST_UI_PAGE_EFFECT], s_planet_names[i],
+        s_ui.planet_labels[i] = make_label(s_ui.pages[NEST_PAGE_COSMOS], s_planet_names[i],
                                            s_planet_label_colors[i], &nest_font_planet_20);
         lv_obj_set_style_text_align(s_ui.planet_labels[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(s_ui.planet_labels[i], LV_ALIGN_CENTER, s_planet_label_pos[i].x, s_planet_label_pos[i].y);
     }
 
-    s_ui.palette_image = make_image(s_ui.pages[NEST_UI_PAGE_COLOR], &color_palette);
+    s_ui.palette_image = make_image(s_ui.color_overlay, &color_palette);
     lv_obj_set_pos(s_ui.palette_image, 0, 0);
 
-    s_ui.color_core = lv_obj_create(s_ui.pages[NEST_UI_PAGE_COLOR]);
+    s_ui.color_core = lv_obj_create(s_ui.color_overlay);
     lv_obj_remove_style_all(s_ui.color_core);
     lv_obj_set_size(s_ui.color_core, 116, 116);
     lv_obj_set_style_radius(s_ui.color_core, LV_RADIUS_CIRCLE, 0);
@@ -647,7 +727,7 @@ static void setup_pages(void)
     s_ui.color_hex = make_label(s_ui.color_core, "", 0xFFFFFF, &lv_font_montserrat_14);
     lv_obj_set_style_text_align(s_ui.color_hex, LV_TEXT_ALIGN_CENTER, 0);
 
-    s_ui.hue_marker = lv_obj_create(s_ui.pages[NEST_UI_PAGE_COLOR]);
+    s_ui.hue_marker = lv_obj_create(s_ui.color_overlay);
     lv_obj_remove_style_all(s_ui.hue_marker);
     lv_obj_set_size(s_ui.hue_marker, 18, 18);
     lv_obj_set_style_radius(s_ui.hue_marker, LV_RADIUS_CIRCLE, 0);
@@ -657,7 +737,7 @@ static void setup_pages(void)
     lv_obj_set_style_border_color(s_ui.hue_marker, lv_color_hex(0x0B0F16), 0);
     lv_obj_set_style_border_opa(s_ui.hue_marker, 89, 0);
 
-    s_ui.bright_marker = lv_obj_create(s_ui.pages[NEST_UI_PAGE_COLOR]);
+    s_ui.bright_marker = lv_obj_create(s_ui.color_overlay);
     lv_obj_remove_style_all(s_ui.bright_marker);
     lv_obj_set_size(s_ui.bright_marker, 34, 34);
     lv_obj_set_style_radius(s_ui.bright_marker, LV_RADIUS_CIRCLE, 0);
@@ -688,9 +768,9 @@ static void setup_pages(void)
     s_ui.hue = 174;
     s_ui.bright_angle = (1.0f - (float)s_light_brightness / 255.0f) * 180.0f;
 
-    s_ui.page_dots = make_label(s_ui.screen, "*...", 0xE8EDF5, &lv_font_montserrat_14);
+    s_ui.page_dots = make_label(s_ui.screen, "*....", 0xE8EDF5, &lv_font_montserrat_14);
     lv_obj_align(s_ui.page_dots, LV_ALIGN_BOTTOM_MID, 0, -10);
-    s_ui.page = NEST_UI_PAGE_ENV;
+    s_ui.page = NEST_PAGE_TIME;
     set_page_visible_locked(s_ui.page);
     update_clock_page();
     update_effect_page();
@@ -724,12 +804,12 @@ static void boot_finish(void)
     hide_boot_overlay();
     pause_boot_timer();
 
-    lv_obj_set_style_translate_y(s_ui.pages[NEST_UI_PAGE_ENV], 24, 0);
-    lv_obj_set_style_opa(s_ui.pages[NEST_UI_PAGE_ENV], LV_OPA_TRANSP, 0);
+    lv_obj_set_style_translate_y(s_ui.pages[NEST_PAGE_TIME], 24, 0);
+    lv_obj_set_style_opa(s_ui.pages[NEST_PAGE_TIME], LV_OPA_TRANSP, 0);
 
     lv_anim_t translate_anim;
     lv_anim_init(&translate_anim);
-    lv_anim_set_var(&translate_anim, s_ui.pages[NEST_UI_PAGE_ENV]);
+    lv_anim_set_var(&translate_anim, s_ui.pages[NEST_PAGE_TIME]);
     lv_anim_set_values(&translate_anim, 24, 0);
     lv_anim_set_duration(&translate_anim, 650);
     lv_anim_set_path_cb(&translate_anim, lv_anim_path_ease_out);
@@ -738,7 +818,7 @@ static void boot_finish(void)
 
     lv_anim_t alpha_anim;
     lv_anim_init(&alpha_anim);
-    lv_anim_set_var(&alpha_anim, s_ui.pages[NEST_UI_PAGE_ENV]);
+    lv_anim_set_var(&alpha_anim, s_ui.pages[NEST_PAGE_TIME]);
     lv_anim_set_values(&alpha_anim, LV_OPA_TRANSP, LV_OPA_COVER);
     lv_anim_set_duration(&alpha_anim, 650);
     lv_anim_set_path_cb(&alpha_anim, lv_anim_path_ease_out);
@@ -1045,7 +1125,12 @@ void nest_ui_show_boot(void)
     nest_lcd_unlock();
 }
 
-/* Locked half of the public entry point below; shared with page_timer_cb(). */
+/* Locked half of the public entry point below; shared with page_timer_cb().
+ *
+ * TODO(C-7): this paints butterfly temperature / humidity / MAC suffix /
+ * connection state onto the TIME world, which the manual reserves for time
+ * only. Kept verbatim for now - see the note at the clock_temp creation - and
+ * it moves out with the batch 6 weather change, not with this migration. */
 static void update_device_snapshot_locked(void)
 {
     const nest_device_t *device = nest_device_store_current();
@@ -1151,12 +1236,12 @@ void nest_ui_show_toast(const char *text)
     nest_lcd_unlock();
 }
 
-nest_ui_page_t nest_ui_get_page(void)
+nest_page_t nest_ui_get_page(void)
 {
     return s_ui.page;
 }
 
-void nest_ui_set_page(nest_ui_page_t page)
+void nest_ui_set_page(nest_page_t page)
 {
     if (page >= NEST_UI_COUNT_OF(s_ui.pages)) {
         return;
@@ -1169,22 +1254,6 @@ void nest_ui_set_page(nest_ui_page_t page)
     nest_lcd_unlock();
 }
 
-void nest_ui_next_page(int8_t direction)
-{
-    int8_t page = (int8_t)s_ui.page + (direction > 0 ? 1 : -1);
-    if (page < 0) {
-        page = NEST_UI_COUNT_OF(s_ui.pages) - 1;
-    } else if (page >= NEST_UI_COUNT_OF(s_ui.pages)) {
-        page = 0;
-    }
-    if (!nest_lcd_lock(1000)) {
-        return;
-    }
-    s_ui.page = (nest_ui_page_t)page;
-    set_page_visible_locked((nest_ui_page_t)page);
-    nest_lcd_unlock();
-}
-
 static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *index)
 {
     if (index) {
@@ -1194,7 +1263,9 @@ static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *inde
     int32_t dy = (int32_t)y - 180;
     int32_t distance_sq = dx * dx + dy * dy;
 
-    if (s_ui.page == NEST_UI_PAGE_COLOR) {
+    /* COLOR is an overlay now: while it is open the palette owns the hit test
+     * regardless of which world is underneath. */
+    if (s_ui.color_overlay_visible) {
         if (distance_sq <= NEST_UI_PALETTE_HUE_R_INNER * NEST_UI_PALETTE_HUE_R_INNER) {
             return NEST_UI_CONTROL_COLOR_SYNC;
         }
@@ -1206,13 +1277,13 @@ static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *inde
             return NEST_UI_CONTROL_BRIGHTNESS;
         }
         /* The white gap ring (132-140) is a dead zone. */
-    } else if (s_ui.page == NEST_UI_PAGE_ENV) {
+    } else if (s_ui.page == NEST_PAGE_TIME) {
         int32_t wx = (int32_t)x - NEST_UI_WIFI_ICON_CX;
         int32_t wy = (int32_t)y - NEST_UI_WIFI_ICON_CY;
         if (wx * wx + wy * wy <= NEST_UI_WIFI_ICON_HIT_R * NEST_UI_WIFI_ICON_HIT_R) {
             return NEST_UI_CONTROL_WIFI_CONFIG;
         }
-    } else if (s_ui.page == NEST_UI_PAGE_EFFECT) {
+    } else if (s_ui.page == NEST_PAGE_COSMOS) {
         int8_t nearest = -1;
         int32_t nearest_dist_sq = INT32_MAX;
         for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_planet_sources); ++i) {
@@ -1275,7 +1346,7 @@ static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *inde
             return NEST_UI_CONTROL_EFFECT;
         }
         ESP_LOGW(TAG, "effect miss x=%u y=%u dist_sq=%d", x, y, (int)distance_sq);
-    } else if (s_ui.page == NEST_UI_PAGE_MUSIC) {
+    } else if (s_ui.page == NEST_PAGE_MUSIC) {
         switch (nest_music_control_at(x, y)) {
         case NEST_MUSIC_CONTROL_PREV:
             return NEST_UI_CONTROL_MUSIC_PREV;

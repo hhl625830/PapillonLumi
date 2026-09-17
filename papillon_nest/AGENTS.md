@@ -34,9 +34,16 @@ and hardware wiring as first-class constraints.
 - `docs/v0_prototype.md` mixes current scope and future vision. When it
   conflicts with README or code, call out the mismatch and follow the
   implemented contract unless the task explicitly asks to change behavior.
-- The current UI is 3 pages, not 4. MP3 and ESP-NOW are future work.
-- The home page is clock-first today. Butterfly temperature, humidity, and
-  alert overlays are still a planned extension.
+- The current UI is 5 worlds plus the boot sequence, not 4 pages: `TIME /
+  COSMOS / NATURE / MUSIC / RHYTHM` (see `nest_page_t` in
+  `main/nest_page_state.h`). NATURE and RHYTHM are placeholders today. COLOR is
+  not a world: the palette and brightness ring live on a cross-screen overlay.
+  MP3 is implemented; ESP-NOW and the RHYTHM world are future work.
+- The home page is clock-first today. Butterfly temperature and humidity are
+  **already rendered on TIME** (`clock_temp` / `clock_humi`), which conflicts
+  with manual §4.1 ("TIME owns time only"). They are kept deliberately until
+  the networked-weather change lands; see `TODO(C-7)` in `main/nest_ui.c`.
+  Alert overlays are still a planned extension.
 - If you are working on the home page dial, use `docs/page1_dial_plan.md` as
   the target layout reference.
 - Current touch semantics are page switching plus effect/color actions; do not

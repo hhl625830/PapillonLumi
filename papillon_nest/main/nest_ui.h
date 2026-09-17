@@ -4,18 +4,15 @@
 
 #include "nest_device_store.h"
 #include "nest_papillon_protocol.h"
+#include "nest_page_state.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef enum {
-    NEST_UI_PAGE_ENV = 0,
-    NEST_UI_PAGE_EFFECT,
-    NEST_UI_PAGE_COLOR,
-    NEST_UI_PAGE_MUSIC,
-} nest_ui_page_t;
-
+/* The world list lives in nest_page_state.h (L1) so the page manager, the UI
+ * and every future nest_world_* share one definition. Do not redeclare a
+ * second page enum here. */
 typedef enum {
     NEST_UI_CONTROL_NONE = 0,
     NEST_UI_CONTROL_BRIGHTNESS,
@@ -42,9 +39,15 @@ typedef struct {
 void nest_ui_init(void);
 void nest_ui_show_boot(void);
 void nest_ui_show_device_snapshot(void);
-nest_ui_page_t nest_ui_get_page(void);
-void nest_ui_set_page(nest_ui_page_t page);
-void nest_ui_next_page(int8_t direction);
+/* Page state is owned by nest_page_manager (L4); these are the render hooks it
+ * drives. Anything that wants to switch worlds must go through the manager. */
+nest_page_t nest_ui_get_page(void);
+void nest_ui_set_page(nest_page_t page);
+
+/* COLOR is no longer a world: the palette and the brightness ring live on a
+ * cross-screen overlay so the same controls stay reachable from any world. */
+bool nest_ui_color_overlay_visible(void);
+void nest_ui_set_color_overlay(bool visible);
 nest_ui_control_t nest_ui_control_at(uint16_t x, uint16_t y, uint8_t *index);
 uint8_t nest_ui_brightness_from_point(uint16_t x, uint16_t y);
 uint8_t nest_ui_get_light_brightness(void);
