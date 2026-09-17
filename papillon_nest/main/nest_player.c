@@ -22,7 +22,7 @@
 
 #include "mp3dec.h"
 #include "nest_audio.h"
-#include "nest_effect.h"
+#include "nest_music_profile.h"
 #include "nest_sd.h"
 
 static const char *TAG = "nest_player";
@@ -582,35 +582,38 @@ uint8_t nest_player_get_music_energy(void)
     return e;
 }
 
-/* Watches playback state and pushes the music energy stream to the butterflies
- * over ESP-NOW. Mode transitions ride the reliable burst path (MUSIC_MODE on
- * play, DEFAULT on stop/pause); the continuous energy stream is a single
- * best-effort frame each period. Pinned to
- * core 0 so it never contends with the decode task on core 1. */
+/* Watches playback state and feeds the music energy stream to the butterflies.
+ * The player only reports "playing or not" plus the current RMS energy:
+ * nest_music_profile turns that into a butterfly_response_t and the effect
+ * layer translates that into protocol commands. The player therefore never
+ * speaks in command ids - or to the effect layer - any more.
+ *
+ * This stays a resident task rather than something the MUSIC world drives: the
+ * manual requires playback - and the butterflies reacting to it - to continue
+ * while the user is on TIME / COSMOS / NATURE. Pinned to core 0 so it never
+ * contends with the decode task on core 1. */
 static void music_sync_task(void *arg)
 {
     (void)arg;
     nest_player_state_t last = NEST_PLAYER_STATE_IDLE;
 
     while (true) {
-        if (nest_effect_group_ready()) {
-            nest_player_state_t st = nest_player_get_state();
+        nest_player_state_t st = nest_player_get_state();
 
-            if (st != last) {
-                if (st == NEST_PLAYER_STATE_PLAYING) {
-                    ESP_LOGI(TAG, "playback started: broadcasting MUSIC_MODE");
-                    (void)nest_effect_apply_music_active(true);
-                } else if (last == NEST_PLAYER_STATE_PLAYING) {
-                    ESP_LOGI(TAG, "playback ended: broadcasting DEFAULT");
-                    (void)nest_effect_apply_music_active(false);
-                }
-                last = st;
-            }
-
+        if (st != last) {
             if (st == NEST_PLAYER_STATE_PLAYING) {
-                (void)nest_effect_apply_music_energy(nest_player_get_music_energy());
+                ESP_LOGI(TAG, "playback started");
+            } else if (last == NEST_PLAYER_STATE_PLAYING) {
+                ESP_LOGI(TAG, "playback ended");
             }
+            last = st;
         }
+
+        /* No readiness gate here: the music profile and the effect layer own
+         * it.
+         * A transition that cannot be sent is not consumed (see
+         * nest_music_profile_feed), so it is retried once the group path is up. */
+        (void)nest_music_profile_feed(nest_player_get_music_energy(), st == NEST_PLAYER_STATE_PLAYING);
 
         vTaskDelay(pdMS_TO_TICKS(NEST_PLAYER_MUSIC_SYNC_PERIOD_MS));
     }

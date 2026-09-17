@@ -29,6 +29,13 @@ typedef enum {
     NEST_PAPILLON_CMD_REQUEST_STATUS = 0x07,
     NEST_PAPILLON_CMD_DEMO = 0x08,
     NEST_PAPILLON_CMD_DEFAULT = 0x09,
+    /* TODO(G-M): these four carry parameters (offset / colour stop) and are NOT
+     * handled by nest_papillon_encode_simple_command() - it only knows the
+     * one-byte simple commands, so a call with one of these ids returns
+     * command_len == 0 and fails silently. They are kept because they document
+     * the butterfly-side command table; implement them together with a
+     * parameterised encoder only after the butterfly firmware is confirmed to
+     * accept them. Do not "fix" this by adding them to the simple encoder. */
     NEST_PAPILLON_CMD_SET_TEMPERATURE_OFFSET = 0x0a,
     NEST_PAPILLON_CMD_SET_HUMIDITY_OFFSET = 0x0b,
     NEST_PAPILLON_CMD_SET_TEMPERATURE_COLOR_STOP = 0x0c,

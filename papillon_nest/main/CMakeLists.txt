@@ -7,6 +7,7 @@ idf_component_register(
         "nest_effect.c"
         "nest_radio.c"
         "nest_page_manager.c"
+        "nest_music_profile.c"
         "nest_papillon_protocol.c"
         "nest_player.c"
         "nest_rtc.c"

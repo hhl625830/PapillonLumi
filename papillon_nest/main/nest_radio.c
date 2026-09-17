@@ -1,11 +1,18 @@
 #include "nest_radio.h"
 
 #include "nest_ble_central.h"
+#include "nest_device_store.h"
 #include "nest_espnow.h"
 
-bool nest_radio_group_ready(void)
+bool nest_radio_broadcast_ready(void)
 {
     return nest_espnow_is_ready();
+}
+
+bool nest_radio_current_ready(void)
+{
+    const nest_device_t *device = nest_device_store_current();
+    return device != NULL && device->state == NEST_DEVICE_STATE_READY;
 }
 
 esp_err_t nest_radio_request_current_status(void)
