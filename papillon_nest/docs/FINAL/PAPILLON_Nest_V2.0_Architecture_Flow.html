@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PAPILLON Nest V2.0 软件架构流程图集</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --ink: #1f2933;
+    --ink-soft: #52606d;
+    --ink-faint: #7b8794;
+    --line: #e2e6ec;
+    --accent: #4c51bf;
+    --accent-soft: #eef0fd;
+    --warn: #b7791f;
+    --warn-soft: #fdf6e3;
+    --danger: #c53030;
+    --ok: #2f855a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+                 "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    line-height: 1.7;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px 80px; }
+
+  header.top {
+    background: linear-gradient(160deg, #ffffff 0%, var(--accent-soft) 100%);
+    border-bottom: 1px solid var(--line);
+    padding: 40px 0 30px;
+  }
+  header.top .wrap { padding-bottom: 0; }
+  h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: .3px; }
+  .subtitle { margin: 0; color: var(--ink-soft); font-size: 14px; }
+  .meta { margin-top: 14px; font-size: 12.5px; color: var(--ink-faint); }
+  .meta code {
+    background: #fff; border: 1px solid var(--line);
+    padding: 1px 6px; border-radius: 4px; font-size: 12px;
+  }
+
+  nav.toc {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(255,255,255,.94);
+    backdrop-filter: saturate(150%) blur(6px);
+    border-bottom: 1px solid var(--line);
+    padding: 10px 0;
+  }
+  nav.toc ol {
+    max-width: 1180px; margin: 0 auto; padding: 0 24px;
+    list-style: none; display: flex; flex-wrap: wrap; gap: 8px;
+  }
+  nav.toc a {
+    display: inline-block; padding: 4px 11px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+    text-decoration: none; font-size: 12.5px; border: 1px solid #dfe3fb;
+  }
+  nav.toc a:hover { background: var(--accent); color: #fff; }
+
+  .hero {
+    margin: 26px 0 10px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px 22px 10px; box-shadow: 0 1px 2px rgba(16,24,40,.04);
+  }
+  .hero h2 { margin: 0 0 4px; font-size: 18px; }
+  .hero .desc { margin: 0 0 14px; color: var(--ink-soft); font-size: 14px; }
+
+  .card {
+    margin: 22px 0; background: var(--card);
+    border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px; box-shadow: 0 1px 2px rgba(16,24,40,.04);
+    scroll-margin-top: 66px;
+  }
+  .card-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .fig-no {
+    background: var(--accent); color: #fff; font-size: 12px; font-weight: 600;
+    padding: 3px 10px; border-radius: 6px; white-space: nowrap;
+  }
+  .card h2 { margin: 0; font-size: 18px; }
+  .desc { margin: 10px 0 16px; color: var(--ink-soft); font-size: 14px; }
+
+  .rules summary {
+    cursor: pointer; font-size: 13.5px; color: var(--accent);
+    font-weight: 600; user-select: none;
+  }
+  .rules ul { margin: 10px 0 0; padding-left: 20px; }
+  .rules li { font-size: 13.5px; color: var(--ink-soft); margin-bottom: 5px; }
+  .rules { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 12px; }
+
+  pre.mermaid {
+    background: #fcfdfe; border: 1px solid var(--line); border-radius: 10px;
+    padding: 18px; overflow-x: auto; margin: 0;
+    font-size: 13px;
+  }
+  pre.mermaid svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  pre.mermaid.has-error { border-color: #f0c9c9; background: #fffafa; }
+  .err-msg {
+    color: var(--danger); font-size: 13px; font-weight: 600;
+    margin-bottom: 10px; word-break: break-word;
+  }
+  .fallback {
+    background: #fff; border: 1px solid var(--line); border-radius: 8px;
+    padding: 14px; overflow-x: auto; font-size: 12.5px; color: var(--ink);
+    white-space: pre-wrap; word-break: break-word; margin: 0;
+  }
+  .status-bar {
+    font-size: 12.5px; color: var(--ink-faint); margin: 18px 0 0;
+    padding: 10px 14px; background: var(--warn-soft);
+    border: 1px solid #f0e2b8; border-radius: 8px; color: var(--warn);
+  }
+  footer.bottom {
+    border-top: 1px solid var(--line); margin-top: 40px; padding-top: 20px;
+    font-size: 12.5px; color: var(--ink-faint);
+  }
+  .tag {
+    display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 4px;
+    background: #edf2f7; color: var(--ink-faint); margin-left: 6px;
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <h1>PAPILLON Nest V2.0 · 软件架构流程图集</h1>
+    <p class="subtitle">面向 Coding 的模块边界、调用秩序与禁止路径 —— 十张图看懂整个固件怎么分层、怎么流动、哪些路不能走</p>
+    <p class="meta">
+      上游依据 <code>PAPILLON_Nest_V2.0_产品开发手册_定版_v2.md</code>（FROZEN） ·
+      基线 <code>ESP32-S3R8 / ESP-IDF 6.0.2 / LVGL 9.2.2 / 360×360 / 纯 C</code>
+    </p>
+  </div>
+</header>
+
+<nav class="toc">
+  <ol>
+    <li><a href="#fig1">图1 主架构总览</a></li>
+    <li><a href="#fig2">图2 依赖与禁令</a></li>
+    <li><a href="#fig3">图3 启动时序</a></li>
+    <li><a href="#fig4">图4 世界切换状态机</a></li>
+    <li><a href="#fig5">图5 Response 数据流</a></li>
+    <li><a href="#fig6">图6 音源互斥</a></li>
+    <li><a href="#fig7">图7 Beat Engine</a></li>
+    <li><a href="#fig8">图8 NATURE 季节流</a></li>
+    <li><a href="#fig9">图9 配对与加入流程</a></li>
+    <li><a href="#fig10">图10 并发模型</a></li>
+  </ol>
+</nav>
+
+<div class="wrap">
+
+  <p class="status-bar" id="statusBar">正在初始化 Mermaid 渲染引擎 …</p>
+
+  <!-- ===== 首屏：一图看懂 ===== -->
+  <section class="hero">
+    <h2>一图看懂 · 主架构总览</h2>
+    <p class="desc">
+      自上而下六层单向依赖；加粗主线是横贯全部五个世界的生命响应：
+      <strong>World 语义 → butterfly_response_t → nest_effect → nest_radio → BLE / ESP-NOW → 电子蝴蝶</strong>。
+      任何 World 都不得绕过这条主线直接拼 RGB、发 brightness 或调用底层 transport。
+    </p>
+    <pre class="mermaid">
+flowchart TB
+    subgraph L4["L4 APP"]
+        APPMAIN["app_main 系统编排与主循环"]
+        PAGEMGR["nest_page_manager 世界切换与转场 待新建"]
+    end
+
+    subgraph L3["L3 UI / WORLD"]
+        BOOT["BOOT 开机动画"]
+        TIME["TIME 只负责时间"]
+        COSMOS["COSMOS 空间与身份"]
+        NATURE["NATURE 季节生命"]
+        MUSIC["MUSIC Nest 播放音乐"]
+        RHYTHM["RHYTHM 外界声音 连接 编号 Beat"]
+    end
+
+    subgraph L2["L2 SERVICE"]
+        EFFECT["nest_effect 语义转效果 节流 降级"]
+        RADIO["nest_radio 传输门面"]
+        AUDSRC["nest_audio_source 音源互斥 待新建"]
+        BEAT["nest_beat 节拍引擎 待硬件核验"]
+        SEASON["nest_season 24节气 72候 待新建"]
+        PAIR["nest_pair 配对编排 待新建"]
+        SAVER["nest_saver NVS 持久化 待新建"]
+    end
+
+    subgraph L1["L1 DOMAIN"]
+        RESP["butterfly_response_t 语义响应"]
+        DEVST["device state slot 01-09"]
+        PGST["page state 与 transition context"]
+        SNDST["audio source state"]
+        BST["beat state 与 season state"]
+    end
+
+    subgraph L0["L0 HAL"]
+        LCDH["nest_lcd ST77916"]
+        TCHH["nest_touch CST816"]
+        AUDH["nest_audio I2S TX RX"]
+        SDH["nest_sd SDMMC"]
+        RTCH["nest_rtc PCF85063"]
+        WIFH["nest_wifi SNTP"]
+        BLEH["nest_ble_central NimBLE"]
+        ENWH["nest_espnow ESP-NOW"]
+    end
+
+    subgraph HWB["HARDWARE"]
+        SCREEN["360x360 圆屏"]
+        SPK["ES8311 到 NS4150B 到 Speaker"]
+        MIC["ES7210 到 MIC-L MIC-R"]
+        BF["电子蝴蝶 24 LED"]
+        SDCARD["SD 卡"]
+    end
+
+    APPMAIN --&gt; PAGEMGR
+    TCHH --&gt; PAGEMGR
+    PAGEMGR --&gt; BOOT
+    PAGEMGR --&gt; TIME
+    PAGEMGR --&gt; COSMOS
+    PAGEMGR --&gt; NATURE
+    PAGEMGR --&gt; MUSIC
+    PAGEMGR --&gt; RHYTHM
+
+    BOOT --&gt; RESP
+    TIME --&gt; RESP
+    COSMOS --&gt; RESP
+    NATURE --&gt; RESP
+    MUSIC --&gt; RESP
+    RHYTHM --&gt; RESP
+
+    RESP ==&gt; EFFECT
+    EFFECT ==&gt; RADIO
+    RADIO ==&gt; BLEH
+    RADIO ==&gt; ENWH
+    BLEH --&gt; BF
+    ENWH --&gt; BF
+
+    RTCH --&gt; TIME
+    WIFH --&gt; RTCH
+    RTCH --&gt; SEASON
+    SEASON --&gt; NATURE
+    MIC --&gt; AUDH
+    AUDH --&gt; BEAT
+    BEAT --&gt; RHYTHM
+    MUSIC --&gt; AUDSRC
+    RHYTHM --&gt; AUDSRC
+    AUDSRC --&gt; AUDH
+    SDCARD --&gt; SDH
+    SDH --&gt; AUDSRC
+    AUDH --&gt; SPK
+
+    TIME --&gt; LCDH
+    COSMOS --&gt; LCDH
+    NATURE --&gt; LCDH
+    MUSIC --&gt; LCDH
+    RHYTHM --&gt; LCDH
+    LCDH --&gt; SCREEN
+
+    PAIR --&gt; DEVST
+    BLEH --&gt; DEVST
+    DEVST --&gt; COSMOS
+    DEVST --&gt; RHYTHM
+    SAVER --&gt; DEVST
+    PAGEMGR --&gt; PGST
+    AUDSRC --&gt; SNDST
+    SEASON --&gt; BST
+    BEAT --&gt; BST
+    </pre>
+  </section>
+
+  <!-- ===== 图 1 ===== -->
+  <section class="card" id="fig1">
+    <div class="card-head"><span class="fig-no">图 1</span><h2>主架构总览流程图</h2></div>
+    <p class="desc">整个固件的模块地图：六层 + 右侧硬件落点，加粗箭头就是生命响应主线。</p>
+    <pre class="mermaid">
+flowchart TB
+    subgraph L4["L4 APP"]
+        APPMAIN["app_main 系统编排与主循环"]
+        PAGEMGR["nest_page_manager 世界切换与转场 待新建"]
+    end
+
+    subgraph L3["L3 UI / WORLD"]
+        BOOT["BOOT 开机动画"]
+        TIME["TIME 只负责时间"]
+        COSMOS["COSMOS 空间与身份"]
+        NATURE["NATURE 季节生命"]
+        MUSIC["MUSIC Nest 播放音乐"]
+        RHYTHM["RHYTHM 外界声音 连接 编号 Beat"]
+    end
+
+    subgraph L2["L2 SERVICE"]
+        EFFECT["nest_effect 语义转效果 节流 降级"]
+        RADIO["nest_radio 传输门面"]
+        AUDSRC["nest_audio_source 音源互斥 待新建"]
+        BEAT["nest_beat 节拍引擎 待硬件核验"]
+        SEASON["nest_season 24节气 72候 待新建"]
+        PAIR["nest_pair 配对编排 待新建"]
+        SAVER["nest_saver NVS 持久化 待新建"]
+    end
+
+    subgraph L1["L1 DOMAIN"]
+        RESP["butterfly_response_t 语义响应"]
+        DEVST["device state slot 01-09"]
+        PGST["page state 与 transition context"]
+        SNDST["audio source state"]
+        BST["beat state 与 season state"]
+    end
+
+    subgraph L0["L0 HAL"]
+        LCDH["nest_lcd ST77916"]
+        TCHH["nest_touch CST816"]
+        AUDH["nest_audio I2S TX RX"]
+        SDH["nest_sd SDMMC"]
+        RTCH["nest_rtc PCF85063"]
+        WIFH["nest_wifi SNTP"]
+        BLEH["nest_ble_central NimBLE"]
+        ENWH["nest_espnow ESP-NOW"]
+    end
+
+    subgraph HWB["HARDWARE"]
+        SCREEN["360x360 圆屏"]
+        SPK["ES8311 到 NS4150B 到 Speaker"]
+        MIC["ES7210 到 MIC-L MIC-R"]
+        BF["电子蝴蝶 24 LED"]
+        SDCARD["SD 卡"]
+    end
+
+    APPMAIN --&gt; PAGEMGR
+    TCHH --&gt; PAGEMGR
+    PAGEMGR --&gt; BOOT
+    PAGEMGR --&gt; TIME
+    PAGEMGR --&gt; COSMOS
+    PAGEMGR --&gt; NATURE
+    PAGEMGR --&gt; MUSIC
+    PAGEMGR --&gt; RHYTHM
+
+    BOOT --&gt; RESP
+    TIME --&gt; RESP
+    COSMOS --&gt; RESP
+    NATURE --&gt; RESP
+    MUSIC --&gt; RESP
+    RHYTHM --&gt; RESP
+
+    RESP ==&gt; EFFECT
+    EFFECT ==&gt; RADIO
+    RADIO ==&gt; BLEH
+    RADIO ==&gt; ENWH
+    BLEH --&gt; BF
+    ENWH --&gt; BF
+
+    RTCH --&gt; TIME
+    WIFH --&gt; RTCH
+    RTCH --&gt; SEASON
+    SEASON --&gt; NATURE
+    MIC --&gt; AUDH
+    AUDH --&gt; BEAT
+    BEAT --&gt; RHYTHM
+    MUSIC --&gt; AUDSRC
+    RHYTHM --&gt; AUDSRC
+    AUDSRC --&gt; AUDH
+    SDCARD --&gt; SDH
+    SDH --&gt; AUDSRC
+    AUDH --&gt; SPK
+
+    TIME --&gt; LCDH
+    COSMOS --&gt; LCDH
+    NATURE --&gt; LCDH
+    MUSIC --&gt; LCDH
+    RHYTHM --&gt; LCDH
+    LCDH --&gt; SCREEN
+
+    PAIR --&gt; DEVST
+    BLEH --&gt; DEVST
+    DEVST --&gt; COSMOS
+    DEVST --&gt; RHYTHM
+    SAVER --&gt; DEVST
+    PAGEMGR --&gt; PGST
+    AUDSRC --&gt; SNDST
+    SEASON --&gt; BST
+    BEAT --&gt; BST
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>五个世界彼此并列，互不调用，只各自向下产出一个 <code>butterfly_response_t</code>。</li>
+        <li><code>nest_radio</code> 是唯一允许接触 BLE / ESP-NOW 发送 API 的业务侧模块。</li>
+        <li>TIME 只能读 <code>nest_rtc / nest_time</code>；Butterfly 的数量、连接、编号一律属于 RHYTHM。</li>
+        <li><code>nest_season / nest_beat / nest_audio_source / nest_pair / nest_saver</code> 当前均不存在，属待新建。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 2 ===== -->
+  <section class="card" id="fig2">
+    <div class="card-head"><span class="fig-no">图 2</span><h2>分层依赖与禁令图</h2><span class="tag">虚线 = 禁止</span></div>
+    <p class="desc">实线是唯一合法的向下调用方向，虚线是明令禁止的路径，点划线是 AGENTS.md 特许的「回调只写 store」例外。</p>
+    <pre class="mermaid">
+flowchart TB
+    subgraph LW["L3 UI / WORLD"]
+        W1["五个世界 页面 nest_ui"]
+    end
+    subgraph LS["L2 SERVICE"]
+        S1["nest_effect nest_radio nest_beat nest_season nest_pair nest_saver nest_audio_source"]
+    end
+    subgraph LD["L1 DOMAIN"]
+        D1["page state device state butterfly response beat state season state audio source state"]
+    end
+    subgraph LH["L0 HAL"]
+        H1["nest_lcd nest_touch nest_audio nest_sd nest_rtc nest_i2c nest_wifi nest_ble_central nest_espnow"]
+    end
+    subgraph LL["第三方"]
+        L1["LVGL 与 LVGL 对象"]
+    end
+    DSN["nest_device_store 设备快照 纯状态"]
+
+    W1 --&gt; S1
+    S1 --&gt; D1
+    D1 --&gt; H1
+    W1 --&gt; L1
+
+    S1 -.->|禁止 R8 反向依赖| W1
+    D1 -.->|禁止 R8 反向依赖| S1
+    H1 -.->|禁止 R8 反向依赖| W1
+    H1 -.->|禁止 R8 反向依赖| S1
+    H1 -.->|禁止 R7 回调直连 UI| L1
+    W1 -.->|禁止 R4 R6 绕过 effect radio| H1
+    D1 -.->|禁止 Domain 反向依赖 UI| L1
+
+    H1 -.->|R9 受限允许 回调只写快照| DSN
+    DSN -.->|UI 自持定时器读取 无回调| W1
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>L0 向 UI / Service 的任何反向 <code>#include</code> 都被禁止。<strong>当前代码存在此违规</strong>：<code>nest_ble_central.c</code> 包含了 <code>nest_ui.h</code>（迁移差距 G03）。</li>
+        <li>BLE / ESP-NOW 回调不得直达 LVGL；事件落到 store 后由 UI 定时读取，通道是单向的。</li>
+        <li>L1 DOMAIN 是纯数据结构层，不得包含业务逻辑，也不得包含任何 UI / LVGL 头。</li>
+        <li>World 之间没有横向依赖；跨世界共享能力必须下沉到 L2 SERVICE。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 3 ===== -->
+  <section class="card" id="fig3">
+    <div class="card-head"><span class="fig-no">图 3</span><h2>系统启动与初始化时序图</h2></div>
+    <p class="desc">真实 <code>app_main()</code> 的初始化顺序，以及哪些顺序不可调换；虚线标注的环节是目标态必须插入但当前尚不存在的新模块。</p>
+    <pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant M as app_main
+    participant DS as nest_device_store
+    participant LCD as nest_lcd 与 LVGL
+    participant UI as nest_ui
+    participant WF as nest_wifi
+    participant EN as nest_espnow
+    participant TM as nest_rtc 与 nest_time
+    participant SE as nest_season 待新建
+    participant BL as nest_ble_central
+    participant TC as nest_touch
+    participant AU as nest_audio 与 nest_sd
+    participant PL as nest_player
+    participant PM as nest_page_manager 待新建
+
+    M->>DS: nest_device_store_init 清空 slot 与当前选择
+    M->>LCD: nest_lcd_init 创建 LVGL 任务 esp_timer tick 2ms
+    LCD-->>M: LVGL 可用 提供 lcd_lock unlock
+    M->>UI: nest_ui_init 构建页面容器
+    M->>WF: nest_wifi_init 建 netif 与 event loop
+    Note over WF,EN: ESP-NOW 依赖 Wi-Fi 此顺序不可颠倒
+    M->>EN: nest_espnow_init 建 burst 任务
+    M->>TM: nest_time_init RTC 与 SNTP 校时
+    Note over TM,SE: 目标态 nest_season 必须在此之后 BOOT 之前就绪
+    M->>SE: nest_season_init 载入 Solar Term Table 目标态
+    M->>UI: nest_ui_show_boot 白蝶进入 节气元素 彩蝶飞出
+    M->>BL: nest_ble_central_init 起 NimBLE host 任务
+    M->>TC: nest_touch_init CST816 复位与校准
+    M->>UI: 创建 touch queue 与 lv_timer 触摸派发 10ms
+    M->>AU: nest_audio_init 与 nest_sd_init TX 路径
+    M->>PL: nest_player_init 并自动播放第一首 目标态改为按需
+    UI->>PM: BOOT 动画结束请求进入 TIME 目标态
+    PM->>TM: 读取本地时间 断网仍可运行
+    Note over M,PM: 现状缺少 page_manager 由 nest_ui_next_page 直接翻页
+    loop 主循环 周期 5ms
+        M->>TC: nest_touch_poll 采样触摸
+        M->>UI: 投递 touch queue 由 lv_timer 派发
+        M->>BL: 周期请求 status 并刷新 device snapshot
+        M->>WF: nest_wifi_prov_poll BLE 配网通道
+    end
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>顺序不可随意调换：<code>nest_lcd_init()</code> 先于一切需要 LVGL 锁的模块；<code>nest_wifi_init()</code> 先于 <code>nest_espnow_init()</code>。</li>
+        <li>BOOT 动画需要节气数据先备好，但 <code>nest_season</code> 尚不存在 —— 这是 BOOT 无法完整实现的硬缺口。</li>
+        <li>目标态应把「boot 自动播放第一首」改为按需：进入 MUSIC 才请求 <code>AUDIO_SD</code>。</li>
+        <li>除 LCD 外，各模块 init 失败应记录日志并降级继续，不要用 <code>ESP_ERROR_CHECK</code> 直接重启。</li>
+        <li>主循环里的 <code>request_status_if_ready()</code> 当前<strong>无定义</strong>（G01），是 Batch A 遗留的编译阻塞点。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 4 ===== -->
+  <section class="card" id="fig4">
+    <div class="card-head"><span class="fig-no">图 4</span><h2>页面与世界切换状态机</h2><span class="tag">含 RHYTHM 复合状态</span></div>
+    <p class="desc">BOOT 到五个世界的切换条件与手势语义；RHYTHM 内部的 IDLE / LISTENING / BEAT / RESONANCE / EXIT 技术状态机作为复合状态嵌入。</p>
+    <pre class="mermaid">
+stateDiagram-v2
+    direction LR
+    [*] --&gt; BOOT : 上电
+    BOOT --&gt; TIME : 白蝶飞入 呼吸 彩蝶飞出 完成
+    TIME --&gt; COSMOS : SWIPE 左右
+    COSMOS --&gt; TIME : SWIPE 左右
+    COSMOS --&gt; NATURE : SWIPE 左右
+    NATURE --&gt; COSMOS : SWIPE 左右
+    NATURE --&gt; MUSIC : SWIPE 左右
+    MUSIC --&gt; NATURE : SWIPE 左右 音乐继续播放
+    MUSIC --&gt; RHYTHM : SWIPE AUDIO_SD OFF 后 AUDIO_MIC ON
+    RHYTHM --&gt; MUSIC : HOLD 3 秒 MIC OFF Beat OFF 恢复 AUDIO_SD 音乐续播
+    RHYTHM --&gt; CEREMONY : HOLD 5 秒 独立结束仪式 视觉未冻结 H4
+    CEREMONY --&gt; MUSIC : 仪式结束 回到 MUSIC
+
+    state RHYTHM {
+        [*] --&gt; RIDLE : 进入页面 AUDIO_MIC ON
+        RIDLE --&gt; RLISTEN : MIC 就绪开始监听
+        RLISTEN --&gt; RBEAT : 检出 onset
+        RBEAT --&gt; RRESO : confidence 达标
+        RRESO --&gt; RLISTEN : 共振回落
+        RLISTEN --&gt; RIDLE : 长时间无能量
+        RRESO --&gt; [*] : TAP 打断当前共振并重新聚焦
+    }
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>BOOT 不是世界，不参与左右滑，自动播完进 TIME；「触摸跳过」不是定版需求，不要实现。</li>
+        <li>SWIPE 需要 progress / velocity / interruption / reverse / recovery，<strong>不能</strong>只是 <code>next_page()</code>。</li>
+        <li><code>MUSIC ↔ RHYTHM</code> 是唯一带音源切换的边界，必须先全 OFF 再全开。</li>
+        <li>进 TIME / COSMOS / NATURE 时音乐继续播放；只有进 RHYTHM 才停 SD。</li>
+        <li>TIME 严格只负责时间，不得出现 Butterfly 数量、连接、编号、配对列表。</li>
+        <li>HOLD 5 秒的结束仪式在产品上成立，但动画时序属 H4 未冻结，不得自行定义。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 5 ===== -->
+  <section class="card" id="fig5">
+    <div class="card-head"><span class="fig-no">图 5</span><h2>Butterfly Response 数据流</h2><span class="tag">核心链路</span></div>
+    <p class="desc">一次完整生命响应的调用顺序：World 产生意图 → 电子蝴蝶执行 → 状态回传 Nest。这是全局最重要的一张图。</p>
+    <pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant W as World 五个世界之一
+    participant R as butterfly_response_t
+    participant E as nest_effect
+    participant F as nest_radio
+    participant PR as nest_papillon_protocol
+    participant B as nest_ble_central
+    participant N as nest_espnow
+    participant DS as nest_device_store
+    participant U as nest_ui
+    participant BF as 电子蝴蝶固件
+
+    W->>R: 按本世界语义填充响应参数
+    Note over R: 例如 TIME 极低振幅呼吸 NATURE 季节生命 RHYTHM 共同律动
+    R->>E: nest_effect_apply_response
+    E->>E: 节流 去抖 跨世界连续过渡
+    E->>E: 单蝶或双蝶或九蝶降级策略
+    E->>F: 请求发送已编码命令
+    alt 在线蝶数 N 等于 1
+        F->>B: nest_radio_send_current 走 BLE unicast
+    else 在线蝶数 N 在 2 到 9
+        F->>N: nest_radio_broadcast 走 ESP-NOW 群发
+    end
+    F->>PR: 序列化命令字节 与目标 MAC 或 addr
+    B->>BF: BLE GATT Write command
+    N->>BF: ESP-NOW broadcast frame
+    BF-->>B: BLE Notify status 上行
+    B->>DS: 回调只写设备快照
+    Note over B,U: 此处禁止回调直接调用 LVGL 违反手册 9.7
+    U->>DS: UI 自持定时器读取快照
+    DS-->>U: 返回最新设备状态
+    U->>U: 在自己的 lv_timer 内刷新 LVGL
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>World 只输出语义，不输出 RGB、亮度、命令字。</li>
+        <li><code>nest_effect</code> 只做三件事：语义转协议命令、连续响应节流去抖、单蝶/多蝶降级；不持有任何 LVGL 对象。</li>
+        <li><code>nest_radio</code> 不理解任何产品语义，只做选路、序列化、去抖、群发。</li>
+        <li>状态回传必须走 BLE Notify → store → UI 定时自读，<strong>禁止</strong>回调里碰 LVGL。</li>
+        <li>跨页面切换时 <code>nest_effect</code> 必须做连续过渡，不允许突变切换。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 6 ===== -->
+  <section class="card" id="fig6">
+    <div class="card-head"><span class="fig-no">图 6</span><h2>音频链路与音源互斥状态机</h2><span class="tag">SD XOR MIC</span></div>
+    <p class="desc"><code>nest_audio_source</code> 如何仲裁 SD 与 MIC；硬约束是 <code>AUDIO_SD XOR AUDIO_MIC</code>，二者永不同时 active。</p>
+    <pre class="mermaid">
+stateDiagram-v2
+    direction LR
+    [*] --&gt; AUDIO_OFF : 上电默认
+
+    AUDIO_OFF --&gt; AUDIO_SD : MUSIC 请求 SD 音源
+    AUDIO_OFF --&gt; AUDIO_MIC : RHYTHM 请求 MIC 音源
+
+    AUDIO_SD --&gt; AUDIO_MIC : 两段式 先 I2S TX OFF 再 I2S RX ON
+    AUDIO_MIC --&gt; AUDIO_SD : 两段式 先 MIC OFF 再 AUDIO_SD restore
+
+    AUDIO_SD --&gt; AUDIO_OFF : 停止播放或离开 MUSIC 并释放
+    AUDIO_MIC --&gt; AUDIO_OFF : RHYTHM EXIT HOLD 3 秒 或 HOLD 5 秒仪式
+
+    AUDIO_SD --&gt; AUDIO_SD : 拒绝在 SD active 时开启 MIC
+    AUDIO_MIC --&gt; AUDIO_MIC : 拒绝在 MIC active 时开启 SD
+
+    note right of AUDIO_SD
+        TX 链路
+        SD 卡 到 nest_sd 到 nest_player
+        到 I2S TX 到 ES8311 到 NS4150B 到 Speaker
+        已实现
+        MUSIC 世界请求
+    end note
+
+    note right of AUDIO_MIC
+        RX 链路
+        MIC-L MIC-R 到 ES7210 到 I2S RX 到 PCM
+        未接线
+        受 H1 DOUT GPIO 与 H2 I2S 模式阻塞
+        必须核验原理图后才可 Coding
+    end note
+
+    note right of AUDIO_OFF
+        互斥守卫 nest_audio_source 待新建
+        硬约束 AUDIO_SD XOR AUDIO_MIC
+    end note
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>页面只<strong>请求</strong>音源，不直接操作 <code>nest_audio_start/stop</code> 或 I2S。</li>
+        <li><code>AUDIO_SD ↔ AUDIO_MIC</code> 的任何互转必须落成同一个 <code>switch_source(from, to)</code>，函数体一定是 stop → delay → start。</li>
+        <li>TX 链路已实现；RX 链路尚未接线，被 H1 / H2 阻塞，未核验前不得 Coding。</li>
+        <li><code>nest_audio_source</code> 当前不存在；在它存在之前，互斥约束没有任何代码守卫。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 7 ===== -->
+  <section class="card" id="fig7">
+    <div class="card-head"><span class="fig-no">图 7</span><h2>RHYTHM / Beat Engine 数据流</h2><span class="tag">受 H1 H2 H4 阻塞</span></div>
+    <p class="desc">外界声音从麦克风到 Butterfly 的完整数据管道，以及手册 §14 冻结的 Beat Engine 十条数据边界。</p>
+    <pre class="mermaid">
+flowchart LR
+    MICL["MIC-L 与 MIC-R"] --&gt; ES["ES7210 ADC"]
+    ES --&gt; RX["I2S RX Standard 或 TDM 待核验 H2"]
+    RX --&gt; PCM["PCM 16bit 帧"]
+
+    subgraph BE["Beat Engine 数据边界 手册 14 冻结"]
+        direction TB
+        PCM --&gt; EN["Energy"]
+        EN --&gt; NF["Noise Floor"]
+        NF --&gt; SM["Smoothing"]
+        SM --&gt; ON["Onset"]
+        ON --&gt; IH["Interval History"]
+        IH --&gt; BPM["BPM"]
+        BPM --&gt; CF["Confidence"]
+        CF --&gt; PH["Phase"]
+    end
+
+    PH --&gt; FRAME["nest_beat_frame_t 输出"]
+    FRAME --&gt; UIW["nest_world_rhythm 本地渲染"]
+    FRAME --&gt; MAPP["映射到 butterfly_response_t"]
+    UIW -.->|H4 视觉参数未冻结| VIS["energy 到视觉曲线 onset 视觉 BPM 与 phase 映射 均未冻结"]
+    MAPP --&gt; EF["nest_effect 过渡与降级"]
+    EF --&gt; RD["nest_radio"]
+    RD --&gt; SEL{"在线蝴蝶数量"}
+    SEL --&gt;|1 只| BLE["BLE unicast"]
+    SEL --&gt;|2 到 9 只| ENW["ESP-NOW broadcast"]
+    BLE --&gt; BF["电子蝴蝶共同律动"]
+    ENW --&gt; BF
+
+    ES -.->|H1 DOUT GPIO 待核验| BLK["阻塞点 未确认前禁止 Coding"]
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>Beat Engine 的十条边界顺序是<strong>冻结的</strong>，不要重排、不要合并。</li>
+        <li>不引入第三方 Beat 算法库；算法参数必须靠真实设备实测确定。</li>
+        <li>UI 层不直接读 I2S / Codec，只消费 <code>nest_beat_frame_t</code>。</li>
+        <li>Beat 分析频率 ≠ UI 帧率 ≠ Radio 更新率（见图 10）。</li>
+        <li>H1（DOUT GPIO）与 H2（I2S 模式）未核验前，RX 侧任何实现都不得开始；能量到视觉曲线属 H4 未冻结。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 8 ===== -->
+  <section class="card" id="fig8">
+    <div class="card-head"><span class="fig-no">图 8</span><h2>NATURE 季节数据流</h2><span class="tag">连续插值</span></div>
+    <p class="desc">从 RTC 时间到 Continuous Nature State，再转成 Nest 屏幕表现与 Butterfly 响应的全过程。</p>
+    <pre class="mermaid">
+flowchart TB
+    RTC["PCF85063 RTC"] --&gt; RTCH["nest_rtc"]
+    SNTP["Wi-Fi 与 SNTP 校时"] --&gt; TM["nest_time"]
+    RTCH --&gt; TM
+    TM --&gt; TBL["Solar Term Table 运行期查表 主机侧 Meeus 生成 1900-2200 边界年份公式兜底"]
+    TBL --&gt; SEG["当前节气区间"]
+    SEG --&gt; MS["当前候 72 候 字库缺 20 字"]
+    SEG --&gt; ANCH["节气锚点参数 warmth clarity growth activity stillness density breath_period spread"]
+    MS --&gt; EV["候事件参数 Wake Bud Bloom Rain Fullness Clear Falling Dormant"]
+    ANCH --&gt; INTERP["相邻节气之间连续插值"]
+    EV --&gt; INTERP
+    INTERP --&gt; STATE["Continuous Nature State 连续自然状态"]
+
+    STATE --&gt; LA["Layer A Nature Field 光 色温 Breath 粒子密度 清澈度 湿润感 生命密度 静止感"]
+    STATE --&gt; LB["Layer B Life Motion seed sprout growth bloom fade return"]
+    STATE --&gt; LC["Layer C Microseason Event 静止 微变 被偶然发现 回归"]
+    STATE --&gt; LD["Layer D Information Hint 节气名 候名 默认隐藏"]
+
+    LA --&gt; UI["nest_world_nature 屏幕是自然场不是播放器"]
+    LB --&gt; UI
+    LC --&gt; UI
+    LD --&gt; UI
+
+    LA --&gt; RESP["butterfly_response_t"]
+    LB --&gt; RESP
+    LC --&gt; RESP
+    RESP --&gt; EF["nest_effect 季节高原素不靠亮度表达"]
+    EF --&gt; RD["nest_radio"]
+    RD --&gt; BF["电子蝴蝶 春夏秋冬四季生命节奏"]
+
+    UI -.->|禁止| BAD["节气列表 72 候菜单 节气详情页 春绿夏红秋黄冬蓝 科普图标"]
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>24 节气只做季节锚点，不是 24 档灯效；相邻节气必须连续插值，不能「某日瞬间切换主题」。</li>
+        <li>72 候只做生命事件，不做列表、不做点击菜单；第一版事件收敛为 8 类。</li>
+        <li>禁止把自然现象画成科普图标（不许画虫、画雨、画水滴）。</li>
+        <li><code>nest_season</code> 第一版必须是纯数据 / 算法模块，不依赖 UI、不包含 <code>lvgl.h</code>。</li>
+        <li>Layer D 信息提示默认隐藏；已知资源缺口是 72 候显示<strong>缺 20 个字</strong>，需先补字库。</li>
+        <li>夏至不等于亮度拉满，冬至不等于最暗 —— 决定了 effect 里绝不能用 brightness 与能量的线性映射。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 9 ===== -->
+  <section class="card" id="fig9">
+    <div class="card-head"><span class="fig-no">图 9</span><h2>设备配对状态机与 1→9 蝶加入流程</h2><span class="tag">MAX_SLOTS = 9</span></div>
+    <p class="desc">一个 slot 从 EMPTY 到 READY 的完整生命周期，以及在线数量如何决定走 BLE 单播还是 ESP-NOW 群发。</p>
+    <pre class="mermaid">
+flowchart TB
+    SCAN["BLE Scan 发现 PAPILLON 前缀设备"] --&gt; UPS["nest_device_store_upsert"]
+    UPS --&gt; SLOC["分配最小空闲 slot 编号 01 到 09"]
+    SLOC --&gt; E1["EMPTY"]
+    E1 --&gt; DISC["DISCOVERED"]
+    DISC --&gt; CONN["CONNECTING 全局同时只允许一路"]
+    CONN --&gt; CON2["CONNECTED GATT 服务与特征发现"]
+    CON2 --&gt; SUB["订阅 status CCC"]
+    SUB --&gt; RDY["READY 允许下发命令"]
+
+    RDY --&gt; CNT["统计在线 READY 数量 N"]
+    CNT --&gt; FULL{"N 是否达到上限"}
+    FULL --&gt;|达到 9| STOP["停止分配新 slot 满位视觉未冻结 H3"]
+    FULL --&gt;|未达上限| WAIT["等待更多蝴蝶加入"]
+
+    WA["世界产生 butterfly_response_t"] --&gt; EF["nest_effect 节流 与 降级"]
+    EF --&gt; RD["nest_radio 选路"]
+    RD --&gt; SEL{"当前在线蝴蝶数量 N"}
+    SEL --&gt;|N 等于 1| BLEP["nest_radio_send_current 走 BLE unicast"]
+    SEL --&gt;|N 等于 2 到 9| ENWP["nest_radio_broadcast 走 ESP-NOW 群发"]
+    BLEP --&gt; BFJ["电子蝴蝶执行 24 LED 生命响应"]
+    ENWP --&gt; BFJ
+
+    RDY --&gt; DISQ["DISCONNECTED 先失去回应 行星远离"]
+    DISQ --&gt; RESCAN["重新扫见后回到 DISCOVERED"]
+    DISQ --&gt; REL["超时未恢复 释放 slot 回到 EMPTY"]
+
+    STOP -.->|迁移差距 G05 当前 MAX_DEVICES 默认 3 range 1-6| CFG["Kconfig 需改为 默认 9 range 1-9"]
+    SLOC -.->|H3 加入流程视觉未冻结| H3N["出现位置 编号位置 成功反馈 加入动画 断开动画 满位状态 均未冻结"]
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>slot 编号 01–09 是系统身份，由 <code>nest_device_store</code> 分配最小空闲 slot；目标是 9，<strong>当前 Kconfig 默认 3 且 range 限制 1–6</strong>。</li>
+        <li>六态枚举 <code>EMPTY → DISCOVERED → CONNECTING → CONNECTED → READY → DISCONNECTED</code> 已存在于 <code>nest_device_store.h</code>，可直接复用。</li>
+        <li>同时只允许一路连接流程，当前 BLE central 已成立，必须保留。</li>
+        <li>N = 1 走 BLE unicast，N = 2…9 走 ESP-NOW broadcast；选路由 <code>nest_radio</code> 决定，World 不感知。</li>
+        <li>断连不要立刻抹掉 slot，先 DISCONNECTED 再超时释放 —— 与 COSMOS「星星离开而不是删除设备」一致。</li>
+        <li>H3 未冻结：新蝶出现位置、编号显示位置、成功反馈、加入 / 断开动画、9 只满位视觉，全部不得自行定义。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ===== 图 10 ===== -->
+  <section class="card" id="fig10">
+    <div class="card-head"><span class="fig-no">图 10</span><h2>任务 / 定时器 / 并发模型</h2><span class="tag">三频解耦</span></div>
+    <p class="desc">当前固件里真实存在的 FreeRTOS 任务与定时器，以及目标态要求的「Audio ≠ UI ≠ Radio」三个频率解耦。</p>
+    <pre class="mermaid">
+flowchart TB
+    subgraph PROD["数据产生侧 各自独立周期"]
+        APPT["app_main task 周期 5ms 触摸轮询"]
+        TICK["esp_timer 周期 2ms LVGL tick"]
+        SYNC["nest_music_sync task core0 prio3 周期 80ms RMS energy"]
+        BRST["nest_espnow burst task prio4 间隔 110ms 重复 18 次"]
+        PLAT["nest_player task core1 prio4 SD 解码与写 I2S"]
+        BEAT["nest_beat 采样任务 目标态待新建"]
+    end
+
+    subgraph BRIDGE["解耦边界 只允许数据穿越"]
+        TQ["touch queue 长度 8 满则丢最旧"]
+        CMDQ["player command queue 长度 8"]
+        SNAP["共享状态快照 energy beat response device state"]
+    end
+
+    subgraph CONS["消费侧 各自独立周期"]
+        LVT["LVGL task prio2 stack 6KB"]
+        DISP["lv_timer 触摸派发 10ms 持锁渲染"]
+        PGT["lv_timer 页面刷新 现状 500ms"]
+        UIT["UI 目标帧率 约 30fps"]
+        RADT["Radio 更新率 由 nest_radio 去抖与节流"]
+    end
+
+    APPT --&gt; TQ
+    TQ --&gt; DISP
+    DISP --&gt; LVT
+    TICK --&gt; LVT
+    LVT --&gt; PGT
+    PGT --&gt; UIT
+    PLAT --&gt; CMDQ
+    SYNC --&gt; SNAP
+    BEAT --&gt; SNAP
+    SNAP --&gt; UIT
+    SNAP --&gt; RADT
+    BRST --&gt; RADT
+    CMDQ --&gt; BRST
+
+    UIT -.->|禁止直连| RADT
+    UIT -.->|禁止直连| SNAP
+    RADT -.->|禁止直连| UIT
+    </pre>
+    <details class="rules" open>
+      <summary>关键约束</summary>
+      <ul>
+        <li>硬解耦：Audio processing ≠ UI frame rate ≠ Radio update rate，三者各跑各的，通过快照 / 队列衔接。</li>
+        <li><strong>禁止</strong>在音频处理回调里直接写 LVGL，或直接调用 radio。</li>
+        <li>周期任务优先 <code>esp_timer</code>；只有严格实时场景才考虑 GPTimer。</li>
+        <li>一切 LVGL 操作必须在 <code>nest_lcd_lock()</code> 之下执行；触摸「采样在 app task、派发在 lv_timer」的模式要沿用。</li>
+        <li>新增的 <code>nest_beat</code> 应自建独立周期采样任务，<strong>不要</strong>挂在 <code>nest_player</code> 的 music_sync 任务上。</li>
+      </ul>
+    </details>
+  </section>
+
+  <footer class="bottom">
+    <p>
+      上游：<code>PAPILLON_Nest_V2.0_产品开发手册_定版_v2.md</code>（唯一产品依据，FROZEN） ·
+      承接：<code>PAPILLON_Nest_V2.0_Software_Architecture_Draft.md</code>
+    </p>
+    <p>
+      本页仅表达架构边界与调用秩序，未冻结的产品参数（H1 ES7210 GPIO、H2 I2S 模式、H3 加入流程视觉、
+      H4 RHYTHM 视觉参数、H5 Wi-Fi 配网视觉、H6 天气数据源）在图中保持标注为「未冻结 / 待核验」，未做任何推断。
+    </p>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var bar = document.getElementById('statusBar');
+
+  function setStatus(text, cls) {
+    if (!bar) return;
+    bar.textContent = text;
+    bar.style.background = cls === 'ok' ? '#edf7f0' : (cls === 'warn' ? '#fdf6e3' : '#fffafa');
+    bar.style.borderColor = cls === 'ok' ? '#bfe3c9' : (cls === 'warn' ? '#f0e2b8' : '#f0c9c9');
+    bar.style.color = cls === 'ok' ? '#2f855a' : (cls === 'warn' ? '#b7791f' : '#c53030');
+  }
+
+  function fail(node, src, err) {
+    node.classList.add('has-error');
+    node.textContent = '';
+    var msg = document.createElement('div');
+    msg.className = 'err-msg';
+    msg.textContent = 'Mermaid 渲染失败，已降级展示源码：' + (err && err.message ? err.message : String(err));
+    var pre = document.createElement('pre');
+    pre.className = 'fallback';
+    pre.textContent = src;
+    node.appendChild(msg);
+    node.appendChild(pre);
+  }
+
+  async function renderAll() {
+    if (typeof window.mermaid === 'undefined') {
+      setStatus('未能加载 Mermaid CDN（离线或网络受限）。请联网后刷新；下方每张图已降级展示 Mermaid 源码。', 'warn');
+      document.querySelectorAll('pre.mermaid').forEach(function (n) {
+        fail(n, n.textContent, new Error('mermaid 未加载'));
+      });
+      return;
+    }
+
+    try {
+      window.mermaid.initialize({
+        startOnLoad: false,
+        theme: 'default',
+        securityLevel: 'loose',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
+        flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: true },
+        sequence: { useMaxWidth: true },
+        themeVariables: { fontSize: '13px' }
+      });
+    } catch (e) {
+      setStatus('Mermaid 初始化失败：' + e.message, 'warn');
+    }
+
+    var nodes = Array.prototype.slice.call(document.querySelectorAll('pre.mermaid'));
+    var okCount = 0, errCount = 0, seq = 0;
+
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var src = node.textContent;
+      seq++;
+      var id = 'mmd-src-' + seq + '-' + Math.random().toString(36).slice(2, 9);
+      try {
+        var res = await window.mermaid.render(id, src);
+        node.innerHTML = res.svg;
+        okCount++;
+      } catch (err) {
+        errCount++;
+        fail(node, src, err);
+      }
+    }
+
+    if (errCount === 0) {
+      setStatus('渲染完成：' + okCount + ' 张图全部成功。', 'ok');
+    } else {
+      setStatus('渲染完成：成功 ' + okCount + ' 张，失败 ' + errCount + ' 张（失败的图已展示 Mermaid 源码，可直接复制到 Mermaid Live Editor 排错）。', 'warn');
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderAll);
+  } else {
+    renderAll();
+  }
+})();
+</script>
+</body>
+</html>
