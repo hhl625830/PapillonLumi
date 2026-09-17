@@ -11,9 +11,11 @@
 #include "lvgl.h"
 #include "nest_ble_central.h"
 #include "nest_device_store.h"
+#include "nest_effect.h"
 #include "nest_espnow.h"
 #include "nest_lcd.h"
 #include "nest_player.h"
+#include "nest_radio.h"
 #include "nest_sd.h"
 #include "nest_audio.h"
 #include "nest_time.h"
@@ -51,19 +53,23 @@ static uint16_t abs_diff_u16(uint16_t a, uint16_t b)
     return a > b ? a - b : b - a;
 }
 
-static void request_status_if_ready(void)
-{
-    esp_err_t ret = nest_ble_central_request_current_status();
-    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "request current status failed: %s", esp_err_to_name(ret));
-    }
-}
-
 static bool is_tap_release(const nest_touch_event_t *event)
 {
     return event && event->duration_ms < NEST_TOUCH_LONG_PRESS_MS &&
            abs_diff_u16(event->x, event->start_x) <= NEST_TOUCH_TAP_MAX_PX &&
            abs_diff_u16(event->y, event->start_y) <= NEST_TOUCH_TAP_MAX_PX;
+}
+
+/* Batch A moved status requests behind the radio facade but dropped the body
+ * of this helper, leaving four call sites undefined. Requests now go through
+ * nest_radio so the app layer never reaches into the BLE central directly. */
+static void request_status_if_ready(void)
+{
+    esp_err_t ret = nest_radio_request_current_status();
+    if (ret == ESP_OK || ret == ESP_ERR_INVALID_STATE) {
+        return;
+    }
+    ESP_LOGW(TAG, "request current status failed: %s", esp_err_to_name(ret));
 }
 
 static void send_current_effect(const nest_ui_light_effect_t *effect)
@@ -72,15 +78,9 @@ static void send_current_effect(const nest_ui_light_effect_t *effect)
         return;
     }
 
-    /* Group control: broadcast to every butterfly over ESP-NOW. */
-    if (nest_espnow_is_ready()) {
-        (void)nest_espnow_send_simple(effect->command_id);
-    }
-
-    esp_err_t ret = nest_ble_central_send_current_simple(effect->command_id);
+    esp_err_t ret = nest_effect_apply_simple(effect->command_id);
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "set current effect mode=%u command=0x%02x", effect->mode, effect->command_id);
-        request_status_if_ready();
     } else if (ret != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(TAG, "set current effect failed: %s", esp_err_to_name(ret));
     }
@@ -92,18 +92,13 @@ static void send_current_color(const nest_ui_light_color_t *color, bool from_cen
         return;
     }
 
-    if (nest_espnow_is_ready()) {
-        (void)nest_espnow_send_color(color->r, color->g, color->b);
-    }
-
-    esp_err_t ret = nest_ble_central_set_current_color(color->r, color->g, color->b);
+    esp_err_t ret = nest_effect_apply_color(color->r, color->g, color->b);
     if (ret == ESP_OK) {
         char buf[48];
         snprintf(buf, sizeof(buf), from_center ? "颜色 #%02X%02X%02X 已同步到蝴蝶" : "颜色 #%02X%02X%02X 已同步",
                  color->r, color->g, color->b);
         nest_ui_show_toast(buf);
         ESP_LOGI(TAG, "set current color #%02x%02x%02x", color->r, color->g, color->b);
-        request_status_if_ready();
     } else if (ret == ESP_ERR_INVALID_STATE) {
         nest_ui_show_toast("未连接 · 颜色未发送");
     } else {
@@ -113,17 +108,12 @@ static void send_current_color(const nest_ui_light_color_t *color, bool from_cen
 
 static void send_current_brightness(uint8_t brightness)
 {
-    if (nest_espnow_is_ready()) {
-        (void)nest_espnow_send_brightness(brightness);
-    }
-
-    esp_err_t ret = nest_ble_central_set_current_brightness(brightness);
+    esp_err_t ret = nest_effect_apply_brightness(brightness);
     if (ret == ESP_OK) {
         char buf[32];
         snprintf(buf, sizeof(buf), "亮度 %u 已同步", brightness);
         nest_ui_show_toast(buf);
         ESP_LOGI(TAG, "set current brightness %u", brightness);
-        request_status_if_ready();
     } else if (ret == ESP_ERR_INVALID_STATE) {
         nest_ui_show_toast("未连接 · 亮度未发送");
     } else {
@@ -384,9 +374,8 @@ void app_main(void)
 
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (now_ms - last_status_refresh_ms >= NEST_STATUS_REFRESH_PERIOD_MS) {
-            if (nest_ui_get_page() != NEST_UI_PAGE_ENV) {
-                nest_ui_show_device_snapshot();
-            }
+            /* Snapshot refresh is driven by nest_ui's own page timer now; the
+             * 5 s tick only keeps scanning and asking for a fresh status. */
             (void)nest_ble_central_start_scan();
             request_status_if_ready();
             last_status_refresh_ms = now_ms;

@@ -4,6 +4,8 @@ idf_component_register(
         "nest_audio.c"
         "nest_ble_central.c"
         "nest_device_store.c"
+        "nest_effect.c"
+        "nest_radio.c"
         "nest_papillon_protocol.c"
         "nest_player.c"
         "nest_rtc.c"

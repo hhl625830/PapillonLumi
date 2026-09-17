@@ -490,12 +490,22 @@ static void toast_hide_cb(lv_timer_t *timer)
     lv_timer_pause(timer);
 }
 
+/* Defined below. Both run with the LVGL lock already held, either from the
+ * page timer or from nest_ui_show_device_snapshot(). The BLE layer only writes
+ * nest_device_store; pulling the snapshot here keeps the NimBLE host task off
+ * the LVGL lock entirely (architecture §9.7/§11.2: L0 must not depend on L3). */
+static void update_device_snapshot_locked(void);
+static void sync_brightness_from_device_locked(void);
+
 static void page_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
     update_clock_page();
     update_effect_page();
     update_color_page();
+    /* Pull, never pushed: this is where the device store reaches the screen. */
+    update_device_snapshot_locked();
+    sync_brightness_from_device_locked();
 }
 
 static lv_obj_t *make_page(lv_obj_t *parent)
@@ -1035,13 +1045,11 @@ void nest_ui_show_boot(void)
     nest_lcd_unlock();
 }
 
-void nest_ui_show_device_snapshot(void)
+/* Locked half of the public entry point below; shared with page_timer_cb(). */
+static void update_device_snapshot_locked(void)
 {
     const nest_device_t *device = nest_device_store_current();
     if (!s_ui.clock_status) {
-        return;
-    }
-    if (!nest_lcd_lock(1000)) {
         return;
     }
     if (!device || !device->in_use) {
@@ -1076,6 +1084,14 @@ void nest_ui_show_device_snapshot(void)
             lv_obj_set_style_text_color(s_ui.clock_humi, lv_color_hex(0x8A93A3), 0);
         }
     }
+}
+
+void nest_ui_show_device_snapshot(void)
+{
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    update_device_snapshot_locked();
     nest_lcd_unlock();
 }
 
@@ -1089,15 +1105,16 @@ void nest_ui_update_wifi_state(bool connected)
     nest_lcd_unlock();
 }
 
-void nest_ui_on_device_updated(const nest_device_t *device)
+/* Formerly nest_ui_on_device_updated(), pushed from the NimBLE callbacks. Now
+ * pulled from the store by page_timer_cb(), so it runs on the LVGL task that
+ * already owns the lock instead of stalling the BLE host task for up to 1 s.
+ * Brightness lives in two places - the file-level value the ring writes and the
+ * marker angle LVGL draws - so the 3 s echo guard stays: a status packet can
+ * still echo the pre-drag value right after a local edit. */
+static void sync_brightness_from_device_locked(void)
 {
+    const nest_device_t *device = nest_device_store_current();
     if (!device || !device->has_status) {
-        return;
-    }
-
-    /* Only the butterfly currently in focus drives the palette. */
-    const nest_device_t *current = nest_device_store_current();
-    if (!current || current != device) {
         return;
     }
 
@@ -1112,14 +1129,10 @@ void nest_ui_on_device_updated(const nest_device_t *device)
         return;
     }
 
-    if (!nest_lcd_lock(1000)) {
-        return;
-    }
     s_light_brightness = remote;
     /* Inverse of brightness_from_angle(): park the marker on the right half. */
     s_ui.bright_angle = 180.0f * (1.0f - (float)remote / 255.0f);
     update_color_page();
-    nest_lcd_unlock();
 
     ESP_LOGI(TAG, "brightness synced from butterfly: %u", remote);
 }

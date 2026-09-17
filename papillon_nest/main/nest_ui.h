@@ -42,7 +42,6 @@ typedef struct {
 void nest_ui_init(void);
 void nest_ui_show_boot(void);
 void nest_ui_show_device_snapshot(void);
-void nest_ui_on_device_updated(const nest_device_t *device);
 nest_ui_page_t nest_ui_get_page(void);
 void nest_ui_set_page(nest_ui_page_t page);
 void nest_ui_next_page(int8_t direction);

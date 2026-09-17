@@ -22,7 +22,7 @@
 
 #include "mp3dec.h"
 #include "nest_audio.h"
-#include "nest_espnow.h"
+#include "nest_effect.h"
 #include "nest_sd.h"
 
 static const char *TAG = "nest_player";
@@ -582,10 +582,10 @@ uint8_t nest_player_get_music_energy(void)
     return e;
 }
 
-/* Watches playback state and pushes the music-law动 stream to the butterflies
+/* Watches playback state and pushes the music energy stream to the butterflies
  * over ESP-NOW. Mode transitions ride the reliable burst path (MUSIC_MODE on
  * play, DEFAULT on stop/pause); the continuous energy stream is a single
- * best-effort frame each period (see nest_espnow_send_music_energy). Pinned to
+ * best-effort frame each period. Pinned to
  * core 0 so it never contends with the decode task on core 1. */
 static void music_sync_task(void *arg)
 {
@@ -593,22 +593,22 @@ static void music_sync_task(void *arg)
     nest_player_state_t last = NEST_PLAYER_STATE_IDLE;
 
     while (true) {
-        if (nest_espnow_is_ready()) {
+        if (nest_effect_group_ready()) {
             nest_player_state_t st = nest_player_get_state();
 
             if (st != last) {
                 if (st == NEST_PLAYER_STATE_PLAYING) {
                     ESP_LOGI(TAG, "playback started: broadcasting MUSIC_MODE");
-                    (void)nest_espnow_send_simple(NEST_PAPILLON_CMD_MUSIC_MODE);
+                    (void)nest_effect_apply_music_active(true);
                 } else if (last == NEST_PLAYER_STATE_PLAYING) {
                     ESP_LOGI(TAG, "playback ended: broadcasting DEFAULT");
-                    (void)nest_espnow_send_simple(NEST_PAPILLON_CMD_DEFAULT);
+                    (void)nest_effect_apply_music_active(false);
                 }
                 last = st;
             }
 
             if (st == NEST_PLAYER_STATE_PLAYING) {
-                (void)nest_espnow_send_music_energy(nest_player_get_music_energy());
+                (void)nest_effect_apply_music_energy(nest_player_get_music_energy());
             }
         }
 

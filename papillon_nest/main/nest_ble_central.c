@@ -15,7 +15,6 @@
 #include "host/util/util.h"
 #include "nest_device_store.h"
 #include "nest_papillon_protocol.h"
-#include "nest_ui.h"
 #include "nest_wifi_prov.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -127,7 +126,6 @@ static int subscribe_complete_cb(uint16_t conn_handle, const struct ble_gatt_err
     if (device && device->status_val_handle && device->command_val_handle && device->status_ccc_handle) {
         nest_device_store_mark_ready(conn_handle, device->status_val_handle, device->command_val_handle,
                                     device->status_ccc_handle);
-        nest_ui_on_device_updated(device);
     }
 
     int rc = request_status(conn_handle);
@@ -323,7 +321,6 @@ static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
         nest_device_t *device = nest_device_store_upsert(&event->disc.addr, name_match ? name : NULL, event->disc.rssi);
         if (device) {
             ESP_LOGI(TAG, "found %s rssi=%d", device->name, device->rssi);
-            nest_ui_on_device_updated(device);
             maybe_connect_first(device);
         }
         return 0;
@@ -383,11 +380,10 @@ static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
             return 0;
         }
 
+        /* NimBLE host task: write the store only. The UI layer pulls this
+         * snapshot on its own lv_timer, so the host task never blocks on the
+         * LVGL lock. */
         nest_device_store_update_status(event->notify_rx.conn_handle, &status);
-        nest_device_t *device = nest_device_store_find_by_conn(event->notify_rx.conn_handle);
-        if (device) {
-            nest_ui_on_device_updated(device);
-        }
         return 0;
     }
 
