@@ -1,5 +1,4 @@
-// 本文件由 tools/split-index.js 从 pages/index/index.js 自动拆出，请勿手改内容。
-// 需要调整请先改 index.js 后重跑脚本，或直接编辑本文件并从 index.js 摘掉对应片段。
+// 首页设备会话、OTA/Wi-Fi 视图状态和设备展示工具。
 
 const {
   canSubmitWifi
@@ -46,10 +45,6 @@ const {
 // 零素材、零包体：辉光是 CSS radial-gradient，不再需要任何图片文件。
 // ⚠️ 命名注意：不要叫 butterfly-glow —— WXSS 里已有 @keyframes butterfly-glow
 //    （封面小蝴蝶标记的发光动画，跟这里是两个东西），同名会让后人困惑。
-// TODO(待清): butterfly-line.png(237KB) / butterfly-light-{core,amber,moss,vermilion}.png
-//   (~348KB) / butterfly-ink.png(11KB) 早已无引用；本次又新增 butterfly-specimen.png(36KB)
-//   与 butterfly-prism.png(145KB) 两份无引用素材（原图备份在 backup_assets_20260915/）。
-//   真机验证飞行场景 OK 后一并清理，可回收约 780KB。
 // ============================================================================
 const BUTTERFLY_LIGHT_BY_MODE = {
   0: '',            // 全灭：不亮

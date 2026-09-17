@@ -1,188 +1,238 @@
-# Papillon Nest V0 Prototype
+# ESP32-S3-Touch-LCD-1.85C (V2) 硬件功能与接口分析
 
-Papillon Nest is the ESP-IDF prototype for the physical butterfly interaction center.
+> 来源：`docs/ESP32-S3-Touch-LCD-1.85C_V2.pdf`（Altium Designer 原理图，单页 A4 横向，1.85" 触摸屏主控板）
+> 用途：为 papillon_nest（ESP32-S3 控制终端）固件开发提供引脚/外设/总线依据
 
-Target hardware:
+---
 
-- Waveshare ESP32-S3-Touch-LCD-1.85
-- ESP32-S3R8, 16 MB flash, 8 MB PSRAM
-- ST77916 360 x 360 display
-- CST816 touch
-- QMI8658 IMU
-- PCF85063 RTC
+## 1. 核心硬件单元
 
-The board wiring reference is the
-[official Waveshare Wiki](https://www.waveshare.net/wiki/ESP32-S3-Touch-LCD-1.85).
-The current drivers use the documented pin map:
+| 模块 | 器件 | 说明 |
+|------|------|------|
+| 主控 MCU | **ESP32-S3R8** (U4) | 双核 Xtensa LX7 @240MHz，8MB PSRAM，2.4GHz Wi-Fi + BLE5，45 个可编程 GPIO |
+| Flash | **W25Q128JVSI** (U3) | 128Mbit = 16MB QSPI NOR，与 ESP32 共用 `SPID/SPIQ/SPICLK/SPICS0/SPIWP/SPIHD/VDD_SPI` |
+| 主晶振 | Y1 40MHz (2.0×1.6) | 系统时钟 |
+| RTC 晶振 | Y2 32.768kHz (2.0×1.2) | RTC 专用 |
+| 天线 | J4 U.FL / IPEX + LNA/D_P、D_N | 2.4GHz 外置/板载天线，`L4 2nH` 匹配 |
 
-| Function | ESP32-S3 pins |
-| --- | --- |
-| LCD QSPI D0/D1/D2/D3 | GPIO46/45/42/41 |
-| LCD QSPI clock / CS / backlight | GPIO40 / GPIO21 / GPIO5 |
-| LCD reset | TCA9554 EXIO2 |
-| Touch SDA / SCL / INT | GPIO1 / GPIO3 / GPIO4 |
-| Touch reset | TCA9554 EXIO1 |
-| QMI8658 and PCF85063 I2C SDA / SCL | GPIO11 / GPIO10 |
-| PCF85063 interrupt | GPIO9 |
+---
 
-The QMI8658 and PCF85063 share the GPIO10/11 I2C bus. The CST816 touch
-controller uses a separate I2C bus on GPIO1/3.
+## 2. 电源系统
 
-V0 scope:
+| 单元 | 器件 | 关键参数 |
+|------|------|----------|
+| Type-C 接口 | J2 | USB_5V + CC1/CC2 + SBU + DN/DP，板载 Type-C 供电/下载 |
+| 锂电池充电 | **ETA6098** (U1) | 充电管理，`BAT / ISET / STAT / PMID / SW`，`C2 22uF` 等 |
+| 主 3.3V 降压 | **MP1605GTF-Z** (U2) | VIN 2.3–5.5V，Iout Max 2A（电感 4.2A），VOUT = 0.6×(1+200/44.2) = **3.314V** → VCC |
+| 模拟 3.3V 降压 | **MP1605GTF-Z** (U13) | 同参数，输出 **A3V3**（供音频/模拟电路） |
+| 电池管理 | Q1/Q2 DMP2066LSN | P-MOSFET 电源开关，`BAT_OUT`，SW1（拨动）总开关 |
+| 电池电压检测 | R2 200K / R11 100K | 分压 → `BAT_ADC`（量程适配 GPIO8 ADC 输入） |
+| 麦克风偏置 LDO | U7 / U11 | 产生 `ADC_MICBIAS12`，供 MEMS 麦克风模拟域 |
+| 充电/状态 LED | LED1（绿）/ LED2（红） | 贴片 0602 侧发光 |
 
-- Scan nearby `PAPILLON-xxxxxx` BLE peripherals.
-- Track up to 3 butterflies.
-- Connect up to 3 butterflies by starting one connection procedure at a time.
-- Discover Papillon service and status / command characteristics.
-- Subscribe status notifications.
-- Decode status packet v3.
-- Show a clock-first black watch face on the LVGL 9 round-screen page.
-- Show the selected butterfly's ambient temperature and humidity on the home
-  page (HDC1080 sensor on the butterfly, decoded from BLE status packet v3).
-- Keep RTC running offline and use optional Wi-Fi SNTP sync when connected.
-- Configure Wi-Fi on-screen: scan, pick an AP, type the password with an
-  on-screen keyboard, and store the credentials in NVS.
-- Broadcast light commands to every butterfly over ESP-NOW group control.
-- Read CST816 touch gestures and raw coordinates for page switching, light
-  scene control, quick color control, and brightness ring control.
+---
 
-Papillon Nest should remain a separate ESP-IDF project from the butterfly firmware.
+## 3. 显示接口 —— 1.85" 触摸 TFT
 
-## Wi-Fi
+- 连接器：**J3，0.3-39pin 翻盖式下接 FPC**
+- 信号：`LCD_SCK`、`LCD_CS`、`LCD_SDA0–SDA3`（4 数据线）、`LCD_RST`、`LCD_TE`、`BL_PWM`（背光）
+- 触摸：`TP_SCL`、`TP_SDA`（I2C）、`TP_INT`（GPIO4）、`TP_RST`
+- 背光驱动：`BL_PWM` → Q3 DMG1012T-7 → LEDA/LEDK（R15 10R、R16 100K、R17 1K、R18 10K）
+- 连接器上其余控制脚（IM0–IM2 / IOVCC / VCC / VS / HS / TE / D0–D7），按屏规格选择 8bit 并行或 SPI 模式
 
-Wi-Fi is optional and only needed for SNTP time sync and ESP-NOW group
-control. The STA stack is always started, even without credentials, so the
-on-screen setup and ESP-NOW keep working.
+**J3 引脚表（39P）**
 
-Three ways to get credentials in:
+| 脚 | 信号 | 脚 | 信号 | 脚 | 信号 |
+|----|------|----|------|----|------|
+| 1 | GND | 14 | IOVCC | 27 | D1(SDA1) |
+| 2 | LEDK | 15 | VCC | 28 | D0(SDA0) |
+| 3 | LEDA | 16 | VS | 29 | CS |
+| 4 | GND | 17 | HS | 30 | RD(SCL) |
+| 5 | CP | 18 | TE | 31 | WR |
+| 6 | CN | 19 | RESET | 32 | DCX |
+| 7 | GND | 20 | GND | 33 | GND |
+| 8 | D0P | 21 | D7 | 34 | TP-SCL |
+| 9 | D0N | 22 | D6 | 35 | TP-SDA |
+| 10 | GND | 23 | D5 | 36 | TP-RESET |
+| 11 | IM0 | 24 | D4 | 37 | TP-INT |
+| 12 | IM1 | 25 | D3(SDA3) | 38 | TP-VCC |
+| 13 | IM2 | 26 | D2(SDA2) | 39 | GND |
 
-1. **On-screen setup (recommended).** Tap the Wi-Fi icon at the top-right of
-   the home page, pick a scanned SSID, and type the password with the
-   on-screen keyboard. Credentials are stored in NVS and reused on boot.
-2. **NVS credentials** left over from a previous on-screen setup.
-3. **Compile-time fallback.** Copy `main/wifi_config_local.h.example` to
-   `main/wifi_config_local.h` and fill in SSID / password. Used only when NVS
-   has no saved credentials yet.
+---
 
-Leave both empty to keep RTC-only time. The Wi-Fi icon is grey `#4a5262` when
-offline and turns bright white once connected.
+## 4. 存储接口 —— microSD
 
-## ESP-NOW Group Control
+- 连接器：**TF1（TF-07）**，4 线 SDIO
+- 信号：`SD_D0–D3`、`SD_SCK`、`SD_CMD`
+- 上拉：R30/R31/R32/R34/R36/R37 10K 上拉到 3V3；D1/D2 经 0Ω（R29/R38）
 
-ESP-NOW broadcasts the same Papillon command payloads used over BLE, wrapped in
-a `50 4E 01` (ASCII `PN`, version 1) header, to the broadcast MAC
-`ff:ff:ff:ff:ff:ff` on the current STA channel.
+---
 
-- Sending is fire-and-forget; no peer pairing or ACK handling.
-- Each command is repeated in an 18-frame burst (~2 s, one frame per 110 ms)
-  so it always overlaps the butterfly's full channel sweep. The burst is
-  preempted by the next gesture, so rapid taps never queue stale commands.
-- Every command sent from the effect / color / brightness pages is also
-  broadcast over ESP-NOW when the stack is ready, so one gesture drives all
-  butterflies in range. BLE stays the primary link and keeps carrying status
-  notifications back to the nest.
-- Status still travels over BLE only; ESP-NOW is command-out only today.
-- Music 律动 is automatic: when the MP3/WAV player starts, the nest broadcasts
-  `1D` (music mode, burst) so the butterflies park on this channel, then a
-  `1E <energy>` frame every ~80 ms (single frame, bypassing the burst queue).
-  Energy is the RMS of the PCM being decoded (`nest_player.c`), quantized to
-  0-255. Pausing/stopping broadcasts `09` (default) to end the 律动.
-- The butterfly firmware in `../papillon` has a matching receiver
-  (`main/papillon_espnow.c`); it hops all 13 channels until it catches a
-  frame, then parks on that channel for a minute of silence. Both sides
-  share the same command decoder, so a frame over ESP-NOW is handled by the
-  same code path as a BLE write.
+## 5. 实时时钟 RTC
 
-## Build
+- 器件：**PCF85063ATL** (U5)，I2C 接口
+- 信号：`RTC_SCL`、`RTC_SDA`、`RTC_INT`（中断）
+- 晶振：Y2 32.768kHz
+- 连接器：J9（2P，RTC 输出）
 
-```sh
-source ~/.espressif/v6.0.2/esp-idf/export.sh
-cd papillon_nest
-idf.py set-target esp32s3
-idf.py build
-```
+---
 
-Flash and monitor:
+## 6. 音频子系统
 
-```sh
-idf.py -p /dev/cu.usbmodemXXXX flash monitor
-```
+| 单元 | 器件 | 说明 |
+|------|------|------|
+| 音频编解码 | **ES8311** (U9) | I2S 编解码，I2C 地址 **0x18**，输出 OUTP/OUTN |
+| 扬声器功放 | **NS4150B** (U10) | D 类功放，`PA_CTRL` 使能，OUTP/OUTN → 扬声器 VOLP/VOLN |
+| 麦克风阵列 | **ES7210** (U12) | 4 通道 ADC + **AEC 回声消除**，`MIC_SD` 使能，MIC1–MIC4 |
+| 扬声器连接器 | J10 | 喇叭输出 |
 
-## V0 Notes
+**I2S 总线（ESP32 侧）**
 
-Serial logs remain the first diagnostic surface for BLE behavior, while the
-round-screen LVGL page renders the current device snapshot. BLE callbacks do not
-call LVGL directly; `nest_ui.*` reads the device store and updates the screen on
-its own timer.
+| 信号 | GPIO | 方向 |
+|------|------|------|
+| I2S_MCLK | GPIO2 | 主时钟 |
+| I2S_BCK | GPIO48 | 位时钟 |
+| I2S_LRCK | GPIO38 | 帧时钟 |
+| I2S_DIN | GPIO47 | 数据输入（codec/MIC→ESP32） |
+| MIC_SD | GPIO39 | 麦克风关断 |
+| PA_CTRL | GPIO15 | 功放使能（⚠ 非 GPIO17，见 §10 纠正说明） |
 
-V0.6 touch behavior:
+---
 
-- Page 1 shows a minimalist watch-face clock view on a black background, plus
-  the selected butterfly's temperature (left, colour-graded cold-to-warm) and
-  humidity (right, dry-to-wet blue ramp).
-- Page 1 top-right has a Wi-Fi status icon; tapping it opens the Wi-Fi setup
-  overlay (AP list, then an on-screen keyboard for the password).
-- While the overlay is open, swipe gestures are swallowed so the page cannot
-  change underneath it.
-- Page 2 controls butterfly light effects with nine planet selectors.
-- Page 3 controls quick color and brightness only.
-- Page 4 is an MP3 player page ported from the LVGL music demo
-  (`nest_music.c`): a 360-degree butterfly-coloured spectrum ring around a
-  smaller album cover, plus prev / play-pause / next controls and a progress
-  bar. It reuses the demo's assets and spectrum tables via
-  `CONFIG_LV_USE_DEMO_MUSIC=y`. Since V0.7 it actually plays audio: the
-  on-board ES8311 codec + I2S + PA path is live (`nest_audio.c`), tracks are
-  read from a TF card on the 1-bit SDMMC bus (`nest_sd.c`), and MP3/WAV files
-  are decoded by the vendored libhelix component (`components/libhelix_mp3/`)
-  inside the `nest_player.c` state machine. The first track starts playing on
-  boot; without a card the page falls back to the old UI-only demo behaviour.
-- Swipe left / right cycles through the four pages.
-- On the effect page, tap a planet to send its matching planet effect command.
-- On the effect page, swipe up / down cycles the planet effect.
-- On the music page, tap prev / play-pause / next (or the album art) to
-  control playback; swipe up / down switches tracks.
-- On the color page, tap the bottom dots to send the mini-program quick colors.
-- On the color page, drag the brightness ring; releasing sends command
-  `06 <brightness>`.
-- Tap on the environment page refreshes the selected butterfly status.
-- Boot shows a lightweight LVGL butterfly fly-through animation before the
-  current page remains active.
+## 7. IO 扩展
 
-## Source Layout
+- 器件：**TCA9554PWR** (U8)，I2C GPIO 扩展器
+- 总线：`EXIO_SCL`、`EXIO_SDA`（复用 GPIO10/11）
+- 输出：P0–P7 = **Extend IO1–IO8**
+- Extend IO1 = TP_RST，Extend IO2 = LCD_RST，Extend IO3 = SD_D3（经扩展器驱动）
+- 上拉 R45/R46 10K、去耦 C41 100nF
 
-| Module | Responsibility |
-| --- | --- |
-| `nest_wifi.c` | STA lifecycle, NVS credentials, blocking AP scan |
-| `nest_wifi_ui.c` | Wi-Fi setup overlay: AP list + on-screen keyboard |
-| `nest_espnow.c` | ESP-NOW broadcast of Papillon command frames |
-| `nest_music.c` | MP3 player page ported from the LVGL music demo |
-| `nest_audio.c` | ES8311 codec + I2S TX + PA enable audio output path |
-| `nest_sd.c` | TF card mount (1-bit SDMMC) and track discovery |
-| `nest_player.c` | Playback state machine, MP3/WAV decode task (libhelix) + music-energy sync task |
-| `nest_ui.c` | Four-page UI, watch face, hit testing, toasts |
-| `nest_time.c` | RTC + SNTP only (Wi-Fi was moved out to `nest_wifi.c`) |
+---
 
-V0.4 keeps the existing BLE command bytes and extends the simple command range
-for nine planet effects:
+## 8. 按键 / LED / 其他
 
-- `01`: off
-- `02`: full white
-- `03`: scan
-- `04`: rainbow
-- `05 RR GG BB`: set color
-- `06 XX`: set brightness
-- `07`: request status
-- `08`: demo
-- `09`: default
-- `0E`: Mercury planet effect
-- `0F`: Venus planet effect
-- `10`: Earth planet effect
-- `11`: Mars planet effect
-- `12`: Jupiter planet effect
-- `13`: Saturn planet effect
-- `14`: Uranus planet effect
-- `15`: Neptune planet effect
-- `16`: Pluto planet effect
-- `1D`: music mode (enter music rhythm; butterfly listens for the energy stream)
-- `1E XX`: music energy (0-255, continuous stream — sent direct, bypasses the burst queue)
-- `1F`: wave (butterflies derive their phase from their MAC)
+- 用户按键：**Key1、Key2**
+- 电源开关：SW1（拨动开关，控制电池通断）
+- 状态 LED：LED1 绿、LED2 红
+- 调试串口：`UART_TXD`=GPIO43、`UART_RXD`=GPIO44
+
+---
+
+## 9. 连接器与展开引脚
+
+| 连接器 | 说明 |
+|--------|------|
+| J2 | Type-C（供电 + USB 下载/调试） |
+| J3 | 39P 触摸屏 FPC |
+| J4 | U.FL / IPEX 天线座 |
+| J6 / J8 | 4P 外扩（3V3/GND/IO45/IO47/IO48 等） |
+| J7 | **2×14 黑色贴片排针（1.27mm）**，面向外部扩展 |
+| J1 | GPIO 引出（GPIO0/GPIO12/GPIO13/GPIO1/GPIO3/GPIO7/BAT/BAT_ADC/GPIO9/EXIO8…） |
+| J5、J9、J10 | 触摸/连接器/RTC/扬声器等 |
+
+---
+
+## 10. GPIO 功能映射总表（硬件内部实际分配）
+
+> 列：单片机 GPIO → 各模块用途；`Extraction` 列为该 GPIO 的对外/备用定义。
+> 空单元格表示该 GPIO 未分配给该模块，可自行规划。
+
+| GPIO | LCD | SD Card | RTC | UART | I2C | Speak | MIC | Extraction |
+|------|-----|---------|-----|------|-----|-------|-----|-----------|
+| IO0 | – | – | – | – | – | – | – | GPIO0（Boot 下载脚） |
+| IO1 | – | – | – | – | – | – | – | GPIO1 |
+| IO2 | – | – | – | – | – | I2S_MCLK | I2S_MCLK | – |
+| IO3 | – | – | – | – | – | – | – | GPIO3 |
+| IO4 | TP_INT(GPIO4) | – | – | – | – | – | – | TP_INT ⚠ 需拆0R电阻 |
+| IO5 | BL_PWM | – | – | – | – | – | – | – |
+| IO6 | – | – | – | – | – | – | – | GPIO6 |
+| IO7 | – | – | – | – | – | – | – | GPIO7 |
+| IO8 | – | – | – | – | – | – | – | BAT_ADC(GPIO8) ⚠ 需拆0R电阻 |
+| IO9 | – | – | – | – | – | – | – | GPIO9 |
+| IO10 | TP_SCL | – | RTC_SCL | – | SCL | SCL | SCL | EXIO_SCL ⚠ 仅限I2C |
+| IO11 | TP_SDA | – | RTC_SDA | – | SDA | SDA | SDA | EXIO_SDA ⚠ 仅限I2C |
+| IO12 | – | – | – | – | – | – | – | GPIO12 |
+| IO13 | – | – | – | – | – | – | – | GPIO13 |
+| IO14 | – | SD_SCK | – | – | – | – | – | – |
+| IO15 | – | – | – | – | – | PA_CTRL | – | – |
+| IO16 | – | SD_D0 | – | – | – | – | – | – |
+| IO17 | – | SD_CMD | – | – | – | – | – | SD0CMD ⚠ 原表误标为 PA_CTRL |
+| IO18 | LCD_TE | – | – | – | – | – | – | – |
+| IO19 | – | – | – | – | – | – | D_N | ⚠ 每次烧录需进下载模式 |
+| IO20 | – | – | – | – | – | – | D_P | ⚠ 每次烧录需进下载模式 |
+| IO21 | LCD_CS | – | – | – | – | – | – | – |
+| IO33 | – | – | – | – | – | – | – | Internal occupancy |
+| IO34 | – | – | – | – | – | – | – | Internal occupancy |
+| IO35 | – | – | – | – | – | – | – | Internal occupancy |
+| IO36 | – | – | – | – | – | – | – | Internal occupancy |
+| IO37 | – | – | – | – | – | – | – | Internal occupancy |
+| IO38 | – | – | – | – | – | I2S_LRCK | I2S_LRCK | – |
+| IO39 | – | – | – | – | – | – | MIC_SD | – |
+| IO40 | LCD_SCK | – | – | – | – | – | – | – |
+| IO41 | LCD_SDA3 | – | – | – | – | – | – | – |
+| IO42 | LCD_SDA2 | – | – | – | – | – | – | – |
+| TXD | – | – | – | UART_TXD | – | – | – | GPIO43 |
+| RXD | – | – | – | UART_RXD | – | – | – | GPIO44 |
+| IO45 | LCD_SDA1 | – | – | – | – | – | – | – |
+| IO46 | LCD_SDA0 | – | – | – | – | – | – | – |
+| IO47 | – | – | – | – | – | I2S_DIN | – | – |
+| IO48 | – | – | – | – | – | I2S_BCK | I2S_BCK | – |
+| Extend IO1 | TP_RST | – | – | – | – | – | – | Ext IO1（TCA9554） |
+| Extend IO2 | LCD_RST | – | – | – | – | – | – | Ext IO2（TCA9554） |
+| Extend IO3 | – | SD_D3 | – | – | – | – | – | Ext IO3（TCA9554） |
+
+### ⚠ 引脚使用注意事项（原理图注释原文）
+1. **IO4 / IO8**：`要使用此 GPIO，需要拆掉 0R 电阻`（默认被 TP_INT / BAT_ADC 占用）
+2. **IO10 / IO11**：`只能用于 I2C，不可用于其他功能`（SCL/SDA 与 TP、RTC 复用）
+3. **IO19 / IO20**：`若使用这两个 IO，每次烧录都需要进入下载模式`（兼作 USB D_N/D_P）
+
+### ✅ 已勘误（2026-09-11 逐网络标签复核）
+
+早期版本的 GPIO 映射表把 **SD_D0 / SD_CMD / PA_CTRL 三者整体错位一格**，经原理图网络标签 `NL(IOxx) NL(信号名)` 逐条复核后修正：
+
+| GPIO | 旧版（错）| **原理图实际** | 网络标签原文 |
+|------|-----------|----------------|--------------|
+| IO15 | ~~SD_D0~~ | **PA_CTRL**（功放使能）| `NLIO15 NLPA0CTRL` |
+| IO16 | ~~SD_CMD~~ | **SD_D0** | `NLIO16 NLSD0D0` |
+| IO17 | ~~PA_CTRL~~ | **SD_CMD** | `NLIO17 NLSD0CMD` |
+
+> 固件 `nest_audio.h` 注释「ES8311 DAC -> PA (GPIO15)」与原理图一致，佐证本次勘误正确。
+> 完整复核结果（IO4/10/11/14–18/21/39–42/45/46）已同步至 `AI/Design/PapillonNestV0_DesignSpec-2026-09-10.md` §0.4b。
+
+---
+
+## 11. 总线与地址速查
+
+| 总线 | 器件 | 地址/说明 |
+|------|------|-----------|
+| I2C0（GPIO10/11） | TP 触摸、PCF85063A RTC、ES8311、ES7210、TCA9554 | ES8311 I2C 地址 = **0x18** |
+| I2S | ES8311 + ES7210 + NS4150B | MCLK=IO2、BCK=IO48、LRCK=IO38、DIN=IO47、MIC_SD=IO39、PA_CTRL=**IO15** |
+| SPI/QSPI | W25Q128 Flash | 与 ESP32 内置 Flash 控制器复用 |
+| SDIO | TF-07 microSD | D0–D3 + SCK + CMD，10K 上拉 |
+| ADC | BAT_ADC | 分压 200K/100K，接 GPIO8 |
+
+---
+
+## 12. 结论（面向固件开发）
+
+- **ESP32-S3R8 + 16MB Flash** 是唯一主控，几乎所有外设（屏、触摸、SD、RTC、音频、IO 扩展）都挂在它上面。
+- **屏幕走 4 数据线 + 时钟/片选**（`SDA0–SDA3/SCK/CS`），触摸为 I2C。
+- **音频链路完整**：ES8311 编解码 + NS4150B 喇叭功放 + ES7210 四麦阵列(AEC)，均走 I2S + I2C(0x18)。
+- **IO10/11 是共享 I2C 总线**，同时服务触摸、RTC、音频编解码、麦克风阵列、IO 扩展器——多设备挂在同一条 I2C 上。
+- **IO19/20 保留给 USB 数据，勿占用**；IO33–IO37 为内部占用。
+- 电源域分 **VCC（主 3.3V）** 与 **A3V3（模拟 3.3V）**，音频/模拟电路走 A3V3，数字走 VCC。
+
+> 说明：本分析基于原理图文本与图形提取，器件具体引脚语义（如屏的 8bit/SPI 模式、音频采样率等）以 Waveshare 官方手册为准。
+>
+> # 2. 产品世界结构
+
+## 2.1 固定页面
+
+| 编号 | 页面 | 类型 | 核心功能 |
+|---|---|---|---|
+| 0 | BOOT | 开机流程 | 白蝶进入、节气元素、彩蝶飞出 |
+| 1 | TIME | 世界 | **只负责时间** |
+| 2 | COSMOS | 世界 | 星空 / 行星灯效选择，当前只控制 1 只 Butterfly |
+| 3 | NATURE | 世界 | 24 节气 / 72 候 / 自然生命状态 |
+| 4 | MUSIC | 世界 | Nest 播放音乐 |
+| 5 | RHYTHM | 世界 | 外界声音监听 + Beat + Butterfly 连接/数量/编号/共同律动 |

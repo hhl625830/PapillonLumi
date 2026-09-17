@@ -1,6 +1,6 @@
 # getFirmwareUrl 云函数 — OTA 固件分发
 
-> 设备端的 `CONFIG_PAPILLON_OTA_URL` 指向本云函数的 HTTP 触发地址（详见 ARCHITECTURE.md §4.7）。
+> 设备端的 `CONFIG_PAPILLON_OTA_URL` 指向本云函数的 HTTP 触发地址（详见 [`docs/architecture.md`](../../docs/architecture.md)）。
 > 设备在 OTA 阶段会调用本函数拿「云端最新版本」和「固件 HTTPS URL」，决定是否升级以及从哪里下载。
 
 ---
@@ -128,7 +128,7 @@ EOF
 # 6. 完成。下次有用户触发 OTA → 设备自动拿新版本
 ```
 
-> 💡 **可选自动化**：把 3-5 步写成 `tools/release.sh`，跑一行搞定。
+> 💡 **可选自动化**：把 3-5 步写成 `scripts/release.sh`，跑一行搞定。
 > 上传 bin 可以用 [云开发 CLI](https://developers.weixin.qq.com/miniprogram/dev/wxcloud/reference-cli/)：
 > ```bash
 > tcb storage upload build/papillon.bin -e <env-id> -p ota-firmware/

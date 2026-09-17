@@ -1,4 +1,4 @@
-// 由 tools/split-page.js 从 pages/index/index.js 拆出。方法体内的 this 指向 Page 实例。
+// 首页灯效方法模块。方法体内的 this 指向 Page 实例。
 
 const {
   COMMANDS,

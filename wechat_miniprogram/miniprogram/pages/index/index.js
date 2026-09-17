@@ -1,4 +1,4 @@
-// 模块级常量与纯函数已拆分到 miniprogram/utils/ 下（由 tools/split-index.js 生成）：
+// 首页模块级常量与纯函数位于 miniprogram/utils/：
 //   ble-protocol  协议/UUID/命令表/时序常量
 //   color         颜色数学与告警色
 //   led-scene     LED 几何、灯效帧计算、行星选项
@@ -49,7 +49,7 @@ const {
   colorWheelMarkerStyle
 } = require('../../utils/ui-control')
 
-// Page 的方法按职责拆分到 miniprogram/mixins/（由 tools/split-page.js 生成）：
+// Page 方法按职责拆分到 miniprogram/mixins/：
 //   page-ble   扫描 / 连接 / 发现 / 读写 / 状态包解析
 //   page-ota   OTA 全流程与重连兜底
 //   page-wifi  Wi-Fi 凭据下发
@@ -161,14 +161,14 @@ Page(Object.assign({
     return {
       title: 'PAPILLON 智能灯板 · 用手机控制你的蝴蝶灯',
       path: '/pages/index/index?from=share',
-      imageUrl: '/assets/papillon_board.png'
+      imageUrl: '/assets/papillon-board.png'
     }
   },
   onShareTimeline() {
     return {
       title: 'PAPILLON 智能灯板 · 蓝牙控制灯效与温湿度',
       query: 'from=timeline',
-      imageUrl: '/assets/papillon_board.png'
+      imageUrl: '/assets/papillon-board.png'
     }
   },
   track(event, data) {
@@ -315,7 +315,7 @@ Page(Object.assign({
   gotoPurchase() {
     this.track('purchase_entry_tap', { source: 'section_02' })
     wx.navigateTo({
-      url: '/pages/purchase/purchase',
+      url: '/pages/purchase/index',
       fail: () => {
         wx.showToast({ title: '购买页暂未开放', icon: 'none' })
       }

@@ -10,5 +10,8 @@ $RECYCLE.BIN/
 .TemporaryItems
 .Trashes
 
+# Local preview output
+preview/
+
 # Node.js
 node_modules/

@@ -1,7 +1,7 @@
 {
   "pages": [
     "pages/index/index",
-    "pages/purchase/purchase",
+    "pages/purchase/index",
     "pages/nest-provision/index"
   ],
   "window": {

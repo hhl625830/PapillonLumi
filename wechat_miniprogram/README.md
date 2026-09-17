@@ -1,323 +1,56 @@
-# PAPILLON 微信小程序 BLE 验证工具
+# PapillonLumi 智能蝴蝶
 
-日期：2026-08-21  
-阶段：阶段五，小程序真机调试验证
-更新：小程序界面优化，加入蝴蝶仿真、调色盘和 PAPILLON 光翼主题
+PapillonLumi 是“电子蝴蝶硬件 + 微信小程序”的 BLE 交互项目。
 
-## 1. 目标
+## 核心能力
 
-本小程序用于验证手机与蝴蝶板的 BLE 闭环。
+- 扫描、连接和管理电子蝴蝶。
+- 控制基础灯效、行星灯效、颜色和亮度。
+- 读取温湿度、设备信息和固件版本。
+- 执行温湿度校准。
+- 根据日出日落时间联动电子蝴蝶灯效。
+- 为电子蝴蝶执行 OTA 固件升级。
+- 通过独立页面为其他终端设备配置 Wi-Fi。
 
-验证目标：
-
-- 手机扫描并连接 `PAPILLON-xxxxxx`，其中 `xxxxxx` 来自芯片 MAC。
-- 支持同时连接多只蝴蝶，按当前选中或全部已就绪设备同步灯效。
-- 自动发现 PAPILLON Service、状态通知通道和命令写入通道。
-- 实时显示温度、湿度、灯效模式、亮度、当前 LED 编号和状态 flags。
-- 一键切换默认、全灭、白光、逐颗、彩虹和演示灯效。
-- 调整亮度。
-- 在小程序内显示蝴蝶板灯效仿真状态。
-- 通过调色盘选择颜色并下发到蝴蝶板。
-- 根据外部温湿度计的实测值写入校准偏移。
-- 同步设备里已保存的温湿度偏移。
-- 一键清零温湿度校准偏移。
-
-## 2. 导入方式
-
-在微信开发者工具中导入项目目录：
+## 目录
 
 ```text
-/Users/huhonglin/Documents/papillon_project/wechat_miniprogram
+miniprogram/       微信小程序运行代码
+cloudfunctions/    CloudBase 云函数
+docs/              架构和功能文档
+scripts/           项目校验脚本
 ```
 
-如果没有正式小程序 AppID，可先使用测试号或游客模式导入。
+详细说明：
 
-注意：
+- [软件架构](docs/architecture.md)
+- [功能梳理](docs/functional-overview.md)
+
+## 页面
+
+| 页面 | 路径 | 作用 |
+| --- | --- | --- |
+| 电子蝴蝶控制页 | `pages/index/index` | BLE 控制电子蝴蝶 |
+| 终端配网页 | `pages/nest-provision/index` | 通过 BLE 下发 Wi-Fi 凭据 |
+| 购买入口 | `pages/purchase/index` | 商品介绍占位页 |
+
+## 导入项目
+
+使用微信开发者工具导入项目根目录：
 
 ```text
-BLE 调试必须使用真机预览或真机调试。
-微信开发者工具模拟器无法完成真实 BLE 连接验证。
+/Users/huhonglin/Documents/PapillonLumi/wechat_miniprogram
 ```
 
-## 3. 固件协议
+项目小程序根目录为 `miniprogram/`，云函数根目录为 `cloudfunctions/`。
 
-设备名：
+## 本地检查
 
-```text
-PAPILLON-xxxxxx
+```bash
+node --check miniprogram/app.js
+node --check miniprogram/pages/index/index.js
+node --check miniprogram/pages/nest-provision/index.js
+node scripts/verify-split.js
 ```
 
-每只蝴蝶烧录同一份固件，广播名尾号自动取芯片 MAC；小程序内部仍按系统返回的 `deviceId` 区分连接和状态。
-
-Service UUID：
-
-```text
-9f7d0001-3d5a-4f6b-9f8d-8b6f3a2c0001
-```
-
-STATUS_NOTIFY UUID：
-
-```text
-9f7d0002-3d5a-4f6b-9f8d-8b6f3a2c0001
-```
-
-COMMAND_WRITE UUID：
-
-```text
-9f7d0003-3d5a-4f6b-9f8d-8b6f3a2c0001
-```
-
-状态包：
-
-```text
-v1 为 10 字节。
-v2 为 14 字节，Byte10-13 追加当前温度偏移和湿度偏移。
-v3 为 15 字节，Byte14 追加板载 2020 灯珠环境提示状态。
-小程序兼容 v1/v2，但只有 v3 能区分“环境超标”和“灯珠正在提示/快闪阶段”。
-```
-
-## 4. 页面功能
-
-首页包含以下区域：
-
-```text
-连接状态
-发现设备列表
-光翼仿真
-温湿度显示
-光翼控制
-调色盘和快捷色板
-亮度滑条
-设备状态
-按实测值校准
-清零校准
-刷新状态
-调试记录
-```
-
-UI 方向：
-
-```text
-参考移动端优秀 UI、Google Material 控件层级、WeUI 小程序原生习惯和 LED 控制器操作方式。
-最终视觉不套通用模板，采用 PAPILLON 自己的光翼主题：
-左翼珊瑚色、右翼薄荷色、深色实物板载仿真舞台，以及栖息/收翼/展翼/巡游/流彩/飞舞灯效命名。
-```
-
-设计系统文档：
-
-```text
-AI/Design/PapillonMiniProgramUIDesignSystem.md
-```
-
-## 5. 验证流程
-
-### Step 1：固件准备
-
-1. 烧录阶段四前的 BLE 固件。
-2. 打开串口。
-3. 复位蝴蝶板。
-
-期望：
-
-```text
-设备广播名为 PAPILLON-xxxxxx。
-默认灯效启动。
-串口持续输出温湿度和 BLE 状态。
-```
-
-### Step 2：小程序扫描
-
-1. 手机打开蓝牙。
-2. 微信开发者工具点击预览。
-3. 手机打开小程序。
-4. 点击“扫描 PAPILLON”。
-
-期望：
-
-```text
-发现设备列表出现 PAPILLON-xxxxxx。
-```
-
-### Step 3：连接和订阅
-
-1. 点击发现列表中的 `PAPILLON-xxxxxx`。
-2. 等待页面显示“已连接，可以调试”。
-
-期望：
-
-```text
-状态通知自动开启。
-页面调试记录出现 10 字节或 14 字节状态包。
-温度、湿度、模式、亮度开始刷新。
-```
-
-### Step 4：灯效控制
-
-依次点击：
-
-```text
-默认
-全灭
-白光
-逐颗
-彩虹
-演示
-颜色快捷按钮
-调色盘应用颜色
-```
-
-期望：
-
-```text
-蝴蝶板灯效随按钮变化。
-页面模式字段随状态包更新。
-逐颗模式下 A/B 当前 LED 编号变化。
-蝴蝶仿真区域跟随模式、当前编号、亮度和选中颜色变化。
-```
-
-### Step 5：亮度控制
-
-拖动亮度滑条。
-
-期望：
-
-```text
-灯效亮度发生变化。
-页面亮度值更新。
-串口收到 SET BRIGHTNESS 命令。
-```
-
-### Step 6：温湿度校准
-
-用可靠温湿度计记录实际值。
-
-操作：
-
-1. 等待页面温湿度稳定。
-2. 输入实际温度，点击“校准温度”。
-3. 输入实际湿度，点击“校准湿度”。
-4. 等待下一次状态刷新。
-
-期望：
-
-```text
-页面温湿度向实际值靠近。
-串口 offsets 字段显示对应偏移。
-小程序偏移状态显示“已从设备同步”。
-```
-
-注意：
-
-```text
-阶段五固件会把偏移保存到 NVS。
-断电重启后，小程序连接并收到 v2 状态包后会同步当前偏移。
-```
-
-## 6. 通过标准
-
-阶段四/阶段五通过标准：
-
-```text
-小程序能扫描到 PAPILLON-xxxxxx。
-小程序能连接 PAPILLON-xxxxxx。
-小程序能开启 STATUS_NOTIFY。
-小程序能解析 10/14/15 字节状态包。
-小程序能显示温湿度和灯效状态。
-小程序按钮能改变蝴蝶灯效。
-小程序亮度滑条有效。
-小程序能写入温湿度校准偏移。
-小程序能同步并清零设备保存的温湿度偏移。
-小程序能在蝴蝶仿真区域显示 24 颗 WS2812 的当前状态。
-小程序调色盘能选择颜色，并通过 `05 RR GG BB` 下发。
-```
-
-## 7. 蝴蝶仿真说明
-
-仿真背景图：
-
-```text
-miniprogram/assets/papillon_board.png
-```
-
-LED 点位来源：
-
-```text
-Hardware/PCB/papillonv100.htm
-Hardware/BOM/Papillon_c3_fpc_v1gerbers260727.zip/place_txt.txt
-Hardware/BOM/Papillon_c3_fpc_v1gerbers260727.zip/TOP.art
-```
-
-说明：
-
-```text
-A 侧对应 GPIO3 链路，从 U2 开始，共 12 颗。
-B 侧对应 GPIO4 链路，从 U1 开始，共 12 颗。
-坐标按 Gerber 外框和图片显示方向换算，已修正 PCB Y 方向映射。
-仿真点使用透明背景的 WS2812C-2020 实物灯珠图标，并在灯珠中心叠加发光颜色。
-小程序状态包目前只上报模式、亮度和当前扫描编号，不上报每颗 LED 的真实 RGB。
-因此全亮、逐颗、彩虹、演示、默认模式在页面中按本地规则近似仿真。
-```
-
-## 8. 常见问题
-
-### 扫描不到设备
-
-检查：
-
-```text
-手机蓝牙是否打开。
-蝴蝶板是否已复位并正在广播。
-是否有其他 BLE 工具占用连接。
-手机是否授予微信蓝牙权限。
-```
-
-### 能连接但没有数据
-
-检查：
-
-```text
-固件 UUID 是否与本文一致。
-STATUS_NOTIFY 是否开启成功。
-串口是否出现 status notify enabled。
-```
-
-### 命令写入成功但灯效不变
-
-检查：
-
-```text
-COMMAND_WRITE UUID 是否正确。
-串口是否出现 command received。
-当前固件是否为阶段四前的 BLE 命令版固件。
-```
-
-### 灯效能控制，但温度校准发送失败
-
-这通常说明 BLE 连接和 `COMMAND_WRITE` 通道是通的，问题集中在 `0A LL HH` 校准命令。
-
-检查：
-
-```text
-调试记录里温度校准失败后的 HEX 和 code。
-串口是否出现 command received: 0x0a。
-串口是否出现 command SET TEMPERATURE OFFSET。
-当前板子是否已经烧录包含 0A/0B 校准命令的固件。
-```
-
-判断：
-
-```text
-如果灯效命令成功，但 0A 失败且串口没有 command received: 0x0a，
-优先重新构建并烧录最新固件。
-```
-
-### 断电后偏移没有恢复
-
-检查：
-
-```text
-当前固件是否已经烧录阶段五版本。
-串口启动时是否出现 calibration offsets loaded。
-小程序状态包是否为 v2，长度是否为 14 字节。
-小程序偏移状态是否显示“已从设备同步”。
-```
+BLE、定位授权、手机 Wi-Fi 读取和 OTA 必须使用真机或微信开发者工具真机调试。

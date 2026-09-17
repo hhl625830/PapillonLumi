@@ -1,4 +1,4 @@
-// 由 tools/split-page.js 从 pages/index/index.js 拆出。方法体内的 this 指向 Page 实例。
+// 首页 BLE 方法模块。方法体内的 this 指向 Page 实例。
 
 const {
   ACK_STATUS_TEXT,
@@ -230,6 +230,25 @@ module.exports = {
       }
       changed = true
     })
+
+    // OTA 扫描定位（page-ota.startOtaDiscoveryFallback）：升级中途设备重置换址后，
+    // 按**名字**把它找回来。必须放在 changed 判空之前 —— 命中那台设备时若它的
+    // deviceId 与旧的一致，就没有"新设备"可言，changed 为假会直接把命中丢掉。
+    if (this._otaResolveId) {
+      const hit = foundDevices.find(device => {
+        if (!device.deviceId) {
+          return false
+        }
+        if (device.deviceId === this._otaResolveId) {
+          return true
+        }
+        const foundName = device.name || device.localName || ''
+        return !!this._otaResolveName && foundName === this._otaResolveName
+      })
+      if (hit) {
+        this.resolveOtaReconnect(hit.deviceId)
+      }
+    }
 
     if (!changed) {
       return

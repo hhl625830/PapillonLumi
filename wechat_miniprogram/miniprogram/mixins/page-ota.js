@@ -1,4 +1,4 @@
-// 由 tools/split-page.js 从 pages/index/index.js 拆出。方法体内的 this 指向 Page 实例。
+// 首页 OTA 方法模块。方法体内的 this 指向 Page 实例。
 
 const {
   LATEST_FIRMWARE_CACHE_MS,
@@ -51,6 +51,8 @@ module.exports = {
     target.otaDisconnected = false
     // 记录升级前的固件版本，升级后重连读到新版本即可判定成功
     target.otaBaselineFwCode = target.fwVersionCode || 0
+    // 新一轮升级重置扫描定位的"已用过"标记：上一轮用掉了，这一轮还得能用
+    this._otaResolveTried = false
     this.syncSessionsToView(sessions, deviceId, {
       pendingCommand: 'ota',
       lightSyncState: 'syncing',
@@ -157,6 +159,11 @@ module.exports = {
       if (failedAttempts >= OTA_RESCAN_AFTER_FAILS && !this._otaResolveId && !this._otaResolveTried) {
         this.startOtaDiscoveryFallback(deviceId)
       }
+      // 扫描定位进行中不再并发直连：发现过程本身占着射频，此时 createBLEConnection
+      // 在 iOS 上大概率失败，还会和发现抢同一份回调，白耗一次 8s 超时。
+      if (this._otaResolveId) {
+        return
+      }
       this._otaConnectInflight = true
       wx.createBLEConnection({
         deviceId,
@@ -186,6 +193,9 @@ module.exports = {
     }
     this._otaResolveId = deviceId
     this._otaResolveName = session.name || ''
+    // 一次升级最多只走一轮扫描定位：扫描占射频、还会往会话列表里加行，
+    // 反复来回扫没有收益 —— 地址真变了必然在某一轮命中，没变则直连迟早成功。
+    this._otaResolveTried = true
     this.addLog('原设备标识连不上（可能重启后换址），开始扫描定位…')
 
     wx.offBluetoothDeviceFound()
@@ -235,7 +245,8 @@ module.exports = {
     if (foundId !== fromId) {
       const to = sessions[foundId] || createDeviceSession({ deviceId: foundId, name: from.name })
       // 只搬 OTA 相关的字段：连上后要能接着判"版本换没换"、进度条要接着走。
-      // 旧会话置 otaBusy=false —— 两个定时器和重连循环都以此判断"还在不在升级"。
+      // （旧会话本轮末会被整条删掉，这里顺手把它清干净，避免删除前后有代码
+      //   读到 still-otaBusy 的旧会话。）
       ;['otaBusy', 'otaState', 'otaProgress', 'otaProgressTitle', 'otaProgressDetail',
         'otaProgressFillClass', 'otaBaselineFwCode', 'otaBaselineVersion', 'otaDisconnected',
         'otaCapable'].forEach(key => {
@@ -245,7 +256,10 @@ module.exports = {
         }
       })
       sessions[foundId] = to
-      sessions[fromId] = from
+      // 旧标识整条删掉，不留 from 这一行：它连不上（已经失败 ≥5 次）、又和
+      // 新标识是同一台物理设备，留着只会在扫描列表里多出一条永远离线的幽灵设备。
+      // 顺带让旧 id 的秒表/重连循环自然失效（两者都以 sessions[id] 存在为前提）。
+      delete sessions[fromId]
       this.addLog(`设备换址：${from.name} → 新标识，已接管升级进度`)
     }
     this.syncSessionsToView(sessions, foundId)

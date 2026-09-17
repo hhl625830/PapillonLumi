@@ -1,9 +1,9 @@
 {
-  "description": "PAPILLON BLE verification mini program",
+  "description": "PapillonLumi smart butterfly and terminal provisioning mini program",
   "miniprogramRoot": "miniprogram/",
   "cloudfunctionRoot": "cloudfunctions/",
   "cloud": true,
-  "projectname": "papillon-ble",
+  "projectname": "papillonlumi-smart-butterfly",
   "appid": "wxa9e73e3802d80ca7",
   "setting": {
     "urlCheck": false,
