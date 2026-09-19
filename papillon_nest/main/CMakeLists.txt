@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "app_main.c"
         "nest_audio.c"
+        "nest_audio_source.c"
         "nest_ble_central.c"
         "nest_device_store.c"
         "nest_effect.c"

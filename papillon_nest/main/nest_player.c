@@ -21,7 +21,7 @@
 #include "freertos/task.h"
 
 #include "mp3dec.h"
-#include "nest_audio.h"
+#include "nest_audio_source.h"
 #include "nest_music_profile.h"
 #include "nest_sd.h"
 
@@ -217,7 +217,7 @@ static bool play_mp3(FILE *f, size_t index)
                 /* Pause: park the audio path and block for the next command. */
                 uint32_t pos = out_rate ? (uint32_t)(frames_played / out_rate) : 0;
                 set_state(NEST_PLAYER_STATE_PAUSED, index, pos, s_player.dur_s);
-                (void)nest_audio_stop();
+                (void)nest_audio_source_close(NEST_AUDIO_SOURCE_SD);
                 audio_on = false;
 
                 if (!pop_cmd(&msg, portMAX_DELAY)) {
@@ -286,7 +286,7 @@ static bool play_mp3(FILE *f, size_t index)
 
         if (info.samprate != (int)out_rate || !audio_on) {
             out_rate = (uint32_t)info.samprate;
-            if (nest_audio_start(out_rate) != ESP_OK) {
+            if (nest_audio_source_open(NEST_AUDIO_SOURCE_SD, out_rate) != ESP_OK) {
                 ESP_LOGE(TAG, "audio start @ %uHz failed", (unsigned)out_rate);
                 advance = false;
                 goto out;
@@ -309,7 +309,7 @@ static bool play_mp3(FILE *f, size_t index)
             samples *= 2;
         }
 
-        if (nest_audio_write(pcm, samples / 2) != ESP_OK) {
+        if (nest_audio_source_write(NEST_AUDIO_SOURCE_SD, pcm, samples / 2) != ESP_OK) {
             ESP_LOGW(TAG, "audio write failed, stopping track");
             advance = false;
             goto out;
@@ -322,7 +322,7 @@ static bool play_mp3(FILE *f, size_t index)
 
 out:
     if (audio_on) {
-        (void)nest_audio_stop();
+        (void)nest_audio_source_close(NEST_AUDIO_SOURCE_SD);
     }
     heap_caps_free(input);
     heap_caps_free(pcm);
@@ -409,7 +409,7 @@ static bool play_wav(FILE *f, size_t index)
         return true;
     }
 
-    if (nest_audio_start(info.sample_rate) != ESP_OK) {
+    if (nest_audio_source_open(NEST_AUDIO_SOURCE_SD, info.sample_rate) != ESP_OK) {
         heap_caps_free(pcm);
         return false;
     }
@@ -439,7 +439,7 @@ static bool play_wav(FILE *f, size_t index)
             case NEST_PLAYER_CMD_TOGGLE: {
                 set_state(NEST_PLAYER_STATE_PAUSED, index,
                           (uint32_t)(frames_played / info.sample_rate), s_player.dur_s);
-                (void)nest_audio_stop();
+                (void)nest_audio_source_close(NEST_AUDIO_SOURCE_SD);
 
                 if (!pop_cmd(&msg, portMAX_DELAY) || msg.cmd != NEST_PLAYER_CMD_TOGGLE) {
                     if (msg.cmd == NEST_PLAYER_CMD_PLAY_INDEX) {
@@ -449,7 +449,7 @@ static bool play_wav(FILE *f, size_t index)
                     goto out;
                 }
                 /* Resume with the same track. */
-                (void)nest_audio_start(info.sample_rate);
+                (void)nest_audio_source_open(NEST_AUDIO_SOURCE_SD, info.sample_rate);
                 set_state(NEST_PLAYER_STATE_PLAYING, index,
                           (uint32_t)(frames_played / info.sample_rate), s_player.dur_s);
                 break;
@@ -477,7 +477,7 @@ static bool play_wav(FILE *f, size_t index)
             samples -= samples % 2;
         }
 
-        if (nest_audio_write(pcm, samples / 2) != ESP_OK) {
+        if (nest_audio_source_write(NEST_AUDIO_SOURCE_SD, pcm, samples / 2) != ESP_OK) {
             advance = false;
             goto out;
         }
@@ -488,7 +488,7 @@ static bool play_wav(FILE *f, size_t index)
     }
 
 out:
-    (void)nest_audio_stop();
+    (void)nest_audio_source_close(NEST_AUDIO_SOURCE_SD);
     heap_caps_free(pcm);
     return advance;
 }

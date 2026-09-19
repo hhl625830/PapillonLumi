@@ -19,6 +19,7 @@
 #include "nest_radio.h"
 #include "nest_sd.h"
 #include "nest_audio.h"
+#include "nest_audio_source.h"
 #include "nest_time.h"
 #include "nest_touch.h"
 #include "nest_ui.h"
@@ -47,6 +48,10 @@ static bool s_brightness_dragging;
 static bool s_hue_dragging;
 static bool s_swipe_active;
 static nest_wifi_state_t s_last_wifi_state = NEST_WIFI_STATE_DISABLED;
+/* Last world the audio policy has been reconciled against - see the loop. This
+ * is why entering MUSIC is detected as an edge rather than as a poll: asking for
+ * the SD source on every 5 ms tick would keep re-posting the same request. */
+static nest_page_t s_last_page = NEST_PAGE_TIME;
 static QueueHandle_t s_touch_queue;
 static lv_timer_t *s_touch_dispatch_timer;
 
@@ -392,6 +397,7 @@ void app_main(void)
     /* Page manager adopts whatever world nest_ui came up on, then owns every
      * subsequent switch. */
     nest_page_manager_init();
+    s_last_page = nest_page_manager_get_page();
 
     /* Wi-Fi first: it owns netif/event loop and powers ESP-NOW + SNTP. */
     esp_err_t wifi_ret = nest_wifi_init();
@@ -432,7 +438,13 @@ void app_main(void)
     }
 
     /* Audio path: ES8311 DAC + I2S + TF card, then the decode task.
-     * M1 verification: first SD track starts playing on boot. */
+     *
+     * T09/G08: no autoplay. This used to call nest_player_play_index(0) right
+     * here, unconditionally, which handed the SD source the output path before
+     * anybody asked for it and left app_main holding policy it cannot see. Now
+     * ownership starts at OFF and is granted when MUSIC asks for it (see the
+     * loop below); playback itself starts from the MUSIC play control, which on
+     * an idle player means "play the current track". */
     esp_err_t audio_ret = nest_audio_init();
     if (audio_ret != ESP_OK) {
         ESP_LOGW(TAG, "audio init failed: %s; speaker stays off", esp_err_to_name(audio_ret));
@@ -442,11 +454,18 @@ void app_main(void)
         ESP_LOGW(TAG, "SD card init failed: %s; music page keeps demo visuals",
                  esp_err_to_name(sd_ret));
     } else if (audio_ret == ESP_OK) {
+        /* The arbiter must exist before the decode task: the player's very first
+         * open resolves against this module's ownership word, and without it the
+         * player would see "not ready" rather than "no grant". */
+        esp_err_t arbiter_ret = nest_audio_source_init();
+        if (arbiter_ret != ESP_OK) {
+            ESP_LOGW(TAG, "audio arbiter failed: %s; no source can be granted",
+                     esp_err_to_name(arbiter_ret));
+        }
         esp_err_t player_ret = nest_player_init();
         if (player_ret == ESP_OK && nest_player_get_track_count() > 0) {
-            ESP_LOGI(TAG, "SD ready with %u track(s), starting playback",
+            ESP_LOGI(TAG, "SD ready with %u track(s); output path stays unclaimed until MUSIC",
                      (unsigned)nest_player_get_track_count());
-            nest_player_play_index(0);
         } else if (player_ret != ESP_OK) {
             ESP_LOGW(TAG, "player init failed: %s", esp_err_to_name(player_ret));
         } else {
@@ -475,6 +494,30 @@ void app_main(void)
             s_last_wifi_state = wifi_state;
             nest_ui_update_wifi_state(wifi_state == NEST_WIFI_STATE_CONNECTED);
             ESP_LOGI(TAG, "Wi-Fi state: %d", (int)wifi_state);
+        }
+
+        /* Audio source policy (T09/G08). This is the only place outside the
+         * arbiter that decides who may own the output path, and it is edge
+         * triggered - asking every 5 ms would just re-post the same request.
+         *
+         * Leaving MUSIC deliberately releases nothing: the manual requires
+         * playback to continue across TIME / COSMOS / NATURE, so there is no
+         * request(OFF) here and SD is never taken back once granted. Releasing
+         * it waits for IG15's source toggle, which needs a control that does not
+         * exist yet.
+         *
+         * request() only posts to the arbiter's queue - no codec access - so the
+         * ~40 ms stop that a real switch costs never lands on this loop. */
+        nest_page_t page = nest_page_manager_get_page();
+        if (page != s_last_page) {
+            ESP_LOGI(TAG, "world %s -> %s", nest_page_name(s_last_page), nest_page_name(page));
+            s_last_page = page;
+            if (page == NEST_PAGE_MUSIC) {
+                esp_err_t src_ret = NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_SD);
+                if (src_ret != ESP_OK) {
+                    ESP_LOGW(TAG, "MUSIC could not claim SD audio: %s", esp_err_to_name(src_ret));
+                }
+            }
         }
 
         /* BLE provisioning channel. Runs here, not in the NimBLE callback:
