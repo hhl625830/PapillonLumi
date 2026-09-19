@@ -3,7 +3,7 @@
  *
  * Hardware (ESP32-S3-Touch-LCD-1.85C V2):
  *   I2S: MCK=GPIO2, BCK=GPIO48, WS=GPIO38, DOUT=GPIO47, DIN=GPIO39 (unused)
- *   ES8311 DAC: I2C 0x18 on the shared bus (GPIO11/GPIO10, owned by nest_lcd)
+ *   ES8311 DAC: I2C 0x18 on the shared bus (GPIO11/GPIO10, owned by nest_i2c)
  *   PA (NS4150B): enable GPIO15, active high
  *
  * The ES8311 register sequence is ported from espressif/esp_codec_dev v1.5.11
@@ -23,7 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#include "nest_lcd.h"
+#include "nest_i2c.h"
 
 static const char *TAG = "nest_audio";
 
@@ -31,6 +31,11 @@ static const char *TAG = "nest_audio";
 #define NEST_AUDIO_I2S_BCK GPIO_NUM_48
 #define NEST_AUDIO_I2S_WS GPIO_NUM_38
 #define NEST_AUDIO_I2S_DOUT GPIO_NUM_47
+/* ⚠ H1 未闭合，此值可疑。原理图（DesignSpec §0.4b）标 IO39 为 `MIC_SD`——麦克风
+ * 阵列的使能脚，不是 I2S 数据脚；录音数据入 ESP32 的网络是 `NLI2S0DINNLIO47`。
+ * 而 IO47 这里又被用作播放 DOUT，两者方向冲突，必须由实测裁定（见
+ * docs/PLAN/H1_H2_硬件门禁结论_2026-09-19.md 第 2 节判定动作）。
+ * 当前 RX 未启用，故该引脚暂不影响播放；T10 开工前必须先解决。 */
 #define NEST_AUDIO_I2S_DIN GPIO_NUM_39
 
 #define NEST_AUDIO_PA_PIN GPIO_NUM_15
@@ -117,12 +122,12 @@ static nest_audio_state_t s_audio;
 
 static esp_err_t es_write(uint8_t reg, uint8_t value)
 {
-    return nest_lcd_i2c_write_reg(NEST_AUDIO_ES8311_ADDR, reg, &value, 1);
+    return nest_i2c_write_reg(NEST_I2C_BUS_MAIN, NEST_AUDIO_ES8311_ADDR, reg, &value, 1);
 }
 
 static esp_err_t es_read(uint8_t reg, uint8_t *value)
 {
-    return nest_lcd_i2c_read_reg(NEST_AUDIO_ES8311_ADDR, reg, value, 1);
+    return nest_i2c_read_reg(NEST_I2C_BUS_MAIN, NEST_AUDIO_ES8311_ADDR, reg, value, 1);
 }
 
 static const es8311_coeff_t *find_coeff(uint32_t rate)

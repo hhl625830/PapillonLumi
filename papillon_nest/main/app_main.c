@@ -20,6 +20,7 @@
 #include "nest_sd.h"
 #include "nest_audio.h"
 #include "nest_audio_source.h"
+#include "nest_i2c.h"
 #include "nest_time.h"
 #include "nest_touch.h"
 #include "nest_ui.h"
@@ -392,6 +393,9 @@ void app_main(void)
     ESP_LOGI(TAG, "Papillon Nest V0 prototype start");
 
     nest_device_store_init();
+    /* I2C first: the LCD, RTC, codec and touch controller all hang off buses
+     * owned by nest_i2c, so it must exist before any of them initialise. */
+    ESP_ERROR_CHECK(nest_i2c_init());
     ESP_ERROR_CHECK(nest_lcd_init());
     nest_ui_init();
     /* Page manager adopts whatever world nest_ui came up on, then owns every

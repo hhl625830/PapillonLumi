@@ -6,7 +6,7 @@
 #include "esp_check.h"
 #include "esp_bit_defs.h"
 #include "esp_log.h"
-#include "nest_lcd.h"
+#include "nest_i2c.h"
 
 #define NEST_RTC_PCF85063_ADDR 0x51
 #define NEST_RTC_CTRL_1_ADDR 0x00
@@ -38,7 +38,7 @@ static bool valid_tm(const struct tm *timeinfo)
 esp_err_t nest_rtc_init(void)
 {
     uint8_t value = NEST_RTC_CTRL_1_CAP_SEL;
-    esp_err_t ret = nest_lcd_i2c_write_reg(NEST_RTC_PCF85063_ADDR, NEST_RTC_CTRL_1_ADDR, &value, 1);
+    esp_err_t ret = nest_i2c_write_reg(NEST_I2C_BUS_MAIN, NEST_RTC_PCF85063_ADDR, NEST_RTC_CTRL_1_ADDR, &value, 1);
     s_available = ret == ESP_OK;
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "PCF85063 RTC ready");
@@ -60,7 +60,7 @@ esp_err_t nest_rtc_get_time(time_t *now)
     }
 
     uint8_t data[7] = { 0 };
-    ESP_RETURN_ON_ERROR(nest_lcd_i2c_read_reg(NEST_RTC_PCF85063_ADDR, NEST_RTC_SECOND_ADDR, data, sizeof(data)), TAG,
+    ESP_RETURN_ON_ERROR(nest_i2c_read_reg(NEST_I2C_BUS_MAIN, NEST_RTC_PCF85063_ADDR, NEST_RTC_SECOND_ADDR, data, sizeof(data)), TAG,
                         "read PCF85063 time failed");
 
     struct tm timeinfo = {
@@ -109,7 +109,7 @@ esp_err_t nest_rtc_set_time(time_t now)
         dec_to_bcd(year - NEST_RTC_BASE_YEAR),
     };
 
-    ESP_RETURN_ON_ERROR(nest_lcd_i2c_write_reg(NEST_RTC_PCF85063_ADDR, NEST_RTC_SECOND_ADDR, data, sizeof(data)), TAG,
+    ESP_RETURN_ON_ERROR(nest_i2c_write_reg(NEST_I2C_BUS_MAIN, NEST_RTC_PCF85063_ADDR, NEST_RTC_SECOND_ADDR, data, sizeof(data)), TAG,
                         "write PCF85063 time failed");
     s_available = true;
     return ESP_OK;

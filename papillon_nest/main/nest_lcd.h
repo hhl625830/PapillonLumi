@@ -21,8 +21,6 @@ bool nest_lcd_lock(uint32_t timeout_ms);
 void nest_lcd_unlock(void);
 lv_display_t *nest_lcd_display(void);
 esp_err_t nest_lcd_set_touch_reset(bool level);
-esp_err_t nest_lcd_i2c_write_reg(uint8_t device_addr, uint8_t reg_addr, const uint8_t *data, size_t data_len);
-esp_err_t nest_lcd_i2c_read_reg(uint8_t device_addr, uint8_t reg_addr, uint8_t *data, size_t data_len);
 
 #ifdef __cplusplus
 }

@@ -8,6 +8,7 @@
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "nest_i2c.h"
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_check.h"
@@ -43,9 +44,6 @@
 #define NEST_LCD_PIN_CS GPIO_NUM_21
 #define NEST_LCD_PIN_BACKLIGHT GPIO_NUM_5
 
-#define NEST_I2C_PORT I2C_NUM_0
-#define NEST_I2C_SCL GPIO_NUM_10
-#define NEST_I2C_SDA GPIO_NUM_11
 #define NEST_I2C_FREQ_HZ 400000
 #define NEST_TCA9554_ADDR 0x20
 #define NEST_TCA9554_INPUT_REG 0x00
@@ -74,7 +72,6 @@ static const char *TAG = "nest_lcd";
 
 static esp_lcd_panel_handle_t s_panel;
 static esp_lcd_panel_io_handle_t s_panel_io;
-static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_tca9554;
 static lv_display_t *s_display;
 /* Recursive on purpose: touch handling now runs inside the LVGL task (already
@@ -291,25 +288,13 @@ static esp_err_t tca9554_set_bits(uint8_t mask, bool level)
 
 static esp_err_t init_i2c_and_expander(void)
 {
-    i2c_master_bus_config_t bus_config = {
-        .i2c_port = NEST_I2C_PORT,
-        .sda_io_num = NEST_I2C_SDA,
-        .scl_io_num = NEST_I2C_SCL,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags = {
-            .enable_internal_pullup = true,
-        },
-    };
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_config, &s_i2c_bus), TAG, "create I2C bus failed");
+    /* The bus no longer belongs here - see nest_i2c. The LCD is just one of
+     * three devices on it (TCA9554 / PCF85063 / ES8311). */
+    ESP_RETURN_ON_ERROR(nest_i2c_init(), TAG, "shared I2C bus unavailable");
 
-    i2c_device_config_t dev_config = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = NEST_TCA9554_ADDR,
-        .scl_speed_hz = NEST_I2C_FREQ_HZ,
-    };
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c_bus, &dev_config, &s_tca9554), TAG,
-                        "add TCA9554 failed");
+    ESP_RETURN_ON_ERROR(nest_i2c_add_device(NEST_I2C_BUS_MAIN, NEST_TCA9554_ADDR, NEST_I2C_FREQ_HZ,
+                                           &s_tca9554),
+                        TAG, "add TCA9554 failed");
     ESP_RETURN_ON_ERROR(tca9554_write_reg(NEST_TCA9554_CONFIG_REG, 0x00), TAG, "configure TCA9554 failed");
     return ESP_OK;
 }
@@ -586,59 +571,4 @@ esp_err_t nest_lcd_set_touch_reset(bool level)
         return ESP_ERR_INVALID_STATE;
     }
     return tca9554_set_bits(NEST_TCA9554_EXIO_TOUCH_RST, level);
-}
-
-esp_err_t nest_lcd_i2c_write_reg(uint8_t device_addr, uint8_t reg_addr, const uint8_t *data, size_t data_len)
-{
-    if (!s_i2c_bus || (!data && data_len > 0)) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    i2c_master_dev_handle_t device = NULL;
-    i2c_device_config_t dev_config = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = device_addr,
-        .scl_speed_hz = NEST_I2C_FREQ_HZ,
-    };
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c_bus, &dev_config, &device), TAG, "add I2C device failed");
-
-    uint8_t payload[16];
-    esp_err_t ret = ESP_OK;
-    ESP_GOTO_ON_FALSE(data_len + 1 <= sizeof(payload), ESP_ERR_INVALID_SIZE, cleanup, TAG,
-                      "I2C write payload too large");
-    payload[0] = reg_addr;
-    if (data_len > 0) {
-        memcpy(&payload[1], data, data_len);
-    }
-
-    ret = i2c_master_transmit(device, payload, data_len + 1, 1000);
-
-cleanup:
-    esp_err_t rm_ret = i2c_master_bus_rm_device(device);
-    if (ret == ESP_OK && rm_ret != ESP_OK) {
-        ret = rm_ret;
-    }
-    return ret;
-}
-
-esp_err_t nest_lcd_i2c_read_reg(uint8_t device_addr, uint8_t reg_addr, uint8_t *data, size_t data_len)
-{
-    if (!s_i2c_bus || !data || data_len == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    i2c_master_dev_handle_t device = NULL;
-    i2c_device_config_t dev_config = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = device_addr,
-        .scl_speed_hz = NEST_I2C_FREQ_HZ,
-    };
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c_bus, &dev_config, &device), TAG, "add I2C device failed");
-
-    esp_err_t ret = i2c_master_transmit_receive(device, &reg_addr, 1, data, data_len, 1000);
-    esp_err_t rm_ret = i2c_master_bus_rm_device(device);
-    if (ret == ESP_OK && rm_ret != ESP_OK) {
-        ret = rm_ret;
-    }
-    return ret;
 }

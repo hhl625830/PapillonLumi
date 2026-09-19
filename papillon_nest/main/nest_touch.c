@@ -3,17 +3,14 @@
 #include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/i2c_master.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nest_i2c.h"
 #include "nest_lcd.h"
 
-#define NEST_TOUCH_I2C_PORT I2C_NUM_1
-#define NEST_TOUCH_PIN_SDA GPIO_NUM_1
-#define NEST_TOUCH_PIN_SCL GPIO_NUM_3
 #define NEST_TOUCH_PIN_INT GPIO_NUM_4
 #define NEST_TOUCH_I2C_FREQ_HZ 400000
 #define NEST_TOUCH_ADDR 0x15
@@ -41,7 +38,6 @@
 
 static const char *TAG = "nest_touch";
 
-static i2c_master_bus_handle_t s_touch_bus;
 static i2c_master_dev_handle_t s_touch_dev;
 static volatile bool s_touch_irq;
 static bool s_ready;
@@ -221,25 +217,12 @@ esp_err_t nest_touch_init(void)
         return ESP_OK;
     }
 
-    i2c_master_bus_config_t bus_config = {
-        .i2c_port = NEST_TOUCH_I2C_PORT,
-        .sda_io_num = NEST_TOUCH_PIN_SDA,
-        .scl_io_num = NEST_TOUCH_PIN_SCL,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags = {
-            .enable_internal_pullup = true,
-        },
-    };
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_config, &s_touch_bus), TAG, "create touch I2C bus failed");
-
-    i2c_device_config_t dev_config = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = NEST_TOUCH_ADDR,
-        .scl_speed_hz = NEST_TOUCH_I2C_FREQ_HZ,
-    };
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_touch_bus, &dev_config, &s_touch_dev), TAG,
-                        "add CST816 failed");
+    /* The touch controller sits on its own port (I2C_NUM_1) - see nest_i2c for
+     * why that bus is modelled separately from the shared one. */
+    ESP_RETURN_ON_ERROR(nest_i2c_init(), TAG, "I2C bus unavailable");
+    ESP_RETURN_ON_ERROR(nest_i2c_add_device(NEST_I2C_BUS_TOUCH, NEST_TOUCH_ADDR,
+                                            NEST_TOUCH_I2C_FREQ_HZ, &s_touch_dev),
+                        TAG, "add CST816 failed");
 
     ESP_RETURN_ON_ERROR(nest_lcd_set_touch_reset(false), TAG, "touch reset low failed");
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -279,8 +262,9 @@ esp_err_t nest_touch_init(void)
     }
 
     s_ready = true;
-    ESP_LOGI(TAG, "CST816 touch ready on SDA=%d SCL=%d INT=%d with raw polling", NEST_TOUCH_PIN_SDA, NEST_TOUCH_PIN_SCL,
-             NEST_TOUCH_PIN_INT);
+    /* SDA/SCL are no longer printed here: the port and pins belong to nest_i2c,
+     * which logs them once at init. */
+    ESP_LOGI(TAG, "CST816 touch ready on INT=%d with raw polling", NEST_TOUCH_PIN_INT);
     return ESP_OK;
 }
 
