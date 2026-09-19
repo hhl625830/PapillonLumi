@@ -548,18 +548,18 @@ typedef struct {
 | **验收标准** | ① 仲裁器提供 `request(OFF/SD/MIC)`，两段式切换（先全 OFF 再 ON 目标）；② `app_main` 中零 `nest_player_play_index()` 无条件调用；③ `MUSIC → TIME/COSMOS/NATURE` 时 SD 继续播放；④ MIC 侧因 H1/H2 未核验，**只留接口不做实现**，并用编译期守卫禁止 `AUDIO_MIC` 被请求 |
 | **复杂度** | **M** |
 | **可并行** | 是（与 T04/T07/T08 文件不冲突） |
-| **被 H 项阻塞** | **SD 侧不被阻塞；MIC 侧被 H1+H2 阻塞**（MIC 实现不得开工） |
+| **被 H 项阻塞** | **SD 侧不被阻塞（已完成，见 `ec2da3e`）；MIC 侧被 H1 阻塞**（MIC 实现不得开工；H2 已降级，见 `H1_H2_硬件门禁结论_2026-09-19.md`） |
 
 | 任务 | T10 |
 |---|---|
 | **标题** | `nest_beat` 骨架 + `nest_audio` I2S RX（G09） |
 | **目标** | 打通 `ES7210 → I2S RX → PCM → nest_beat` |
 | **涉及文件** | 新建 `main/nest_beat.c/.h`、改 `main/nest_audio.c/.h`（补 RX）、改 `main/CMakeLists.txt` |
-| **前置依赖** | **⛔ H1 与 H2 必须先由原理图确认**（硬门禁）+ T09 |
+| **前置依赖** | **⛔ H1 必须先由原理图 + 实测确认**（硬门禁）+ T09。**H2 已降级**：默认 Standard I2S 16 kHz/16 bit/mono，不再阻塞 |
 | **验收标准** | ① H1/H2 有书面确认结论；② `nest_audio` 能稳定拿到 PCM；③ `nest_beat` 严格按手册 §14 十条边界留接口，**先不做算法调参**；④ 采样任务独立（`esp_timer` + 专用 task），**不得**挂到 `nest_player` 的 `music_sync_task` 上 |
 | **复杂度** | **L** |
 | **可并行** | 否（被门禁卡住） |
-| **被 H 项阻塞** | **⛔ H1 + H2（硬门禁，未核验禁止 Coding）** |
+| **被 H 项阻塞** | **⛔ H1（硬门禁，未核验禁止 Coding）**；H2 已降级为选型决策，不阻塞 |
 
 | 任务 | T11 |
 |---|---|
@@ -570,7 +570,7 @@ typedef struct {
 | **验收标准** | ① 五个技术状态可观测（串口或屏幕）；② 1 蝶走 BLE、2–9 蝶走 ESP-NOW；③ 编号 01–09；④ HOLD 3 秒回 MUSIC、MIC OFF、Beat OFF、SD 续播；⑤ **视觉参数属 H4，另行验收**，本任务不做视觉调参 |
 | **复杂度** | **L** |
 | **可并行** | 否 |
-| **被 H 项阻塞** | **⛔ H1 + H2（继承 T10）+ H3（加入流程 UI 细节）+ H4（视觉参数）** |
+| **被 H 项阻塞** | **⛔ H1（继承 T10）+ H3（加入流程 UI 细节）+ H4（视觉参数）**；H2 已降级 |
 
 | 任务 | T12 |
 |---|---|
@@ -754,6 +754,8 @@ graph LR
 - **H1**：ES7210 DOUT → ESP32-S3 的实际 GPIO 未从原理图确认。
 - **H2**：ES7210 的 I2S 模式（Standard / TDM）、采样率、slot 未定。
 - **选项 A（强烈推荐）**：**等**。未确认前，T10（RX + beat）与 T11（RHYTHM）**不进入 Coding**；T09 的 `nest_audio_source` 可以先做 SD 侧，把 `AUDIO_MIC` 用编译期守卫封死。
+- **进展（2026-09-19）**：已按选项 A 执行——T09 的 SD 侧已落地（`ec2da3e`），MIC 侧用 `sizeof(char[-1])` 编译期封死。H1/H2 已依 `README.md` §6/§10/§11 与 DesignSpec §0.4b 复核，结论见
+  **`docs/PLAN/H1_H2_硬件门禁结论_2026-09-19.md`**：H1 文档级答案为 **IO47（I2S0 DIN）**，但固件把 IO47 当播放 DOUT 用，**方向冲突待实测裁定**；**H2 降级为选型决策**，默认 Standard I2S 16 kHz/16 bit/mono，不再阻塞 T10。
 - **选项 B**：先做「假音源」跑通 UI 与状态机。
 - **影响**：选项 B 会把节拍输入假设写死在代码里，H1/H2 一旦与假设不符（比如采样率不匹配），`nest_beat` 的十条边界要全部重来。手册 §8.9 已把这条列为「必须先验证」。
 
@@ -828,8 +830,11 @@ graph LR
                 audio_source / i2c 八个模块全无；设备数 3 vs 产品 9
 下一步          T01(解编译) → T02(断反向依赖) → T03(真机基线) → T04(Batch B)
                 → T07(Batch C) ‖ T08(Batch D) ‖ T09/T12/T13
-                → ⛔H1/H2门禁 → T10 → T11(Batch E)
-硬门禁          H1 ES7210 DOUT GPIO、H2 ES7210 I2S 模式：未核验，RHYTHM 相关一律不 Coding
+                → ⛔H1门禁 → T10 → T11(Batch E)
+硬门禁          H1 ES7210 DOUT GPIO：文档级答案 IO47(I2S0 DIN)，但固件把 IO47 当播放 DOUT，
+                方向冲突待实测裁定 → 裁定前 T10/T11 一律不 Coding（见 H1_H2_结论文档）
+                H2 ES7210 I2S 模式：已降级为选型决策，默认 Standard I2S 16kHz/16bit/mono，
+                不再阻塞（TDM/多麦/AEC 待定，不推翻 nest_beat 十条边界）
 需要拍板        设备数 3→9 / RHYTHM 排期 / MUSIC 是否只上 RMS / 开机自动播放与跳过
                 / 补字库 / Nest OTA / response 补字段 / 页面口径
 ```
