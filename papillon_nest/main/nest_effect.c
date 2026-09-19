@@ -2,14 +2,26 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "nest_radio.h"
+#include "nest_season.h"
 
 static const char *TAG = "nest_effect";
 
 /* Music mode is announced once per entry and released once per exit; the
  * energy stream then rides on top of it. */
 static bool s_music_mode_on;
+
+/* NATURE moves at the speed of the seasons, so its colour command is throttled
+ * hard: the derived RGB changes by single units per day. Re-sending an
+ * unchanged colour would be pure radio traffic on a shared antenna. */
+#define NATURE_MIN_SEND_INTERVAL_MS 30000
+#define NATURE_COLOR_DELTA_MIN      3
+
+static uint8_t s_nature_rgb[3];
+static bool    s_nature_sent;
+static int64_t s_nature_last_send_us;
 
 static void request_status_after_current_send(void)
 {
@@ -58,19 +70,71 @@ esp_err_t nest_effect_apply_color(uint8_t r, uint8_t g, uint8_t b)
     return ret;
 }
 
-/* Semantic -> protocol. This batch only implements MUSIC, and it does so by
- * reusing the existing command path, so the broadcast behaviour is bit-for-bit
- * what nest_player used to drive directly:
+/* Semantic -> protocol, NATURE branch.
+ *
+ * The response carries ten perception fields; the current butterfly protocol can
+ * only express colour, brightness and the fixed effect ids. Of those, colour is
+ * the one manual SS6.6 actually names for the wings ("colour temperature drifts
+ * slowly, never a literal season palette"), so that is what gets sent - through
+ * the same shared colour mapping the NATURE screen uses, so screen and wings
+ * cannot disagree.
+ *
+ * Brightness is deliberately NOT touched: the user owns it (R6/SS6.6 - the
+ * solstice is not "brighter"), and breath/flow/spread have no command yet. That
+ * gap is protocol debt G15; carrying the full response waits for it. */
+static esp_err_t apply_nature_response(const butterfly_response_t *response)
+{
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    nest_season_field_rgb(response->color_temperature, response->clarity, response->moisture, &r, &g, &b);
+
+    if (!nest_radio_current_ready()) {
+        s_nature_sent = false;
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (s_nature_sent) {
+        const int delta = abs((int)r - (int)s_nature_rgb[0]) + abs((int)g - (int)s_nature_rgb[1])
+                        + abs((int)b - (int)s_nature_rgb[2]);
+        if (delta < NATURE_COLOR_DELTA_MIN) {
+            return ESP_ERR_INVALID_STATE; /* the season has not moved yet */
+        }
+        const int64_t now_us = esp_timer_get_time();
+        if ((now_us - s_nature_last_send_us) < (int64_t)NATURE_MIN_SEND_INTERVAL_MS * 1000) {
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+
+    const esp_err_t ret = nest_radio_send_current_color(r, g, b);
+    if (ret == ESP_OK) {
+        s_nature_rgb[0] = r;
+        s_nature_rgb[1] = g;
+        s_nature_rgb[2] = b;
+        s_nature_sent = true;
+        s_nature_last_send_us = esp_timer_get_time();
+        ESP_LOGI(TAG, "nature response: colour %d,%d,%d (warmth=%d clarity=%d)", r, g, b,
+                 response->color_temperature, response->clarity);
+    }
+    return ret;
+}
+
+/* Semantic -> protocol. MUSIC reuses the existing command path so its broadcast
+ * behaviour is bit-for-bit what nest_player used to drive directly:
  *   release (duration_ms == 0)  -> DEFAULT, once
  *   first frame of a playing run -> MUSIC_MODE once, then the energy frame
  *   every subsequent frame      -> MUSIC_ENERGY
  *
- * TODO(T08/T11): TIME / COSMOS / NATURE / RHYTHM sources arrive with their own
- * worlds; until then they return ESP_ERR_NOT_SUPPORTED instead of guessing. */
+ * TODO(T11): TIME / COSMOS / RHYTHM sources arrive with their own worlds; until
+ * then they return ESP_ERR_NOT_SUPPORTED instead of guessing. */
 esp_err_t nest_effect_apply_response(const butterfly_response_t *response)
 {
     if (!response) {
         return ESP_ERR_INVALID_ARG;
+    }
+
+    if (response->source == BUTTERFLY_RESPONSE_SOURCE_NATURE) {
+        return apply_nature_response(response);
     }
 
     if (response->source != BUTTERFLY_RESPONSE_SOURCE_MUSIC) {

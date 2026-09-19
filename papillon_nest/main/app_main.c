@@ -23,6 +23,7 @@
 #include "nest_touch.h"
 #include "nest_ui.h"
 #include "nest_wifi.h"
+#include "nest_world_nature.h"
 #include "nest_wifi_prov.h"
 #include "nest_wifi_ui.h"
 
@@ -275,6 +276,9 @@ static void handle_touch_event(const nest_touch_event_t *event)
                 request_status_if_ready();
                 nest_ui_show_device_snapshot();
             }
+        } else if (nest_page_manager_get_page() == NEST_PAGE_NATURE && is_tap_release(event)) {
+            /* Manual SS6.10: a tap in NATURE is a disturbance, not a menu. */
+            nest_world_nature_disturb(event->x, event->y);
         } else if (nest_page_manager_get_page() == NEST_PAGE_TIME && is_tap_release(event)) {
             uint8_t index = 0;
             if (nest_ui_control_at(event->x, event->y, &index) == NEST_UI_CONTROL_WIFI_CONFIG) {

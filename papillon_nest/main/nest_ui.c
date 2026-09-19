@@ -14,6 +14,7 @@
 #include "nest_lcd.h"
 #include "nest_music.h"
 #include "nest_time.h"
+#include "nest_world_nature.h"
 
 #include "assets/butterfly_color.c"
 #include "assets/butterfly_white.c"
@@ -586,9 +587,9 @@ static void setup_pages(void)
     s_ui.pages[NEST_PAGE_RHYTHM] = make_page(s_ui.screen);
     nest_music_create(s_ui.pages[NEST_PAGE_MUSIC]);
 
-    /* TODO(T08): NATURE content arrives with nest_season + nest_world_nature.
+    /* NATURE is real content now (T08): a seasonal field driven by nest_season.
      * TODO(T11): RHYTHM content arrives with nest_world_rhythm (H1/H2/H3/H4 gate). */
-    make_placeholder_page(s_ui.pages[NEST_PAGE_NATURE], "NATURE");
+    nest_world_nature_create(s_ui.pages[NEST_PAGE_NATURE]);
     make_placeholder_page(s_ui.pages[NEST_PAGE_RHYTHM], "RHYTHM");
 
     /* COLOR is no longer a world: the palette + brightness ring live on this
@@ -1246,12 +1247,24 @@ void nest_ui_set_page(nest_page_t page)
     if (page >= NEST_UI_COUNT_OF(s_ui.pages)) {
         return;
     }
+    /* Worlds own a timer, so leaving one has to stop it - and entering one has
+     * to start it. Both calls sit outside the LVGL lock: they touch BLE through
+     * nest_effect, and a transport round trip must never happen under the
+     * display lock. */
+    if (s_ui.page != page && s_ui.page == NEST_PAGE_NATURE) {
+        nest_world_nature_exit();
+    }
+
     if (!nest_lcd_lock(1000)) {
         return;
     }
     s_ui.page = page;
     set_page_visible_locked(page);
     nest_lcd_unlock();
+
+    if (page == NEST_PAGE_NATURE) {
+        nest_world_nature_enter();
+    }
 }
 
 static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *index)
