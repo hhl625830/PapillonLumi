@@ -96,12 +96,13 @@ grep -n 'nest_radio\|nest_ble_central' nest_world_*.c nest_ui.c   # 应空：世
 | `nest_device_store` | L1 | 蝴蝶设备快照（容量 `CONFIG_PAPILLON_NEST_MAX_DEVICES`，原型 3 / 目标 9）；BLE 回调只写这里 |
 | `nest_ui` | L3 | LVGL 全部界面：5 页 + 调色盘覆盖层 + boot 动画 + toast |
 | `nest_music` | L3 | MUSIC 世界：曲目列表、播放控件 |
-| `nest_world_nature` | L3 | NATURE 世界：360×360 粒子场 + 私有 50ms 定时器（离屏暂停） |
+| `nest_world_nature` | L3 | NATURE 世界：360×360 粒子场（Layer A）+ 信息提示浮层（Layer D，T16）。私有 50ms 定时器，离屏暂停 |
 | `nest_effect` | L2 | 把 `butterfly_response_t` 翻译成输出动作（含节流） |
 | `nest_radio` | L2 | 传输统一出口：单蝶 BLE 单播 / 多蝶 ESP-NOW 广播（§8.2） |
 | `nest_audio_source` | L2 | **音源仲裁器**，唯一持有 `s_owner` |
-| `nest_season` | L2 | 纯算法：Meeus 太阳黄经 → 24 节气 / 72 候、连续插值。**不含 ESP-IDF/LVGL** |
+| `nest_season` | L2 | 纯算法：Meeus 太阳黄经 → 24 节气 / 72 候、连续插值、候名查询。**不含 ESP-IDF/LVGL** |
 | `nest_season_table.h` | — | **生成物**（`scripts/gen_solar_term_table.py`），勿手改 |
+| `nest_season_microseason_table.h` | — | **生成物**（`scripts/gen_microseason_table.py`），72 候名，勿手改 |
 | `nest_music_profile` | L2 | 曲目元数据 |
 | `nest_i2c` | L0 | 共享 I2C 总线（MAIN / TOUCH 两个实例） |
 | `nest_lcd` / `nest_touch` | L0 | 屏与触摸。屏经 TCA9554 扩展 IO |
@@ -227,18 +228,32 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
 
 ## 7. 生成物与资源（禁止手改）
 
-`main/assets/*.c` 与 `main/nest_season_table.h` 都是**生成物**。
+`main/assets/*.c`、`main/nest_season_table.h`、`main/nest_season_microseason_table.h`
+都是**生成物**。
 
 | 目标 | 做法 |
 |---|---|
 | 中文字库 `nest_font_16.c` | 改 `scripts/nest_font_16_symbols.txt` → 跑 `bash scripts/gen_nest_font_16.sh`。工具版本已固定 `lv_font_conv@1.5.3`，换版本会整体改变输出 |
 | 节气/候表 `nest_season_table.h` | 跑 `scripts/gen_solar_term_table.py` |
+| 72 候名 `nest_season_microseason_table.h` | 改 `scripts/microseason_72.txt` → 跑 `python3 scripts/gen_microseason_table.py` |
 | 调色盘 `color_palette.c` | 跑 `scripts/gen_color_palette.py` |
 | 缺字审计 | `python3 scripts/audit_font_glyphs.py`（`--fix` 追加缺字到字集文件） |
 
 新增文案涉及生僻字时，**先跑审计再生成字库**，否则真机上会渲染成空白方块。
 `gen_nest_font_16.sh` 里的 `--lv-include lvgl.h` 不能省（本工程未定义
 `LV_LVGL_H_INCLUDE_SIMPLE`，省略会生成编译不过的 include 分支）。
+
+### ⚠ 候索引的起点差（改候名相关代码前必读）
+
+两张表对「一年从哪开始」的约定不同：
+
+- `nest_season` 的 `microseason`（0–71）以**小寒初候**为 0（节气表第一个黄经 285°）。
+- `scripts/microseason_72.txt` 的行号以**立春初候**为 1（传统七十二候顺序）。
+
+**相差 6 个索引**，直接把行号当索引用会把「大寒三候·水泽腹坚」显示成
+「小寒三候」。换算只发生在 `scripts/gen_microseason_table.py` 里，它会在换算前
+逐组核对节气名与 `nest_season` 的顺序并校验字库覆盖；**不要手工换算**，改数据
+文件后重跑生成脚本即可。
 
 ---
 

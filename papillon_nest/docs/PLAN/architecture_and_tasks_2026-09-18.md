@@ -449,6 +449,8 @@ typedef struct {
                T12 nest_pair + nest_saver（依赖 T04，可与 T08 并行）
                T13 nest_i2c 抽取（独立，随时可做）
                T14 72 候缺字补字库（G14，NATURE Layer D 前置）
+               T15 清理债（G-J/K/L/M/N，独立，随时可做）
+               T16 NATURE Layer D 信息提示（依赖 T08 + T14）
 ```
 
 **铁律（每个任务都必须走完）**：`修改 → Build → Flash → 串口检查 → 实际设备验证 → 记录结果 → Freeze`。
@@ -534,10 +536,10 @@ typedef struct {
 | **目标** | NATURE 的 Layer A Nature Field 与连续插值可视化；BOOT 的节气元素拿到数据源 |
 | **涉及文件** | 新建 `main/nest_season.c/.h`（纯算法 + 节气表，带单元测钩子）、新建 `main/nest_world_nature.c/.h`、改 `main/nest_ui.c`（BOOT 接入节气元素 + 新页面挂载）、改 `main/CMakeLists.txt` |
 | **前置依赖** | T04 |
-| **验收标准** | ① `nest_season` 三个能力可用：查询节气 / 查询候 / 相邻插值；② 不依赖任何 UI/LVGL 头（grep 可验）；③ BOOT 动画出现真实节气元素；④ **不做** Layer C 微事件与 Layer D 信息提示（等 T14 字库） |
+| **验收标准** | ① `nest_season` 三个能力可用：查询节气 / 查询候 / 相邻插值；② 不依赖任何 UI/LVGL 头（grep 可验）；③ BOOT 动画出现真实节气元素；④ **不做** Layer C 微事件与 Layer D 信息提示（等 T14 字库）——Layer D 已由 **T16** 落地，Layer C 仍未做 |
 | **复杂度** | **L** |
 | **可并行** | 是（与 T07 / T12 并行） |
-| **被 H 项阻塞** | 否（Layer D 被 G14/T14 阻塞） |
+| **被 H 项阻塞** | 否（Layer D 原被 G14/T14 阻塞，已随 T14 + T16 解除） |
 
 | 任务 | T09 |
 |---|---|
@@ -614,6 +616,17 @@ typedef struct {
 | **验收标准** | ① 6 个死 Kconfig 项要么删除要么标注 deprecated；② 4 个发不出去的命令字要么补带参编码器要么从枚举移除，并与蝴蝶固件同步；③ OTA 分区决策有结论 |
 | **复杂度** | **S** |
 | **可并行** | 是（与所有人无文件冲突，除 `partitions.csv` / `sdkconfig.defaults`） |
+| **被 H 项阻塞** | 否 |
+
+| 任务 | T16 |
+|---|---|
+| **标题** | NATURE Layer D 信息提示（T14 字库的后继） |
+| **目标** | 落地手册 §6.2 的 Information Hint：`惊蛰三候 · 鹰化为鸠`，默认隐藏、短暂浮现 |
+| **涉及文件** | 新建 `scripts/gen_microseason_table.py`、新建 `main/nest_season_microseason_table.h`（生成物）、改 `main/nest_season.h/.c`（候名与第几候查询）、改 `main/nest_world_nature.c/.h`（提示浮层）、改 `scripts/test_nest_season.c` |
+| **前置依赖** | T08（Layer A 与 state 已在）、T14（字库） |
+| **验收标准** | ① `nest_season_microseason_name()/ordinal()` 可用，且候索引与 `microseason_72.txt` 的起点差（6）被生成器核对过；② 提示默认隐藏，触发条件为 TAP（Attention）与每自然日首次进入，带冷却；③ 不新增定时器，淡入淡出挂在 NATURE 私有 50ms tick 上；④ 遵循 §6.10「tap 不打开详情页」与 §6.5「不做候列表」 |
+| **复杂度** | **M** |
+| **可并行** | 是 |
 | **被 H 项阻塞** | 否 |
 
 ## D.3 任务依赖图
