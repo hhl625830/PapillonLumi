@@ -14,7 +14,14 @@
 #include <math.h>
 #include <stddef.h>
 
+#include "nest_season_microseason_table.h"
 #include "nest_season_table.h"
+
+/* The generated hou-name table and the term count must not drift apart. The
+ * generator already refuses to emit a table of the wrong size; this catches the
+ * case where only one of the two headers is regenerated. */
+_Static_assert(NEST_SEASON_MICROSEASON_TABLE_COUNT == NEST_SEASON_MICROSEASON_COUNT,
+               "microseason name table size != NEST_SEASON_MICROSEASON_COUNT");
 
 /* Solar longitude of term i, chronological inside a calendar year:
  * 285 deg = Xiaohan (early Jan) ... 270 deg = Dongzhi (late Dec). */
@@ -402,4 +409,22 @@ const char *nest_season_event_name(nest_season_event_t event)
         return "UNKNOWN";
     }
     return k_event_names[event];
+}
+
+const char *nest_season_microseason_name(int microseason_index)
+{
+    if (microseason_index < 0 || microseason_index >= NEST_SEASON_MICROSEASON_COUNT) {
+        return "--";
+    }
+    return k_nest_season_microseason_names[microseason_index];
+}
+
+int nest_season_microseason_ordinal(int microseason_index)
+{
+    if (microseason_index < 0 || microseason_index >= NEST_SEASON_MICROSEASON_COUNT) {
+        return 0;
+    }
+    /* 初候 is the first of the three hou inside a term; state_at() computes the
+     * index as term * 3 + sub, so the ordinal is the remainder. */
+    return microseason_index % NEST_SEASON_MICROSEASONS_PER_TERM + 1;
 }

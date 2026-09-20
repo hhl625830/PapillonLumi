@@ -1,6 +1,6 @@
 #include "nest_world_nature.h"
 
-/* L3 UI / WORLD - NATURE, Layer A Nature Field.
+/* L3 UI / WORLD - NATURE, Layer A Nature Field + Layer D Information Hint.
  *
  * What this module is allowed to do: read the seasonal state (L2), draw it, and
  * describe it as a butterfly_response_t. What it must never do: call
@@ -10,6 +10,8 @@
  * Timing: a private 50 ms lv_timer, paused while the world is off screen. The
  * page timer in nest_ui stays at 500 ms - the field needs its own cadence, and
  * manual SS18 wants render rate to be independent of the radio update rate.
+ * The hint's fade envelope rides that same timer instead of adding a second one,
+ * which also means a hint cannot animate while the world is off screen.
  */
 
 #include <math.h>
@@ -30,6 +32,21 @@
 #define RESPONSE_INTERVAL_MS 60000
 #define DISTURB_DECAY_MS     1800
 
+/* Layer D envelope (manual SS6.2: "默认隐藏，短暂浮现"). Fade in, hold, fade out
+ * - a step-in/step-out would read as a notification, and NATURE is explicitly
+ * not a notification surface (SS6.10 forbids a detail page and a hou list). */
+#define HINT_FADE_IN_MS      600
+#define HINT_HOLD_MS         3200
+#define HINT_FADE_OUT_MS     1400
+#define HINT_VISIBLE_MS      (HINT_FADE_IN_MS + HINT_HOLD_MS + HINT_FADE_OUT_MS)
+#define HINT_MAX_OPA         200
+/* Attention is a tap, and taps are cheap. Without a cooldown a user tapping the
+ * field repeatedly would keep the hint pinned on screen - which is exactly the
+ * "information panel" the manual rejects. */
+#define HINT_COOLDOWN_MS     20000
+/* Worst case in the table is "小寒一候 · 天气上升地气下降": 40 UTF-8 bytes. */
+#define HINT_TEXT_MAX        48
+
 typedef struct {
     float   radius;
     float   theta;
@@ -40,6 +57,7 @@ static struct {
     lv_obj_t          *field;
     lv_obj_t          *particles[PARTICLE_MAX];
     nature_particle_t  state[PARTICLE_MAX];
+    lv_obj_t          *hint;
     lv_timer_t        *timer;
     bool               created;
     bool               active;
@@ -51,6 +69,9 @@ static struct {
     nest_season_state_t season;
     butterfly_response_t response;
     bool               response_valid;
+    uint32_t           hint_start_ms;   /* 0 = not showing */
+    uint32_t           hint_shown_ms;   /* start of the last show, for the cooldown */
+    int32_t            hint_day;        /* UTC day already greeted; -1 = none yet */
 } s_nature;
 
 /* Small deterministic scatter: no rand(), so the field looks identical on every
@@ -150,6 +171,100 @@ static void refresh_season(uint32_t now_ms)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Layer D - Information Hint (manual SS6.2)                           */
+/* ------------------------------------------------------------------ */
+
+extern const lv_font_t nest_font_16; /* defined in nest_font_16_loader.c (own TU) */
+
+static void hint_hide_locked(void)
+{
+    s_nature.hint_start_ms = 0;
+    if (s_nature.hint) {
+        lv_obj_add_flag(s_nature.hint, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Rebuilds the text from the current hou and restarts the envelope.
+ * Returns true only when something was actually shown, so a caller that
+ * consumes a trigger (the daily one) does not lose it on a no-op. */
+static bool hint_show_locked(uint32_t now_ms)
+{
+    if (!s_nature.hint || !s_nature.season_valid) {
+        return false;
+    }
+
+    const nest_season_state_t *s = &s_nature.season;
+    const int ordinal = nest_season_microseason_ordinal(s->microseason);
+    if (ordinal < 1 || ordinal > NEST_SEASON_MICROSEASONS_PER_TERM) {
+        return false; /* unreachable: state_at() always yields 0..71 */
+    }
+
+    /* "惊蛰三候 · 鹰化为鸠" - the exact shape of the manual's example. The
+     * ordinal becomes 一/二/三 here rather than in nest_season: that module
+     * carries data, this one owns presentation.
+     * Buffer is sized for the worst case in the table
+     * ("小寒一候 · 天气上升地气下降" = 40 bytes + NUL). */
+    static const char *const k_ordinal[] = { "一", "二", "三" };
+    char text[HINT_TEXT_MAX];
+    const int written = lv_snprintf(text, sizeof(text), "%s%s候 · %s",
+                                    nest_season_term_name(s->term_index),
+                                    k_ordinal[ordinal - 1],
+                                    nest_season_microseason_name(s->microseason));
+    if (written < 0 || written >= (int)sizeof(text)) {
+        /* Truncation would cut a UTF-8 sequence in half and render as garbage;
+         * better to log it than to show it. */
+        ESP_LOGW(TAG, "hint text truncated (%d bytes)", written);
+    }
+
+    lv_label_set_text(s_nature.hint, text);
+    lv_obj_clear_flag(s_nature.hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_nature.hint);
+    lv_obj_set_style_opa(s_nature.hint, LV_OPA_TRANSP, 0);
+
+    s_nature.hint_start_ms = now_ms ? now_ms : 1u;
+    s_nature.hint_shown_ms = s_nature.hint_start_ms;
+    ESP_LOGI(TAG, "hint: %s", text);
+    return true;
+}
+
+/* Fade envelope, driven by the world's own tick - no second timer, and a hint
+ * can never animate while the world is off screen. */
+static void hint_tick(uint32_t now_ms)
+{
+    if (!s_nature.hint) {
+        return;
+    }
+
+    if (s_nature.hint_start_ms == 0) {
+        /* "每日首次进入" trigger (manual SS6.2). It fires on the first tick where
+         * the season is known, and this tick only runs while the world is on
+         * screen - which is what makes it "the first time today". */
+        const int32_t today = (int32_t)((int64_t)time(NULL) / 86400);
+        if (s_nature.season_valid && s_nature.hint_day != today) {
+            /* Consume the day only if the hint really appeared. */
+            if (hint_show_locked(now_ms)) {
+                s_nature.hint_day = today;
+            }
+        }
+        return;
+    }
+
+    const uint32_t elapsed = now_ms - s_nature.hint_start_ms;
+    lv_opa_t opa;
+    if (elapsed < HINT_FADE_IN_MS) {
+        opa = (lv_opa_t)((uint32_t)HINT_MAX_OPA * elapsed / HINT_FADE_IN_MS);
+    } else if (elapsed < HINT_FADE_IN_MS + HINT_HOLD_MS) {
+        opa = (lv_opa_t)HINT_MAX_OPA;
+    } else if (elapsed < HINT_VISIBLE_MS) {
+        opa = (lv_opa_t)((uint32_t)HINT_MAX_OPA * (HINT_VISIBLE_MS - elapsed) / HINT_FADE_OUT_MS);
+    } else {
+        hint_hide_locked();
+        return;
+    }
+    lv_obj_set_style_opa(s_nature.hint, opa, 0);
+}
+
 static void nature_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
@@ -168,6 +283,9 @@ static void nature_timer_cb(lv_timer_t *timer)
     s_nature.last_tick_ms = now_ms;
 
     refresh_season(now_ms);
+    /* Runs before the season_valid bail-out below: an envelope that is already
+     * on screen must be able to finish even if a later season read fails. */
+    hint_tick(now_ms);
     if (!s_nature.season_valid) {
         return;
     }
@@ -273,12 +391,28 @@ void nest_world_nature_create(lv_obj_t *parent)
         s_nature.particles[i] = mote;
     }
 
+    /* Layer D: a single line at the bottom of the circle, hidden by default.
+     * It lives on the page (not inside the field) so the field's own opacity
+     * breathing cannot tint it, and it is created last so it stacks on top.
+     * y = -58 keeps clear of the 360 px round edge and of nest_ui's page dots. */
+    s_nature.hint = lv_label_create(parent);
+    lv_obj_set_style_text_font(s_nature.hint, &nest_font_16, 0);
+    lv_obj_set_style_text_color(s_nature.hint, lv_color_hex(0xDCE4F0), 0);
+    lv_obj_set_style_text_align(s_nature.hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(s_nature.hint, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_opa(s_nature.hint, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(s_nature.hint, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_nature.hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(s_nature.hint, LV_ALIGN_BOTTOM_MID, 0, -58);
+    s_nature.hint_day = -1;
+
     s_nature.created = true;
     s_nature.last_tick_ms = lv_tick_get();
     s_nature.timer = lv_timer_create(nature_timer_cb, TICK_PERIOD_MS, NULL);
     lv_timer_pause(s_nature.timer);
 
-    ESP_LOGI(TAG, "nature field created (%d motes, %d ms tick)", PARTICLE_MAX, TICK_PERIOD_MS);
+    ESP_LOGI(TAG, "nature field created (%d motes, %d ms tick, layer D hint)", PARTICLE_MAX,
+             TICK_PERIOD_MS);
 }
 
 void nest_world_nature_enter(void)
@@ -311,6 +445,10 @@ void nest_world_nature_exit(void)
         return;
     }
     s_nature.active = false;
+    /* "默认隐藏": leaving the world never leaves a half-faded hint behind, and
+     * the cooldown timestamp is deliberately kept so a swipe away and back does
+     * not become a way to farm extra Attention triggers. */
+    hint_hide_locked();
     if (s_nature.timer) {
         lv_timer_pause(s_nature.timer);
     }
@@ -326,6 +464,15 @@ void nest_world_nature_disturb(uint16_t x, uint16_t y)
     /* Manual SS6.10: touch disturbs the field, the field returns on its own.
      * No detail page, no term card - just an impulse that decays. */
     s_nature.disturb_ms = DISTURB_DECAY_MS;
+
+    /* Layer D "Attention" trigger (manual SS6.2). Note the tap must NOT be
+     * swallowed: it still only disturbs the field. The cooldown is what keeps
+     * repeated taps from turning the hint into a permanent label, which is the
+     * information panel the manual rejects. */
+    const uint32_t now_ms = lv_tick_get();
+    if (s_nature.hint_shown_ms == 0 || (now_ms - s_nature.hint_shown_ms) >= HINT_COOLDOWN_MS) {
+        (void)hint_show_locked(now_ms);
+    }
 }
 
 bool nest_world_nature_response(butterfly_response_t *out)

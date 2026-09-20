@@ -199,6 +199,67 @@ static void test_breath_period(void)
            winter.density, winter.stillness);
 }
 
+/* T16 / Layer D: the hou names live in a separate data file whose numbering
+ * starts at 立春, while nest_season numbers the year from 小寒 - the two differ
+ * by 6 indices, and getting that wrong is silent (大寒三候·水泽腹坚 would be
+ * reported as 小寒三候·水泽腹坚). Structure alone cannot catch a rotation bug,
+ * so the check below pins five fixed anchors, one of them the manual's own
+ * example string (SS6.2: "惊蛰三候 · 鹰化为鸠"). */
+static void test_microseason_names(void)
+{
+    printf("test_microseason_names (manual SS6.2 Layer D)\n");
+
+    for (int i = 0; i < NEST_SEASON_MICROSEASON_COUNT; ++i) {
+        const char *name = nest_season_microseason_name(i);
+        CHECK(name && name[0] != '\0' && strcmp(name, "--") != 0, "microseason %d has no name", i);
+        CHECK(nest_season_microseason_ordinal(i) == i % NEST_SEASON_MICROSEASONS_PER_TERM + 1,
+              "microseason %d: ordinal %d", i, nest_season_microseason_ordinal(i));
+    }
+
+    /* Out of range must stay total - the world formats without a check. */
+    CHECK(strcmp(nest_season_microseason_name(-1), "--") == 0, "negative index");
+    CHECK(strcmp(nest_season_microseason_name(NEST_SEASON_MICROSEASON_COUNT), "--") == 0,
+          "index past the end");
+    CHECK(nest_season_microseason_ordinal(-1) == 0, "negative index should have ordinal 0");
+
+    static const struct {
+        int         ms;
+        const char *term;
+        int         ordinal;
+        const char *name;
+    } anchors[] = {
+        {  0, "小寒", 1, "雁北乡" },   /* first in nest_season's own order */
+        {  5, "大寒", 3, "水泽腹坚" }, /* the 立春 rotation point minus one */
+        {  6, "立春", 1, "东风解冻" }, /* row 1 of microseason_72.txt */
+        { 14, "惊蛰", 3, "鹰化为鸠" }, /* the manual's example */
+        { 71, "冬至", 3, "水泉动" },   /* last of the year */
+    };
+    for (size_t i = 0; i < sizeof(anchors) / sizeof(anchors[0]); ++i) {
+        const int ms = anchors[i].ms;
+        CHECK(strcmp(nest_season_term_name(ms / NEST_SEASON_MICROSEASONS_PER_TERM), anchors[i].term) == 0,
+              "anchor %d: term is %s, expected %s",
+              ms, nest_season_term_name(ms / NEST_SEASON_MICROSEASONS_PER_TERM), anchors[i].term);
+        CHECK(nest_season_microseason_ordinal(ms) == anchors[i].ordinal,
+              "anchor %d: ordinal %d, expected %d", ms, nest_season_microseason_ordinal(ms),
+              anchors[i].ordinal);
+        CHECK(strcmp(nest_season_microseason_name(ms), anchors[i].name) == 0,
+              "anchor %d: name is %s, expected %s", ms, nest_season_microseason_name(ms),
+              anchors[i].name);
+        printf("  %2d  %s%d候 · %s\n", ms, anchors[i].term, anchors[i].ordinal, anchors[i].name);
+    }
+
+    /* End to end: 11 days into the real 惊蛰 instant is inside its third hou. */
+    const time_t jingzhe = nest_season_term_start_utc(2026, 4);
+    CHECK(jingzhe > 0, "term start for 惊蛰 unavailable");
+    nest_season_state_t st;
+    CHECK(nest_season_state_at(jingzhe + 11 * 86400, &st), "state_at failed");
+    CHECK(st.term_index == 4 && st.microseason == 14,
+          "11 days into 惊蛰: got %s index %d (expected 惊蛰 index 14)",
+          nest_season_term_name(st.term_index), st.microseason);
+    CHECK(strcmp(nest_season_microseason_name(st.microseason), "鹰化为鸠") == 0,
+          "11 days into 惊蛰 -> %s", nest_season_microseason_name(st.microseason));
+}
+
 /* Boundary years fall back to the runtime Meeus series. */
 static void test_fallback_years(void)
 {
@@ -272,6 +333,7 @@ int main(void)
     test_year_boundary();
     test_continuity();
     test_breath_period();
+    test_microseason_names();
     test_fallback_years();
     test_table_matches_series();
 

@@ -103,6 +103,18 @@ time_t nest_season_term_start_utc(int year, int term);
 const char *nest_season_term_name(int term_index);
 const char *nest_season_event_name(nest_season_event_t event);
 
+/* The two halves of manual SS6.2 Layer D ("SS / which hou / hou name").
+ *
+ * `microseason_index` is always nest_season_state_t.microseason, i.e. 0..71
+ * with 小寒初候 at 0. Out of range the name is "--" and the ordinal 0, so a
+ * caller can always format without a separate validity check.
+ *
+ * The ordinal is 1..3. The manual writes the hint as "惊蛰三候", so it is
+ * deliberately the *number* and not a string: rendering 一/二/三 is the world's
+ * business, keeping this module free of presentation. */
+const char *nest_season_microseason_name(int microseason_index);
+int nest_season_microseason_ordinal(int microseason_index);
+
 #ifdef __cplusplus
 }
 #endif
