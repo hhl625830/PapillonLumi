@@ -310,6 +310,9 @@ static int handle_cred_write(struct os_mbuf *om)
     if (s_cred_active && t - s_cred_last_ms > NEST_PROV_CHUNK_STALE_MS) {
         ESP_LOGW(TAG, "credential blob timed out after %u byte(s), restarting", (unsigned)s_cred_pos);
         cred_reset_locked();
+        /* An abandoned in-flight blob can no longer be applied: drop any pending
+         * flag so apply_pending_credentials() does not act on stale data. */
+        s_apply_pending = false;
     }
 
     if (!s_cred_active) {
@@ -325,6 +328,9 @@ static int handle_cred_write(struct os_mbuf *om)
         s_blob_received = false;
         s_store_failed = false;
         s_forced_failed = false;
+        /* Any pending apply from a prior blob must not point at the data we are
+         * about to overwrite (TOCTOU guard). */
+        s_apply_pending = false;
         started_new = true;
         memcpy(s_cred_buf, &data[1], len - 1);
         s_cred_pos = len - 1;
@@ -398,8 +404,23 @@ static void apply_pending_credentials(void)
     if (sep) {
         size_t ssid_len = (size_t)(sep - (const char *)s_cred_buf);
         size_t pass_len = s_cred_len - ssid_len - 1;
-        /* memcpy, not strlcpy: the blob is length-delimited and was already
-         * range-checked in handle_cred_write(). */
+        /* Re-validate lengths here too. The blob was range-checked at completion
+         * time inside handle_cred_write(), but between that and this app-task
+         * consume the BLE host task can start and reassemble a new blob, rewriting
+         * s_cred_len / s_cred_buf. A length that no longer fits would overflow the
+         * 33 / 65-byte stacks below (TOCTOU). When out of range we discard the
+         * credential instead of copying. */
+        if (ssid_len >= NEST_WIFI_SSID_LEN || pass_len >= NEST_WIFI_PASS_LEN) {
+            ESP_LOGW(TAG, "apply: credential length out of range (ssid=%u pass=%u), discarded",
+                     (unsigned)ssid_len, (unsigned)pass_len);
+            s_apply_pending = false;
+            s_blob_received = false;
+            s_cred_len = 0;
+            NEST_PROV_UNLOCK();
+            return;
+        }
+        /* memcpy, not strlcpy: the blob is length-delimited and has now been
+         * range-checked above. */
         memcpy(ssid, s_cred_buf, ssid_len);
         memcpy(password, sep + 1, pass_len);
     }

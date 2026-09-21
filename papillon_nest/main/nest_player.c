@@ -38,6 +38,11 @@ static const char *TAG = "nest_player";
 #define NEST_PLAYER_INPUT_SIZE (16 * 1024)
 #define NEST_PLAYER_PCM_SAMPLES (MAX_NGRAN * MAX_NSAMP * MAX_NCHAN) /* 2304 */
 #define NEST_PLAYER_WAV_CHUNK 2048 /* bytes read per WAV step */
+/* Max output samples for one WAV step. A mono block is expanded in place from
+ * samples -> 2*samples (each 16-bit sample becomes a L/R pair), so the PCM
+ * buffer must hold 2x the input sample count, i.e. 2*WAV_CHUNK/2 = WAV_CHUNK
+ * samples. We keep the full 2x form so the defensive guard below has headroom. */
+#define NEST_PLAYER_WAV_PCM_SAMPLES (NEST_PLAYER_WAV_CHUNK * 2)
 
 typedef struct {
     uint8_t cmd;
@@ -404,7 +409,7 @@ static bool play_wav(FILE *f, size_t index)
         return true; /* skip broken file, advance */
     }
 
-    int16_t *pcm = heap_caps_malloc(NEST_PLAYER_WAV_CHUNK, MALLOC_CAP_INTERNAL);
+    int16_t *pcm = heap_caps_malloc(NEST_PLAYER_WAV_PCM_SAMPLES * sizeof(int16_t), MALLOC_CAP_INTERNAL);
     if (!pcm) {
         return true;
     }
@@ -468,6 +473,15 @@ static bool play_wav(FILE *f, size_t index)
 
         size_t samples = got / sizeof(int16_t);
         if (info.channels == 1) {
+            /* Defensive guard against a heap overflow: the in-place mono
+             * expansion writes 2*samples 16-bit values, so it needs at least
+             * 2*samples slots. If the read ever produced more than the buffer
+             * can hold, drop this block rather than write past the end. */
+            if (2 * samples > NEST_PLAYER_WAV_PCM_SAMPLES) {
+                ESP_LOGE(TAG, "WAV mono block overflow guard: samples=%u > cap=%u, dropping block",
+                         (unsigned)samples, (unsigned)NEST_PLAYER_WAV_PCM_SAMPLES);
+                continue;
+            }
             for (size_t i = samples; i > 0; i--) {
                 pcm[2 * i - 1] = pcm[i - 1];
                 pcm[2 * i - 2] = pcm[i - 1];
