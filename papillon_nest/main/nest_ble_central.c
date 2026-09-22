@@ -254,7 +254,32 @@ static int service_disc_cb(uint16_t conn_handle, const struct ble_gatt_error *er
     return 0;
 }
 
-static void connect_device(const ble_addr_t *addr)
+/* ---- Address conversion boundary (G-B) -----------------------------------
+ * nest_device_store.h is transport-agnostic and speaks nest_device_addr_t only.
+ * This is the one module that talks to NimBLE, so the conversion lives here
+ * instead of in the L1 header, and ble_addr_t appears nowhere else. */
+
+/* The store's "no connection" sentinel must mean the same thing to NimBLE.
+ * Assert it rather than trusting a copied literal: a drift fails the build
+ * instead of silently making the store treat a real handle as none. */
+_Static_assert(NEST_DEVICE_CONN_HANDLE_NONE == BLE_HS_CONN_HANDLE_NONE,
+               "NEST_DEVICE_CONN_HANDLE_NONE does not match BLE_HS_CONN_HANDLE_NONE");
+
+static nest_device_addr_t from_ble_addr(const ble_addr_t *addr)
+{
+    nest_device_addr_t out;
+
+    out.type = addr->type;
+    memcpy(out.bytes, addr->val, sizeof(out.bytes));
+    return out;
+}
+
+/* ble_gap_connect() is asynchronous, so it gets storage that outlives this call
+ * rather than a stack temporary. Only one connect can be in flight at a time
+ * (guarded by s_connecting), so a single slot is enough. */
+static ble_addr_t s_connect_peer;
+
+static void connect_device(const nest_device_addr_t *addr)
 {
     if (!addr || s_connecting) {
         return;
@@ -279,7 +304,9 @@ static void connect_device(const ble_addr_t *addr)
     nest_device_store_mark_connecting(addr);
     s_connecting = true;
 
-    int rc = ble_gap_connect(s_own_addr_type, addr, 30000, &conn_params, nest_ble_gap_event, NULL);
+    s_connect_peer.type = addr->type;
+    memcpy(s_connect_peer.val, addr->bytes, sizeof(s_connect_peer.val));
+    int rc = ble_gap_connect(s_own_addr_type, &s_connect_peer, 30000, &conn_params, nest_ble_gap_event, NULL);
     if (rc != 0) {
         s_connecting = false;
         ESP_LOGW(TAG, "connect failed to start: rc=%d", rc);
@@ -318,7 +345,8 @@ static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
             return 0;
         }
 
-        nest_device_t *device = nest_device_store_upsert(&event->disc.addr, name_match ? name : NULL, event->disc.rssi);
+        const nest_device_addr_t disc_addr = from_ble_addr(&event->disc.addr);
+        nest_device_t *device = nest_device_store_upsert(&disc_addr, name_match ? name : NULL, event->disc.rssi);
         if (device) {
             ESP_LOGI(TAG, "found %s rssi=%d", device->name, device->rssi);
             maybe_connect_first(device);
@@ -350,7 +378,8 @@ static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
         }
 
         ESP_LOGI(TAG, "connected, handle=%u", event->connect.conn_handle);
-        nest_device_store_mark_connected(event->connect.conn_handle, &desc.peer_ota_addr);
+        const nest_device_addr_t peer_addr = from_ble_addr(&desc.peer_ota_addr);
+        nest_device_store_mark_connected(event->connect.conn_handle, &peer_addr);
         rc = ble_gattc_disc_svc_by_uuid(event->connect.conn_handle, &s_service_uuid.u, service_disc_cb, NULL);
         if (rc != 0) {
             ESP_LOGW(TAG, "start service discovery failed: rc=%d", rc);

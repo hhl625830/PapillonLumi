@@ -9,15 +9,15 @@ static nest_device_t s_devices[CONFIG_PAPILLON_NEST_MAX_DEVICES];
 static uint8_t s_current_slot;
 static bool s_current_slot_valid;
 
-static bool same_addr(const ble_addr_t *a, const ble_addr_t *b)
+static bool same_addr(const nest_device_addr_t *a, const nest_device_addr_t *b)
 {
-    return a && b && a->type == b->type && memcmp(a->val, b->val, sizeof(a->val)) == 0;
+    return a && b && a->type == b->type && memcmp(a->bytes, b->bytes, sizeof(a->bytes)) == 0;
 }
 
 static void set_mac_suffix(nest_device_t *device)
 {
-    snprintf(device->mac_suffix, sizeof(device->mac_suffix), "%02X%02X%02X", device->addr.val[2], device->addr.val[1],
-             device->addr.val[0]);
+    snprintf(device->mac_suffix, sizeof(device->mac_suffix), "%02X%02X%02X", device->addr.bytes[2],
+             device->addr.bytes[1], device->addr.bytes[0]);
 }
 
 void nest_device_store_init(void)
@@ -25,13 +25,13 @@ void nest_device_store_init(void)
     memset(s_devices, 0, sizeof(s_devices));
     for (uint8_t i = 0; i < CONFIG_PAPILLON_NEST_MAX_DEVICES; ++i) {
         s_devices[i].slot = i;
-        s_devices[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        s_devices[i].conn_handle = NEST_DEVICE_CONN_HANDLE_NONE;
     }
     s_current_slot = 0;
     s_current_slot_valid = false;
 }
 
-nest_device_t *nest_device_store_find_by_addr(const ble_addr_t *addr)
+nest_device_t *nest_device_store_find_by_addr(const nest_device_addr_t *addr)
 {
     for (uint8_t i = 0; i < CONFIG_PAPILLON_NEST_MAX_DEVICES; ++i) {
         if (s_devices[i].in_use && same_addr(&s_devices[i].addr, addr)) {
@@ -59,7 +59,7 @@ const nest_device_t *nest_device_store_get_slot(uint8_t slot)
     return &s_devices[slot];
 }
 
-nest_device_t *nest_device_store_upsert(const ble_addr_t *addr, const char *name, int8_t rssi)
+nest_device_t *nest_device_store_upsert(const nest_device_addr_t *addr, const char *name, int8_t rssi)
 {
     if (!addr) {
         return NULL;
@@ -74,7 +74,7 @@ nest_device_t *nest_device_store_upsert(const ble_addr_t *addr, const char *name
                 device->slot = i;
                 device->in_use = true;
                 device->addr = *addr;
-                device->conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                device->conn_handle = NEST_DEVICE_CONN_HANDLE_NONE;
                 device->state = NEST_DEVICE_STATE_DISCOVERED;
                 set_mac_suffix(device);
                 break;
@@ -193,7 +193,7 @@ bool nest_device_store_select_next(int8_t direction)
     return false;
 }
 
-void nest_device_store_mark_connecting(const ble_addr_t *addr)
+void nest_device_store_mark_connecting(const nest_device_addr_t *addr)
 {
     nest_device_t *device = nest_device_store_find_by_addr(addr);
     if (device) {
@@ -201,7 +201,7 @@ void nest_device_store_mark_connecting(const ble_addr_t *addr)
     }
 }
 
-void nest_device_store_mark_connected(uint16_t conn_handle, const ble_addr_t *addr)
+void nest_device_store_mark_connected(uint16_t conn_handle, const nest_device_addr_t *addr)
 {
     nest_device_t *device = nest_device_store_find_by_addr(addr);
     if (device) {
@@ -232,7 +232,7 @@ void nest_device_store_mark_disconnected(uint16_t conn_handle)
     }
 
     device->state = NEST_DEVICE_STATE_DISCONNECTED;
-    device->conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    device->conn_handle = NEST_DEVICE_CONN_HANDLE_NONE;
     device->status_def_handle = 0;
     device->status_val_handle = 0;
     device->command_def_handle = 0;
