@@ -4,10 +4,19 @@
 #include <string.h>
 
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 
 static nest_device_t s_devices[CONFIG_PAPILLON_NEST_MAX_DEVICES];
 static uint8_t s_current_slot;
 static bool s_current_slot_valid;
+
+/* Guards only the publish write of a freshly built entry (in_use = true).
+ * A full store lock is the planned mid-term fix for general concurrency, but
+ * for now we keep the critical section tiny: fill every field first, then flip
+ * in_use under the lock so a reader on the other core can never observe a
+ * half-written entry (in_use true but addr still zero -> a zero-address
+ * connect or a false match). */
+static portMUX_TYPE s_publish_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static bool same_addr(const nest_device_addr_t *a, const nest_device_addr_t *b)
 {
@@ -72,11 +81,32 @@ nest_device_t *nest_device_store_upsert(const nest_device_addr_t *addr, const ch
                 device = &s_devices[i];
                 memset(device, 0, sizeof(*device));
                 device->slot = i;
-                device->in_use = true;
-                device->addr = *addr;
                 device->conn_handle = NEST_DEVICE_CONN_HANDLE_NONE;
+                device->addr = *addr;
                 device->state = NEST_DEVICE_STATE_DISCOVERED;
                 set_mac_suffix(device);
+                /* Name is finalized here too, so a reader (LVGL timer / app
+                 * task) can never see in_use true with an empty or stale name.
+                 * Provided name wins; otherwise derive from the MAC suffix. */
+                if (name && name[0]) {
+                    snprintf(device->name, sizeof(device->name), "%s", name);
+                } else {
+                    /* Copy the suffix to a local first: GCC's -Wrestrict
+                     * cannot prove device->name and device->mac_suffix are
+                     * disjoint when both are members reached through a pointer
+                     * into s_devices, so feeding mac_suffix straight into the
+                     * %s would trip -Werror=restrict. */
+                    char suffix[sizeof(device->mac_suffix)];
+                    memcpy(suffix, device->mac_suffix, sizeof(suffix));
+                    snprintf(device->name, sizeof(device->name), "PAPILLON-%s", suffix);
+                }
+                /* Fill every field, THEN publish. The in_use flip is the only
+                 * thing under the lock; the critical section also acts as the
+                 * store/store barrier so the field writes are globally visible
+                 * before in_use becomes true on the other core. */
+                portENTER_CRITICAL(&s_publish_lock);
+                device->in_use = true;
+                portEXIT_CRITICAL(&s_publish_lock);
                 break;
             }
         }
@@ -89,7 +119,9 @@ nest_device_t *nest_device_store_upsert(const nest_device_addr_t *addr, const ch
     if (name && name[0]) {
         snprintf(device->name, sizeof(device->name), "%s", name);
     } else if (device->name[0] == '\0') {
-        snprintf(device->name, sizeof(device->name), "PAPILLON-%s", device->mac_suffix);
+        char suffix[sizeof(device->mac_suffix)];
+        memcpy(suffix, device->mac_suffix, sizeof(suffix));
+        snprintf(device->name, sizeof(device->name), "PAPILLON-%s", suffix);
     }
 
     device->rssi = rssi;

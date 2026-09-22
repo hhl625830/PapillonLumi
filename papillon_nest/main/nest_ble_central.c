@@ -7,6 +7,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
@@ -42,6 +43,13 @@ static const ble_uuid128_t s_command_uuid =
 static uint8_t s_own_addr_type;
 static bool s_scanning;
 static bool s_connecting;
+
+/* Serializes the tiny {scanning, connecting} handshake between the NimBLE host
+ * task (GAP event callbacks) and the app_main task (5s scan poll). The flags
+ * are only ever flipped a couple of instructions at a time, so a short
+ * critical section (no blocking lock) is enough and keeps the NimBLE host task
+ * from stalling — a mutex wait here would let protocol-stack timeouts pile up. */
+static portMUX_TYPE s_flags_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static int nest_ble_gap_event(struct ble_gap_event *event, void *arg);
 
@@ -281,13 +289,37 @@ static ble_addr_t s_connect_peer;
 
 static void connect_device(const nest_device_addr_t *addr)
 {
-    if (!addr || s_connecting) {
+    if (!addr) {
         return;
     }
 
-    if (s_scanning) {
+    /* Atomic test-and-set: claim the connect slot under the lock so a
+     * concurrent start_scan (running on the other core) cannot slip in
+     * between the check and the assignment and end up with both flags set.
+     * The actual ble_gap_connect() stays outside the critical section. */
+    bool claimed = false;
+    portENTER_CRITICAL(&s_flags_lock);
+    if (!s_connecting) {
+        s_connecting = true;
+        claimed = true;
+    }
+    portEXIT_CRITICAL(&s_flags_lock);
+    if (!claimed) {
+        return;
+    }
+
+    /* Cancel any in-flight scan now that we own the connect slot. The cancel
+     * is a long host call, so it stays outside the critical section; only the
+     * flag snapshot/reset are under the lock. */
+    bool was_scanning = false;
+    portENTER_CRITICAL(&s_flags_lock);
+    was_scanning = s_scanning;
+    portEXIT_CRITICAL(&s_flags_lock);
+    if (was_scanning) {
         ble_gap_disc_cancel();
+        portENTER_CRITICAL(&s_flags_lock);
         s_scanning = false;
+        portEXIT_CRITICAL(&s_flags_lock);
     }
 
     struct ble_gap_conn_params conn_params = {
@@ -302,13 +334,15 @@ static void connect_device(const nest_device_addr_t *addr)
     };
 
     nest_device_store_mark_connecting(addr);
-    s_connecting = true;
+    /* s_connecting is already true (claimed above). */
 
     s_connect_peer.type = addr->type;
     memcpy(s_connect_peer.val, addr->bytes, sizeof(s_connect_peer.val));
     int rc = ble_gap_connect(s_own_addr_type, &s_connect_peer, 30000, &conn_params, nest_ble_gap_event, NULL);
     if (rc != 0) {
+        portENTER_CRITICAL(&s_flags_lock);
         s_connecting = false;
+        portEXIT_CRITICAL(&s_flags_lock);
         ESP_LOGW(TAG, "connect failed to start: rc=%d", rc);
     }
 }
@@ -316,7 +350,11 @@ static void connect_device(const nest_device_addr_t *addr)
 static void maybe_connect_first(nest_device_t *device)
 {
 #if CONFIG_PAPILLON_NEST_AUTO_CONNECT_FIRST
-    if (device && !s_connecting && device->state == NEST_DEVICE_STATE_DISCOVERED &&
+    bool connecting = false;
+    portENTER_CRITICAL(&s_flags_lock);
+    connecting = s_connecting;
+    portEXIT_CRITICAL(&s_flags_lock);
+    if (device && !connecting && device->state == NEST_DEVICE_STATE_DISCOVERED &&
         nest_device_store_connection_count() < CONFIG_PAPILLON_NEST_MAX_DEVICES) {
         ESP_LOGI(TAG, "auto-connect %s", device->name);
         connect_device(&device->addr);
@@ -355,13 +393,17 @@ static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
     }
 
     case BLE_GAP_EVENT_DISC_COMPLETE:
+        portENTER_CRITICAL(&s_flags_lock);
         s_scanning = false;
+        portEXIT_CRITICAL(&s_flags_lock);
         ESP_LOGI(TAG, "scan complete, reason=%d", event->disc_complete.reason);
         nest_ble_central_start_scan();
         return 0;
 
     case BLE_GAP_EVENT_CONNECT:
+        portENTER_CRITICAL(&s_flags_lock);
         s_connecting = false;
+        portEXIT_CRITICAL(&s_flags_lock);
         if (event->connect.status != 0) {
             ESP_LOGW(TAG, "connection failed: status=%d", event->connect.status);
             nest_ble_central_start_scan();
@@ -492,11 +534,26 @@ esp_err_t nest_ble_central_init(void)
 
 esp_err_t nest_ble_central_start_scan(void)
 {
-    if (s_scanning || s_connecting) {
+    /* Atomic test-and-set: claim the scanning slot under the lock so a
+     * concurrent connect (other core) cannot pass its own !s_connecting check
+     * and start a scan that the connect already cancelled, leaving both flags
+     * stuck. The capacity check and ble_gap_disc() are long, so they stay
+     * outside the critical section; if we bail after claiming, we release it. */
+    bool claimed = false;
+    portENTER_CRITICAL(&s_flags_lock);
+    if (!s_scanning && !s_connecting) {
+        s_scanning = true;
+        claimed = true;
+    }
+    portEXIT_CRITICAL(&s_flags_lock);
+    if (!claimed) {
         return ESP_OK;
     }
 
     if (nest_device_store_connection_count() >= CONFIG_PAPILLON_NEST_MAX_DEVICES) {
+        portENTER_CRITICAL(&s_flags_lock);
+        s_scanning = false;
+        portEXIT_CRITICAL(&s_flags_lock);
         return ESP_OK;
     }
 
@@ -511,11 +568,13 @@ esp_err_t nest_ble_central_start_scan(void)
 
     int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &disc_params, nest_ble_gap_event, NULL);
     if (rc != 0) {
+        portENTER_CRITICAL(&s_flags_lock);
+        s_scanning = false;
+        portEXIT_CRITICAL(&s_flags_lock);
         ESP_LOGW(TAG, "start scan failed: rc=%d", rc);
         return ESP_FAIL;
     }
 
-    s_scanning = true;
     ESP_LOGI(TAG, "scanning for %s", CONFIG_PAPILLON_NEST_DEVICE_PREFIX);
     return ESP_OK;
 }
