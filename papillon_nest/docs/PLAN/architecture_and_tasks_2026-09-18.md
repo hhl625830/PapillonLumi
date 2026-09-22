@@ -356,18 +356,18 @@ typedef struct {
 | **G03** | **高（违反 R7/R8）** | L0 HAL 反向 `#include` L3 UI，且在 NimBLE 回调内直接操作 LVGL | `nest_ble_central.c:18` `#include "nest_ui.h"`；回调内 `nest_ui_on_device_updated()` 位于 `nest_ble_central.c:130`（`subscribe_complete_cb`）、`326`（`nest_ble_gap_event` / `BLE_GAP_EVENT_DISC`）、`389`（`BLE_GAP_EVENT_NOTIFY_RX`）；`nest_ui.c:1092-1125` 该函数内部 `nest_lcd_lock(1000)` + `update_color_page()` | ① 违反手册 §9.7/§11.2 与 AGENTS.md；② NimBLE host task 被 LVGL 锁阻塞最长 1 s，BLE 时序被打断、可能丢 Notify / 断连；③ UI 与 BLE 生命周期互相纠缠，后续加 9 蝶时风险放大 | **T02**。删 include；回调只写 store；UI 在既有 500 ms `page_timer` 内自读快照 |
 | **G05** | **中（产品差距）** | 最大蝶数 3，产品目标 9 | `nest_device_store.h:13-15` 默认 3；`Kconfig.projbuild:3-6` `default 3 / range 1 6`；`sdkconfig:916` 实测 3；`sdkconfig.defaults:14` `MAX_CONNECTIONS=4` 按「3+1」配 | COSMOS 的 1–9 空间语义、RHYTHM 的 2–9 群发均无法落地；`nest_device_store_select_next()` 已按 N 实现但从未被调用 | **T05（P1）**。先做 9 路连接压力测量（D3），再改 default/range 与 `MAX_CONNECTIONS` |
 | **G-A** | **高（违反 R10）** | `app_main` 仍直接驱动 BLE 扫描（L4 直达 L0） | `app_main.c:367` `(void)nest_ble_central_start_scan();`（5 s 周期块内）；`app_main.c:11` 仍 `#include "nest_ble_central.h"`；`app_main.c:14` 仍 `#include "nest_espnow.h"`（已无调用点） | Batch A 只搬走了「发送」，没搬「扫描/连接编排」；`nest_pair` 迟迟无法成形；扫描节奏散落在 5 s 轮询里，与 UI 状态无关联 | 随 **T04/T12** 收敛：扫描与连接编排下沉到 `nest_pair`（L2），`app_main` 只调 `nest_pair_poll()` |
-| **G-B** | **中** | L1 DOMAIN 头引入 NimBLE HAL 头 | `nest_device_store.h:6` `#include "host/ble_gap.h"`；`nest_device_t.addr` 为 `ble_addr_t`（`.h:31`） | 所有 include `nest_device_store.h` 的模块（含 `nest_ui.c`）都被 NimBLE 头污染；DOMAIN 无法脱离 BLE 复用/单测；9 蝶迁移时改动面被放大 | 在 **T05** 中引入与传输无关的自有地址类型（如 `uint8_t addr[6] + addr_type`），把 `ble_addr_t` 转换收在 `nest_ble_central.c` 内 |
+| **G-B** | **中** | L1 DOMAIN 头引入 NimBLE HAL 头 | `nest_device_store.h:6` `#include "host/ble_gap.h"`；`nest_device_t.addr` 为 `ble_addr_t`（`.h:31`） | 所有 include `nest_device_store.h` 的模块（含 `nest_ui.c`）都被 NimBLE 头污染；DOMAIN 无法脱离 BLE 复用/单测；9 蝶迁移时改动面被放大 | 在 **T05** 中引入与传输无关的自有地址类型（如 `uint8_t addr[6] + addr_type`），**已解**（2026-09-21，T05 第一部分）：引入 `nest_device_addr_t{bytes[6], type}`，`.h` 不再 include NimBLE；转换收在 `nest_ble_central.c`，并用 `_Static_assert` 押住 `NEST_DEVICE_CONN_HANDLE_NONE == BLE_HS_CONN_HANDLE_NONE`。`ble_addr_t` 现仅存于该转换边界 |
 | **G-C** | **中（语义错误）** | `nest_radio_group_ready()` 实际只等于「ESP-NOW 就绪」，与函数名/职责不符 | `nest_radio.c:6-9` 直接 `return nest_espnow_is_ready();`；`nest_effect.c:18-21` 同名转发；唯一调用点 `nest_player.c:596` 用它 gate 整个律动同步流 | 若 Wi-Fi 未连（ESP-NOW 未 ready），即使 BLE 已连上 1 只蝴蝶，MUSIC_MODE / energy 也不会发；函数名会误导后续开发者以为它覆盖 BLE | **T07** 中重命名为 `nest_radio_broadcast_ready()`，并另加 `nest_radio_current_ready()`（基于 device store 是否有 READY 设备） |
 | **G-D** | **中** | 状态请求职责散落：同一 `request_status_if_ready()` 在 4 个不同语义位置被调用 | `app_main.c:185`（EFFECT/COLOR 页 fallback）、`194`（ENV 页）、`237`（单击/双击/长按）、`368`（5 s 轮询） | 轮询策略与页面语义耦合在 app 层；按分层 L4 直接调 L2 已属跨层；后续 Page Manager 接入时这 4 处都要改 | **T01** 只做最小恢复（保可编译）；**T04** 引入 Page Manager 时整体上移到 L3/L2 |
 | **G-E** | **中** | `nest_ui.c` 单 TU 内嵌约 7 MB 生成资产 | `nest_ui.c:18-30` 一串 `#include "assets/*.c"`；`main/CMakeLists.txt` 未把 assets 列入 SRCS | 编译内存峰值高、增量编译粒度粗（改 1 个行星图 → 全量重编 `nest_ui.c`）；后续 NATURE 继续加资产会更痛 | **T06（P2）**：随 `nest_world_*` 拆分时把资产按世界归属移入各自 TU（保持 `nest_font_16_loader.c` 的单 TU 约定） |
 | **G-F** | **低–中** | L0 模块间为「借 I2C」而横向依赖 `nest_lcd` | `nest_rtc.c:9` / `nest_audio.c:26` / `nest_touch.c:12` 均 `#include "nest_lcd.h"`（只为 `nest_lcd_i2c_*_reg()`）；`nest_rtc.c` 与屏毫无关系 | 违反单一职责，ES7210 / 新设备接入时摩擦大（即 G11） | **T10（P2）** 抽 `nest_i2c`，`nest_lcd` 回归纯显示 |
 | **G-H** | **中（与定版文档冲突）** | **已实现** BOOT 触摸跳过，但 Flow 图 4 明确写「不是定版需求，不要实现」 | 实现：`nest_ui.c:914-918` `skip_boot_event_cb()` 置 `boot_skip_requested`；`nest_ui.c:926` 注册 `LV_EVENT_CLICKED`；`nest_ui.c:888` 提前结束 | 行为与 FROZEN 依据冲突；产线验收口径不一致 | 见 G 节冲突表 C-3。建议：**保留能力但默认关闭**，等在 F 节 Q4 拍板 |
 | **G-I** | **中** | UI 未「自持定时器读快照」——500 ms 页面定时器不读设备快照 | `nest_ui.c:493-499` `page_timer_cb()` 只调 `update_clock_page/update_effect_page/update_color_page`；快照刷新在 `app_main.c:365`（5 s）与触摸分支 `186/194/237` | G03 修好后若只是「把调用挪到 app task」，依然不是架构要求的形态；设备状态最长滞后 5 s | **T02** 一并把快照读取并入 `page_timer_cb`（可按 500 ms 或 1 s 抽稀） |
-| **G-J** | **中** | 配置双轨：Kconfig 里 6 个 Wi-Fi/时间配置项**全死** | 定义：`main/Kconfig.projbuild:16-39`（`ENABLE_WIFI_TIME_SYNC / WIFI_SSID / WIFI_PASSWORD / WIFI_MAX_RETRY / NTP_SERVER / TIMEZONE`）；实际使用：`nest_time.c:62,80` 与 `nest_wifi.c:182-184` 用的是 `wifi_config.h` 的 `PAPILLON_WIFI_*` 宏 | 新人极易把 Wi-Fi 密码填进 `sdkconfig`（会被提交）而非被 gitignore 的 `wifi_config_local.h`；配置项语义漂移 | **建议（低风险）**：在 `Kconfig.projbuild` 中标注 deprecated，或让 `wifi_config.h` 默认取 Kconfig 值。列入 T01 之外的清理项 |
-| **G-K** | **低** | `sdkconfig` 未入库，但 `wifi_config_local.h` 在本机含真实凭据 | `git ls-files` 无 `sdkconfig`（只有 `sdkconfig.defaults` 入库）；`.gitignore` 仅忽略 `main/wifi_config_local.h`；本机 `main/wifi_config_local.h:7-8` 有真实 SSID/口令 | 当前**合规**（凭据未被跟踪）。但 Kconfig 有同义死配置项，存在误填风险（同 G-J） | 保持现状；在 AGENTS.md 补一句「密码只写 `wifi_config_local.h`」 |
-| **G-L** | **低** | 无 OTA 分区，单 app 布局 | `partitions.csv:5` 仅 `factory` | 蝴蝶侧已有 OTA 能力，Nest 侧无法远程升级 | 若产品需要 Nest OTA，需新增 `ota_0/ota_1` 分区并重排（15 MB 有空间）。列入 F 节待明确 |
-| **G-M** | **低** | 协议命令字与编码器不同步 | `nest_papillon_protocol.h:32-35` 定义 `SET_TEMPERATURE_OFFSET 0x0a`、`SET_HUMIDITY_OFFSET 0x0b`、`SET_TEMPERATURE_COLOR_STOP 0x0c`、`SET_HUMIDITY_COLOR_STOP 0x0d`；但 `nest_papillon_protocol.c:43-67` 的 `encode_simple_command()` switch **未收录这 4 个**（且它们本应带参数，不能走 1 字节 simple） | 枚举存在但发不出去；后续若有人按枚举调用会静默失败（`command_len == 0`） | 在 **T07 / 协议冻结时**统一：要么补带参编码器，要么从枚举移除并同步蝴蝶固件 |
-| **G-N** | **低** | `nest_effect_group_ready()` 无外部使用；`nest_effect.h:13` 暴露但只有 `nest_player.c` 用 | `nest_effect.h:13`；`nest_player.c:596` | 与 G-C 同源，API 面先宽后紧 | 随 G-C 一并收敛 |
+| **G-J** | **中** | 配置双轨：Kconfig 里 6 个 Wi-Fi/时间配置项**全死** | 定义：`main/Kconfig.projbuild:16-39`（`ENABLE_WIFI_TIME_SYNC / WIFI_SSID / WIFI_PASSWORD / WIFI_MAX_RETRY / NTP_SERVER / TIMEZONE`）；实际使用：`nest_time.c:62,80` 与 `nest_wifi.c:182-184` 用的是 `wifi_config.h` 的 `PAPILLON_WIFI_*` 宏 | 新人极易把 Wi-Fi 密码填进 `sdkconfig`（会被提交）而非被 gitignore 的 `wifi_config_local.h`；配置项语义漂移 | **T15 已删**：这 6 项确认在 `main/` 零引用，`wifi_config.h` 保持为唯一配置源。删除而非仅标注，是因为留着仍会诱导填写；`Kconfig.projbuild` 里补了禁止加回的说明，凭据写法见 AGENTS.md §10 |
+| **G-K** | **低** | `sdkconfig` 未入库，但 `wifi_config_local.h` 在本机含真实凭据 | `git ls-files` 无 `sdkconfig`（只有 `sdkconfig.defaults` 入库）；`.gitignore` 仅忽略 `main/wifi_config_local.h`；本机 `main/wifi_config_local.h:7-8` 有真实 SSID/口令 | 当前**合规**（凭据未被跟踪）。但 Kconfig 有同义死配置项，存在误填风险（同 G-J） | 保持现状。**T15 已补**：AGENTS.md §10 写明「凭据只写 `wifi_config_local.h`，`sdkconfig` 里不该出现 SSID/密码」 |
+| **G-L** | **低** | 无 OTA 分区，单 app 布局 | `partitions.csv:5` 仅 `factory` | 蝴蝶侧已有 OTA 能力，Nest 侧无法远程升级 | **T15 结论：保持单 app 布局**，理由与「若上 OTA 的分区方案 + 破坏性代价」见 `docs/PLAN/T15_cleanup_2026-09-20.md` §3 |
+| **G-M** | **低** | 协议命令字与编码器不同步 | `nest_papillon_protocol.h:32-35` 定义 `SET_TEMPERATURE_OFFSET 0x0a`、`SET_HUMIDITY_OFFSET 0x0b`、`SET_TEMPERATURE_COLOR_STOP 0x0c`、`SET_HUMIDITY_COLOR_STOP 0x0d`；但 `nest_papillon_protocol.c:43-67` 的 `encode_simple_command()` switch **未收录这 4 个**（且它们本应带参数，不能走 1 字节 simple） | 枚举存在但发不出去；后续若有人按枚举调用会静默失败（`command_len == 0`） | **T15 已补带参编码器**，未移除枚举——核查确认蝴蝶侧早已实现（`papillon_ble.h:107-110`、`papillon_ble.c:370-388`、`app_main.c:368-423`），移除会丢howÐµ文档价值。新增 `nest_papillon_encode_temperature_offset` / `_humidity_offset` / `_temperature_color_stop` / `_humidity_color_stop`，帧长与 `papillon_ble_parse_command()` 要求一致 |
+| **G-N** | **低** | `nest_effect_group_ready()` 无外部使用；`nest_effect.h:13` 暴露但只有 `nest_player.c` 用 | `nest_effect.h:13`；`nest_player.c:596` | 与 G-C 同源，API 面先宽后紧 | **已随 T07 收敛**：旧 `group_ready` 已不存在，拆为 `broadcast_ready`（ESP-NOW 就绪）+ `current_ready`（焦点蝶 BLE 已连且 READY），见 `nest_radio.h` / `nest_effect.h` |
 
 ---
 
@@ -505,6 +505,7 @@ typedef struct {
 | **复杂度** | **L** |
 | **可并行** | 是（与 T13 完全独立） |
 | **被 H 项阻塞** | 否 |
+| **状态** | ✅ 已完成（文件建于 2026-09-18，任务书此前漏标）。核実：`nest_page_state.h` 定义 `nest_page_t`（TIME/COSMOS/NATURE/MUSIC/RHYTHM/COUNT）与 `transition_context_t`；`nest_page_manager.c/.h` 在位；`nest_ui.h` 改用 `nest_page_t` 且 COLOR 降级为 overlay；`app_main.c:118-129` 的 `request_next_page()` 填四个手势字段后交 `nest_page_manager_request_next_ex()`，`nest_ui_next_page()` 已不存在 |
 
 | 任务 | T05 |
 |---|---|
@@ -516,6 +517,7 @@ typedef struct {
 | **复杂度** | **M**（改造 S + 测量 M） |
 | **可并行** | 是（与 T04 共享 `Kconfig`/`sdkconfig.defaults`，需串行排队；与 T07/T08 文件不冲突） |
 | **被 H 项阻塞** | 否（但结果影响 T11） |
+| **状态** | 🟡 **部分完成**（2026-09-21）：验收②（去 NimBLE 污染 / G-B）已完成，见 `docs/PLAN/T05_device_store_decouple_2026-09-21.md`。**①③④ 仍待真机测量**（需 9 只蝴蝶），故 `MAX_DEVICES` 仍为 3、`MAX_CONNECTIONS` 仍为 4，容量数字一律未动 |
 
 | 任务 | T07 |
 |---|---|
@@ -617,6 +619,7 @@ typedef struct {
 | **复杂度** | **S** |
 | **可并行** | 是（与所有人无文件冲突，除 `partitions.csv` / `sdkconfig.defaults`） |
 | **被 H 项阻塞** | 否 |
+| **状态** | ✅ 已完成（2026-09-20）。施工记录：`docs/PLAN/T15_cleanup_2026-09-20.md`。其中 G-N 经核実已于 T07 收尾；另记录三项遗留：编码器尚无调用方、status 包 v3/v4 不同步（P2，暂不修）、TIME 页违反 §4.1 的遗留显示 |
 
 | 任务 | T16 |
 |---|---|

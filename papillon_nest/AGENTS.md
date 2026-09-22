@@ -182,10 +182,16 @@ Python shim 会让 IDF 去找不存在的 `idf6.0_py3.13_env` 并直接失败）
 ```bash
 cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
    scripts/test_nest_season.c main/nest_season.c -lm -o /tmp/t && /tmp/t
+
+# 跨固件的协议编解码（0x0a-0x0d 带参命令）
+cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
+   scripts/test_nest_papillon_protocol.c main/nest_papillon_protocol.c -o /tmp/t2 && /tmp/t2
 ```
 
 新增纯算法模块时请沿用这个模式（保持 TU 无 ESP-IDF 依赖），并在 `docs/PLAN/`
-记录跑过的用例与结论。
+记录跑过的用例与结论。协议编解码是跨固件契约，不要只断言"返回了 7 字节"——
+要像 `test_nest_papillon_protocol.c` 那样把接收侧解析器镜像进来做 round trip，
+否则字节序错了照样能通过。
 
 ### 5.4 验收纪律
 
@@ -319,6 +325,18 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
 颜色且**不动亮度**（见 `docs/PLAN/T08` 遗留项 G15）。在协议扩展前不要"顺手"把亮度
 写进 NATURE 通道。多蝶群组语义同样要等这套扩展。
 
+**status 包版本不同步（T15 发现，P2，暂不修）**：蝴蝶侧 `PAPILLON_BLE_STATUS_VERSION`
+已是 **v4 / 20 字节**（`papillon-wing/main/papillon_ble.c:202`，多出 `wifi_status` /
+固件 semver / `battery_percent`），本侧仍钉 `NEST_PAPILLON_STATUS_VERSION 3` 且
+`STATUS_PACKET_LEN` 为 15，于是 v4 包被 `nest_papillon_decode_status()` 拒掉，
+`has_status` 恒为 false（双重拦截：缓冲区不足 + 版本不等，见 `nest_ble_central.c:369`）。
+
+影响面已核实：只在 UI（`nest_ui.c` 那行 MAC 后缀与读数），**不影响连接与命令**——
+`nest_radio_current_ready()` 判的是 `device->state`，由连接事件驱动，与状态包无关；
+而按手册 §4.1「TIME 只负责时间」，那行显示本就违反冻结条款、待随页面迁移删除。
+**因此暂不修**；将来要用到电量 / 固件版本时，必须先把包长放到 20 并同时接受
+v3/v4 两种 `version`。`scripts/test_nest_papillon_protocol.c` 有一条用例在演示它。
+
 ---
 
 ## 9. 文档与提交纪律
@@ -331,13 +349,24 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
 - 提交信息用 `feat(nest):` / `fix(nest):` / `docs(plan):` / `refactor(nest):` 前缀。
 - 作者身份须为 `HuHonglin <344712093@qq.com>`；本机 git 默认会取 hostname
   生成错误身份，提交后核对 `git log -1 --format="%an <%ae>"`。
-- 该仓库可能被 IDE 并发轮询，`index.lock` 竞争属正常现象，重跑即可。
+- **git 锁竞争的真实成因是沙箱，不是外部 IDE**（2026-09-20 实测订正）：沙箱内执行
+  **任何** git 命令——包括只读的 `git status`——都会在 `.git/` 留下 `index.lock`。
+  git 刷新索引后要 unlink 掉自己的锁，这个 unlink 被沙箱拒绝：
+  `warning: unable to unlink '.git/index.lock': Operation not permitted`。
+  规避：把 git 读写整段放进**同一个关沙箱脚本**里一次跑完（输出里出现
+  `⚠️ Sandbox bypassed` 才算真的关掉，没打印就是没生效）。
+  详见 skill `git-lock-and-github-push`。
 
 ---
 
 ## 10. 安全与卫生
 
 - 不提交密钥、Wi-Fi 密码、本地偏好、构建产物。
+- **Wi-Fi 凭据只写 `main/wifi_config_local.h`**（已 gitignore）。真正生效的宏是
+  `main/wifi_config.h` 里的 `PAPILLON_WIFI_*`，可被那个本地头覆盖。
+  `sdkconfig` / `sdkconfig.defaults` 里**不该**出现 SSID 或密码：历史上
+  `Kconfig.projbuild` 定义过一组同义的 `PAPILLON_NEST_WIFI_*` 项，在 `main/` 源码里
+  零引用（G-J），已于 T15 删除——填它们既不生效，又有跟随 `sdkconfig` 泄露的风险。
 - `components/lvgl/` 视为第三方 vendored 代码，**不要编辑**；确需改动请显式说明。
 - 不做与任务无关的重构。改动尽量小且局限在正在处理的模块内。
 - 不改 `sdkconfig.defaults` 里与硬件/构建故事相关的项，除非任务明确要求。

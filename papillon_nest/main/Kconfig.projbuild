@@ -13,33 +13,12 @@ menu "Papillon Nest Configuration"
         bool "Auto-connect first discovered butterfly"
         default y
 
-    config PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
-        bool "Enable Wi-Fi SNTP time sync"
-        default y
-
-    config PAPILLON_NEST_WIFI_SSID
-        string "Wi-Fi SSID for SNTP time sync"
-        default ""
-        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
-
-    config PAPILLON_NEST_WIFI_PASSWORD
-        string "Wi-Fi password for SNTP time sync"
-        default ""
-        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
-
-    config PAPILLON_NEST_WIFI_MAX_RETRY
-        int "Wi-Fi reconnect retries"
-        default 5
-        range 1 20
-        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
-
-    config PAPILLON_NEST_NTP_SERVER
-        string "NTP server"
-        default "pool.ntp.org"
-        depends on PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC
-
-    config PAPILLON_NEST_TIMEZONE
-        string "POSIX timezone"
-        default "CST-8"
+    # Wi-Fi 凭据与 NTP/时区配置**不在这里**，见 main/wifi_config.h
+    # （可被 gitignore 的 wifi_config_local.h 覆盖）。
+    #
+    # 这里曾有 PAPILLON_NEST_ENABLE_WIFI_TIME_SYNC / WIFI_SSID / WIFI_PASSWORD /
+    # WIFI_MAX_RETRY / NTP_SERVER / TIMEZONE 六项，在 main/ 源码里零引用（G-J），
+    # 已于 T15 删除。把它们加回来只会诱导人把 Wi-Fi 密码填进会被跟踪的文件，
+    # 并且填了也不生效——真正的读取点是 PAPILLON_WIFI_* 宏。
 
 endmenu

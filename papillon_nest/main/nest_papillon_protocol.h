@@ -19,6 +19,13 @@ extern "C" {
 #define NEST_PAPILLON_ENV_ALERT_HUMIDITY_ACTIVE (1u << 1)
 #define NEST_PAPILLON_ENV_ALERT_FAST_FLASH (1u << 2)
 
+/* Frame lengths and table size for the parameterised env commands (see the
+ * encoders below). These are dictated by the receiver: papillon_ble_parse_command()
+ * rejects any other length outright, and set_env_color_stop() rejects index >= 3. */
+#define NEST_PAPILLON_ENV_OFFSET_CMD_LEN     3
+#define NEST_PAPILLON_ENV_COLOR_STOP_CMD_LEN 7
+#define NEST_PAPILLON_ENV_COLOR_STOP_COUNT   3
+
 typedef enum {
     NEST_PAPILLON_CMD_OFF = 0x01,
     NEST_PAPILLON_CMD_FULL_WHITE = 0x02,
@@ -29,13 +36,14 @@ typedef enum {
     NEST_PAPILLON_CMD_REQUEST_STATUS = 0x07,
     NEST_PAPILLON_CMD_DEMO = 0x08,
     NEST_PAPILLON_CMD_DEFAULT = 0x09,
-    /* TODO(G-M): these four carry parameters (offset / colour stop) and are NOT
-     * handled by nest_papillon_encode_simple_command() - it only knows the
-     * one-byte simple commands, so a call with one of these ids returns
-     * command_len == 0 and fails silently. They are kept because they document
-     * the butterfly-side command table; implement them together with a
-     * parameterised encoder only after the butterfly firmware is confirmed to
-     * accept them. Do not "fix" this by adding them to the simple encoder. */
+    /* These four carry parameters, so they deliberately stay OUT of
+     * nest_papillon_encode_simple_command(): the butterfly rejects a 1-byte
+     * frame with ACK_LEN_ERR because papillon_ble_parse_command() requires
+     * them to be 3 bytes (offsets) or 7 bytes (colour stops).
+     * The firmware does implement them - papillon_ble.h:107-110 and
+     * app_main.c:368-423 - so use the parameterised encoders declared further
+     * down (G-M, resolved in T15). "Fixing" this by adding them to the simple
+     * encoder would emit frames the receiver throws away. */
     NEST_PAPILLON_CMD_SET_TEMPERATURE_OFFSET = 0x0a,
     NEST_PAPILLON_CMD_SET_HUMIDITY_OFFSET = 0x0b,
     NEST_PAPILLON_CMD_SET_TEMPERATURE_COLOR_STOP = 0x0c,
@@ -73,6 +81,26 @@ size_t nest_papillon_encode_simple_command(nest_papillon_command_id_t id, uint8_
 size_t nest_papillon_encode_brightness_command(uint8_t brightness, uint8_t *out, size_t out_len);
 size_t nest_papillon_encode_color_command(uint8_t r, uint8_t g, uint8_t b, uint8_t *out, size_t out_len);
 size_t nest_papillon_encode_music_energy(uint8_t energy, uint8_t *out, size_t out_len);
+
+/* Calibration offsets. `*_x100` is the signed value in units of 0.01
+ * (0.01 degC / 0.01 %RH), matching the units reported in the status packet. */
+size_t nest_papillon_encode_temperature_offset(int16_t offset_x100, uint8_t *out, size_t out_len);
+size_t nest_papillon_encode_humidity_offset(int16_t offset_x100, uint8_t *out, size_t out_len);
+
+/* Environment colour stops: the band whose upper bound is `upper_bound_x100`
+ * takes colour (r,g,b). `index` must be < NEST_PAPILLON_ENV_COLOR_STOP_COUNT.
+ *
+ * CALLING CONVENTION (enforced by the receiver, not checked here): the
+ * butterfly keeps the stop bounds sorted and rejects any write that would break
+ * the ordering (set_env_color_stop(), papillon_effects.c:1380-1388). Write the
+ * stops in ascending index order in one pass so each bound lands between the
+ * already-written neighbour and the untouched default above it. */
+size_t nest_papillon_encode_temperature_color_stop(uint8_t index, int16_t upper_bound_x100,
+                                                   uint8_t r, uint8_t g, uint8_t b,
+                                                   uint8_t *out, size_t out_len);
+size_t nest_papillon_encode_humidity_color_stop(uint8_t index, int16_t upper_bound_x100,
+                                                uint8_t r, uint8_t g, uint8_t b,
+                                                uint8_t *out, size_t out_len);
 
 #ifdef __cplusplus
 }

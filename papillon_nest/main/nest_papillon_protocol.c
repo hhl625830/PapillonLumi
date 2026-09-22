@@ -101,3 +101,67 @@ size_t nest_papillon_encode_music_energy(uint8_t energy, uint8_t *out, size_t ou
     out[1] = energy;
     return 2;
 }
+
+static void write_i16_le(uint8_t *data, int16_t value)
+{
+    data[0] = (uint8_t)((uint16_t)value & 0xffu);
+    data[1] = (uint8_t)(((uint16_t)value >> 8) & 0xffu);
+}
+
+static size_t encode_env_offset(nest_papillon_command_id_t id, int16_t value_x100,
+                                uint8_t *out, size_t out_len)
+{
+    if (!out || out_len < NEST_PAPILLON_ENV_OFFSET_CMD_LEN) {
+        return 0;
+    }
+
+    out[0] = (uint8_t)id;
+    write_i16_le(&out[1], value_x100);
+    return NEST_PAPILLON_ENV_OFFSET_CMD_LEN;
+}
+
+static size_t encode_env_color_stop(nest_papillon_command_id_t id, uint8_t index,
+                                    int16_t upper_bound_x100, uint8_t r, uint8_t g, uint8_t b,
+                                    uint8_t *out, size_t out_len)
+{
+    if (!out || out_len < NEST_PAPILLON_ENV_COLOR_STOP_CMD_LEN) {
+        return 0;
+    }
+    if (index >= NEST_PAPILLON_ENV_COLOR_STOP_COUNT) {
+        return 0;
+    }
+
+    out[0] = (uint8_t)id;
+    out[1] = index;
+    write_i16_le(&out[2], upper_bound_x100);
+    out[4] = r;
+    out[5] = g;
+    out[6] = b;
+    return NEST_PAPILLON_ENV_COLOR_STOP_CMD_LEN;
+}
+
+size_t nest_papillon_encode_temperature_offset(int16_t offset_x100, uint8_t *out, size_t out_len)
+{
+    return encode_env_offset(NEST_PAPILLON_CMD_SET_TEMPERATURE_OFFSET, offset_x100, out, out_len);
+}
+
+size_t nest_papillon_encode_humidity_offset(int16_t offset_x100, uint8_t *out, size_t out_len)
+{
+    return encode_env_offset(NEST_PAPILLON_CMD_SET_HUMIDITY_OFFSET, offset_x100, out, out_len);
+}
+
+size_t nest_papillon_encode_temperature_color_stop(uint8_t index, int16_t upper_bound_x100,
+                                                   uint8_t r, uint8_t g, uint8_t b,
+                                                   uint8_t *out, size_t out_len)
+{
+    return encode_env_color_stop(NEST_PAPILLON_CMD_SET_TEMPERATURE_COLOR_STOP, index,
+                                 upper_bound_x100, r, g, b, out, out_len);
+}
+
+size_t nest_papillon_encode_humidity_color_stop(uint8_t index, int16_t upper_bound_x100,
+                                                uint8_t r, uint8_t g, uint8_t b,
+                                                uint8_t *out, size_t out_len)
+{
+    return encode_env_color_stop(NEST_PAPILLON_CMD_SET_HUMIDITY_COLOR_STOP, index,
+                                 upper_bound_x100, r, g, b, out, out_len);
+}
