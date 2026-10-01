@@ -56,6 +56,10 @@
 - 控制终端固件修复触摸路径 LVGL 跨线程竞争导致的看门狗重启：所有主任务调用的 `nest_ui_*` 公开 API 统一加 LVGL 锁（`nest_lcd_lock`/`nest_lcd_unlock`），lvgl 任务侧回调保持锁内运行不重复取锁。
 - 控制终端固件色盘页按 DESIGN.md §03 双层圆环定稿重做：预生成 360x360 色盘环位图（内环色相 58–132px 锥形渐变、白间隔环 132–143px、外环亮度 143–180px 白→灰→黑渐变，脚本 `scripts/gen_color_palette.py` 生成 `main/assets/color_palette.c`）；圆心 116px 实心色圆实时显示 hsv(色相,0.82,亮度) 并显示纯色 HEX（V 固定 1），文字按亮度自动切换黑/白；色相/亮度游标随拖动实时更新；新增 16px NotoSansSC 子集字体（点按同步/颜色/亮度/已同步/未连接等 17 字 + 数字符号）与顶部 Toast（1.4s 自动消失）；拖动内环改色相、外环调亮度（顶=255 底=0 对称映射），松手分别发送 05/06 命令并 toast 反馈，点圆心同步当前颜色；去掉 5 个预设色与「点按同步」提示文字。
 
+- 控制终端固件修复开机动画"完全不出画面"：真实原因是上电约 3 秒就 abort 重启，18 秒动画根本没机会播完。`nest_ble_central_init()` 是 NimBLE 唯一入口（`nimble_port_init()` + 内部调用 `nest_wifi_prov_ble_register()` 注册配网 GATT 表），却排在 `nest_wifi_init()` 之后。Wi-Fi 一开始握手，内部 DRAM 从 ~117 KB 掉到 ~61 KB、最大连续块只剩 31 KB，BLE 控制器拿不到连续内存 → `BLE_INIT: hci inits failed` → `nimble host init failed` → `nest_ble_central_init()` 返回 ESP_FAIL，而 app_main 用 `ESP_ERROR_CHECK` 包住它，于是整机重启。改动两处：BLE 初始化移到 `nest_wifi_init()` **之前**（堆还是空的时候拿内存，配网依赖 NimBLE 的顺序也顺了）；失败只记 `ESP_LOGE` 继续运行——配网挂掉不该让终端每 3 秒重启一次。
+- 控制终端固件回收 28.8 KB 内部 DRAM：`NEST_LVGL_DRAW_BUF_LINES` 40 → 20。根因是 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 把 ≤16 KB 的分配强制压在内部 RAM，8 MB PSRAM 完全无法分担（此前 `esp_timer_create` 报 `ESP_ERR_NO_MEM`、BLE HCI 初始化失败都源于此）。实测运行期内部堆从 **819 B / max_blk 384 B** 提升到 **15339 B / max_blk 10752 B**，Wi-Fi 握手后仍剩 23 KB。代价是全屏刷新分块从 9 次变 18 次，实测 `flush_ready` 计数约 700~1109 次/5 秒，帧率无明显损失；动画结束后进入时钟页，只刷脏区域，计数回落到 180 属正常。
+- 控制终端固件新增启动期可观测性：`app_main` 内 `log_heap()` 打印 internal / max_blk / dma / spiram / total，覆盖 boot、ui、ble、wifi、espnow、boot_shown、peripherals 各节点，并在主循环每 500 ms 采样一次（崩溃落在上电 3 秒，只有亚秒级采样能看到崩前水位）；`nest_lcd` 的 LVGL 任务新增 `lvgl diag: flush_ready=+N` 周期计数与 `lv_timer_handler blocked` 慢回调告警（`wait_for_flushing()` 卡死会让 LVGL 任务一直持有递归锁，导致后续 `nest_lcd_lock()` 全部失败，表现为"黑屏"）。
+
 ## 2026-07-13 - Project 001 AI 档案初始化
 
 范围：

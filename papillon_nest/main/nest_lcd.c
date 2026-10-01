@@ -59,12 +59,35 @@
 #define NEST_LCD_BACKLIGHT_MAX_DUTY ((1 << NEST_LCD_BACKLIGHT_RES) - 1)
 #define NEST_LCD_BACKLIGHT_DEFAULT 70
 
-#define NEST_LVGL_DRAW_BUF_LINES 40
+/* 40 -> 20: internal DRAM is the binding constraint on this board, not bandwidth.
+ *
+ * Heap tracing in app_main shows internal starting at 227 KB, with BLE (~68 KB)
+ * and Wi-Fi (~46 KB) leaving only ~819 B free and a 384 B largest block while
+ * 8 MB of PSRAM sits idle. That is what made `esp_timer_create` and the BLE
+ * controller's HCI init fail with NO_MEM and abort the board ~3 s after
+ * power-up. CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384 forces every allocation
+ * <= 16 KB onto internal, so PSRAM cannot relieve it - these two draw buffers
+ * (2 x H_RES x LINES x 2, DMA-capable internal) are the one large chunk we own.
+ * 20 lines gives back 28.8 KB.
+ *
+ * The cost is real: a full 360x360 refresh is 18 flushes instead of 9 and each
+ * one waits for on_color_trans_done. Watch the "lvgl diag: flush_ready=+N"
+ * counter - it should roughly double (was ~598 per 5 s at 40 lines). Far below
+ * double means SPI turnaround has become the bottleneck and this must go up. */
+#define NEST_LVGL_DRAW_BUF_LINES 20
 #define NEST_LVGL_TICK_PERIOD_MS 2
 #define NEST_LVGL_TASK_MAX_DELAY_MS 500
 #define NEST_LVGL_TASK_MIN_DELAY_MS (1000 / CONFIG_FREERTOS_HZ)
 #define NEST_LVGL_TASK_STACK_SIZE (6 * 1024)
 #define NEST_LVGL_TASK_PRIORITY 2
+/* Boot diagnostics. `lv_timer_handler()` normally returns in a few ms; a long
+ * run means it is stuck in `wait_for_flushing()` (spins on `disp->flushing`) or
+ * the software renderer is the bottleneck. Both look identical from the outside
+ * - "nothing on screen" - so they get separate counters: one counts how long
+ * the handler ran, the other counts how many times `on_color_trans_done`
+ * actually fired. */
+#define NEST_LVGL_TASK_SLOW_HANDLER_US (200 * 1000)
+#define NEST_LVGL_TASK_DIAG_PERIOD_US (5 * 1000 * 1000)
 
 #define LCD_OPCODE_READ_CMD (0x0BULL)
 
@@ -79,6 +102,7 @@ static lv_display_t *s_display;
  * esp_lvgl_port uses a recursive mutex for exactly the same reason. */
 static SemaphoreHandle_t s_lvgl_lock;
 static bool s_ready;
+static volatile uint32_t s_flush_ready_cnt;
 
 static const st77916_lcd_init_cmd_t s_vendor_init_new[] = {
     {0xF0, (uint8_t[]){0x28}, 1, 0},
@@ -441,6 +465,9 @@ static bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_
     (void)panel_io;
     (void)edata;
     lv_display_t *display = (lv_display_t *)user_ctx;
+    /* Runs in the SPI ISR, so no logging here - just count. Aligned 32-bit
+     * write, atomic on Xtensa. */
+    s_flush_ready_cnt++;
     lv_display_flush_ready(display);
     return false;
 }
@@ -466,10 +493,31 @@ static void lvgl_task(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG, "LVGL task started");
+    int64_t diag_last_us = esp_timer_get_time();
+    uint32_t diag_flush_last = s_flush_ready_cnt;
     while (true) {
         xSemaphoreTakeRecursive(s_lvgl_lock, portMAX_DELAY);
+        int64_t handler_start_us = esp_timer_get_time();
         uint32_t wait_ms = lv_timer_handler();
+        int64_t handler_us = esp_timer_get_time() - handler_start_us;
         xSemaphoreGiveRecursive(s_lvgl_lock);
+
+        /* A stuck `while(disp->flushing)` pins the LVGL task and, because it
+         * still owns the recursive mutex, makes every later nest_lcd_lock()
+         * fail - which silently kills nest_ui_init()/nest_ui_show_boot(). */
+        if (handler_us > NEST_LVGL_TASK_SLOW_HANDLER_US) {
+            ESP_LOGW(TAG, "lv_timer_handler blocked %lld ms (flush_ready=%lu)", (long long)(handler_us / 1000),
+                     (unsigned long)s_flush_ready_cnt);
+        }
+
+        int64_t now_us = esp_timer_get_time();
+        if (now_us - diag_last_us >= NEST_LVGL_TASK_DIAG_PERIOD_US) {
+            ESP_LOGI(TAG, "lvgl diag: stack_free=%lu flush_ready=+%lu",
+                     (unsigned long)uxTaskGetStackHighWaterMark(NULL),
+                     (unsigned long)(s_flush_ready_cnt - diag_flush_last));
+            diag_last_us = now_us;
+            diag_flush_last = s_flush_ready_cnt;
+        }
 
         wait_ms = MAX(wait_ms, NEST_LVGL_TASK_MIN_DELAY_MS);
         wait_ms = MIN(wait_ms, NEST_LVGL_TASK_MAX_DELAY_MS);

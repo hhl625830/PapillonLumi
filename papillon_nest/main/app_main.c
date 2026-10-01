@@ -3,7 +3,9 @@
 #include <stdio.h>
 
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -30,6 +32,29 @@
 #include "nest_wifi_ui.h"
 
 static const char *TAG = "papillon_nest";
+
+/* Boot heap trace.
+ *
+ * The board used to reboot ~3 s after power-up with
+ *   ESP_ERROR_CHECK failed: esp_err_t 0x101 (ESP_ERR_NO_MEM) ... esp_timer_create
+ * raised from the Wi-Fi/BT coexist layer the moment Wi-Fi reached assoc, so the
+ * BOOT animation never got to play. esp_timer_create only fails on allocation
+ * failure, i.e. internal DRAM is exhausted at that point.
+ *
+ * Internal and PSRAM are printed separately because CONFIG_SPIRAM_USE_MALLOC is
+ * on with CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384: every allocation <= 16 KB
+ * is forced onto internal DRAM, so 8 MB of PSRAM does not relieve the heap that
+ * actually runs out. `max_blk` matters as much as the total - a fragmented heap
+ * fails a small allocation just as readily as a full one. */
+static void log_heap(const char *step)
+{
+    ESP_LOGI(TAG, "heap[%s] internal=%u max_blk=%u dma=%u spiram=%u total=%u", step,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)esp_get_free_heap_size());
+}
 
 /* The loop only samples the touch controller now; event dispatch happens on the
  * LVGL task. Keep it quicker than the touch poll gate so sampling is not delayed. */
@@ -391,6 +416,7 @@ static bool post_touch_event(const nest_touch_event_t *event)
 void app_main(void)
 {
     ESP_LOGI(TAG, "Papillon Nest V0 prototype start");
+    log_heap("boot");
 
     nest_device_store_init();
     /* I2C first: the LCD, RTC, codec and touch controller all hang off buses
@@ -402,14 +428,42 @@ void app_main(void)
      * subsequent switch. */
     nest_page_manager_init();
     s_last_page = nest_page_manager_get_page();
+    log_heap("ui");
+
+    /* BLE before Wi-Fi, on purpose.
+     *
+     * nest_ble_central_init() is the one and only NimBLE entry point: it runs
+     * nimble_port_init() (controller + host) and registers the Wi-Fi
+     * provisioning GATT table from inside, so provisioning cannot come up
+     * before it either.
+     *
+     * The controller needs a large contiguous internal block, and Wi-Fi eats
+     * internal DRAM as soon as it starts associating: measured on this board,
+     * internal was ~117 KB / max_blk 73 KB before nest_wifi_init() and ~61 KB /
+     * max_blk 31 KB by the time Wi-Fi reached assoc, which is where
+     * `BLE_INIT: hci inits failed` -> nimble_port_init() -> ESP_FAIL used to
+     * abort the whole board ~3 s after power-up and kill the BOOT animation
+     * with it. Taking the controller while the heap is still empty fixes the
+     * allocation instead of papering over it. */
+    esp_err_t ble_ret = nest_ble_central_init();
+    log_heap("ble");
+    if (ble_ret != ESP_OK) {
+        /* Deliberately not ESP_ERROR_CHECK: a dead provisioning path must not
+         * reboot the terminal every 3 s. nest_ble_central_init() already treats
+         * a failed provisioning registration as non-fatal for the same reason. */
+        ESP_LOGE(TAG, "BLE central init failed: %s; butterfly control and Wi-Fi keep running without it",
+                 esp_err_to_name(ble_ret));
+    }
 
     /* Wi-Fi first: it owns netif/event loop and powers ESP-NOW + SNTP. */
     esp_err_t wifi_ret = nest_wifi_init();
+    log_heap("wifi");
     if (wifi_ret != ESP_OK) {
         ESP_LOGW(TAG, "Wi-Fi init failed: %s; on-screen setup stays available on next boot",
                  esp_err_to_name(wifi_ret));
     }
     esp_err_t espnow_ret = nest_espnow_init();
+    log_heap("espnow");
     if (espnow_ret != ESP_OK) {
         ESP_LOGW(TAG, "ESP-NOW init failed: %s; group control disabled", esp_err_to_name(espnow_ret));
     }
@@ -419,8 +473,8 @@ void app_main(void)
         ESP_LOGW(TAG, "time init failed: %s; watch face uses system uptime fallback", esp_err_to_name(time_ret));
     }
     nest_ui_show_boot();
+    log_heap("boot_shown");
 
-    ESP_ERROR_CHECK(nest_ble_central_init());
     esp_err_t touch_ret = nest_touch_init();
     if (touch_ret != ESP_OK) {
         ESP_LOGW(TAG, "touch init failed: %s; UI remains display-only", esp_err_to_name(touch_ret));
@@ -477,7 +531,10 @@ void app_main(void)
         }
     }
 
+    log_heap("peripherals");
+
     int64_t last_status_refresh_ms = 0;
+    int64_t last_heap_log_ms = 0;
     while (true) {
         nest_touch_event_t event;
         if (nest_touch_poll(&event)) {
@@ -485,6 +542,13 @@ void app_main(void)
         }
 
         int64_t now_ms = esp_timer_get_time() / 1000;
+        /* Sampled far more often than the status refresh on purpose: the NO_MEM
+         * abort lands ~3 s after power-up, so only a sub-second trace shows the
+         * heap level in the seconds right before Wi-Fi reaches assoc. */
+        if (now_ms - last_heap_log_ms >= 500) {
+            last_heap_log_ms = now_ms;
+            log_heap("run");
+        }
         if (now_ms - last_status_refresh_ms >= NEST_STATUS_REFRESH_PERIOD_MS) {
             /* Snapshot refresh is driven by nest_ui's own page timer now; the
              * 5 s tick only keeps scanning and asking for a fresh status. */
