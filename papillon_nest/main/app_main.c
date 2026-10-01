@@ -63,6 +63,9 @@ static void log_heap(const char *step)
 #define NEST_TOUCH_TAP_MAX_PX 22
 #define NEST_TOUCH_LONG_PRESS_MS 700
 
+/* Manual §2.6: five minutes without a touch puts the dial to sleep. */
+#define NEST_SCREENSAVER_IDLE_MS (5 * 60 * 1000)
+
 /* Touch samples are read on the app task (I2C, may block) and handed to the
  * LVGL task through this queue. Dispatching inside an lv_timer means the event
  * handler runs in the LVGL thread already holding the lock, so hit testing and
@@ -73,6 +76,10 @@ static void log_heap(const char *step)
 static bool s_brightness_dragging;
 static bool s_hue_dragging;
 static bool s_swipe_active;
+/* Drives the screensaver idle timer. Seeded at start-up so the dial sleeps five
+ * minutes after power-on if nobody touches it, not five minutes after the first
+ * press that never comes. */
+static int64_t s_last_input_ms;
 static nest_wifi_state_t s_last_wifi_state = NEST_WIFI_STATE_DISABLED;
 /* Last world the audio policy has been reconciled against - see the loop. This
  * is why entering MUSIC is detected as an edge rather than as a poll: asking for
@@ -285,6 +292,19 @@ static void handle_touch_event(const nest_touch_event_t *event)
                 nest_ui_set_color_overlay(false);
             }
             break;
+        }
+
+        /* Page dots are global navigation: the same five dots ride on every
+         * world, and D-22 has a tap on dot N jump straight to world N. Checked
+         * before the per-world branches below; the palette overlay is handled
+         * above, and it covers the dots while it is open. */
+        if (is_tap_release(event)) {
+            uint8_t dot_index = 0;
+            if (nest_ui_control_at(event->x, event->y, &dot_index) == NEST_UI_CONTROL_PAGE_DOT &&
+                dot_index < NEST_PAGE_COUNT) {
+                (void)nest_page_manager_request_page((nest_page_t)dot_index);
+                break;
+            }
         }
 
         if (nest_page_manager_get_page() == NEST_PAGE_MUSIC && is_tap_release(event)) {
@@ -531,14 +551,27 @@ void app_main(void)
     log_heap("peripherals");
 
     int64_t last_status_refresh_ms = 0;
+    s_last_input_ms = esp_timer_get_time() / 1000;
     int64_t last_heap_log_ms = 0;
     while (true) {
         nest_touch_event_t event;
         if (nest_touch_poll(&event)) {
-            (void)post_touch_event(&event);
+            s_last_input_ms = esp_timer_get_time() / 1000;
+            /* §2.6: while asleep the first touch only wakes the dial. Dispatching
+             * it as well would let a half-awake finger open the Wi-Fi setup or
+             * jump worlds, so the wake-up press is consumed here. */
+            if (nest_ui_screensaver_active()) {
+                nest_ui_set_screensaver(false);
+            } else {
+                (void)post_touch_event(&event);
+            }
         }
 
         int64_t now_ms = esp_timer_get_time() / 1000;
+        if (!nest_ui_screensaver_active() &&
+            now_ms - s_last_input_ms >= NEST_SCREENSAVER_IDLE_MS) {
+            nest_ui_set_screensaver(true);
+        }
         /* Sampled far more often than the status refresh on purpose: the NO_MEM
          * abort lands ~3 s after power-up, so only a sub-second trace shows the
          * heap level in the seconds right before Wi-Fi reaches assoc. */
@@ -557,8 +590,29 @@ void app_main(void)
         nest_wifi_state_t wifi_state = nest_wifi_get_state();
         if (wifi_state != s_last_wifi_state) {
             s_last_wifi_state = wifi_state;
-            nest_ui_update_wifi_state(wifi_state == NEST_WIFI_STATE_CONNECTED);
-            ESP_LOGI(TAG, "Wi-Fi state: %d", (int)wifi_state);
+            /* Driver state -> visual state (§2.3). The UI owns the four icon
+             * states, so the mapping happens here rather than in nest_ui: the
+             * UI must not depend on the Wi-Fi driver's enum. DISABLED and IDLE
+             * both mean "no network yet", which is the same grey. */
+            nest_ui_wifi_state_t ui_wifi_state;
+            switch (wifi_state) {
+            case NEST_WIFI_STATE_CONNECTING:
+                ui_wifi_state = NEST_UI_WIFI_PROVISIONING;
+                break;
+            case NEST_WIFI_STATE_CONNECTED:
+                ui_wifi_state = NEST_UI_WIFI_CONNECTED;
+                break;
+            case NEST_WIFI_STATE_FAILED:
+                ui_wifi_state = NEST_UI_WIFI_FAILED;
+                break;
+            case NEST_WIFI_STATE_DISABLED:
+            case NEST_WIFI_STATE_IDLE:
+            default:
+                ui_wifi_state = NEST_UI_WIFI_UNPROVISIONED;
+                break;
+            }
+            nest_ui_update_wifi_state(ui_wifi_state);
+            ESP_LOGI(TAG, "Wi-Fi state: %d -> ui %d", (int)wifi_state, (int)ui_wifi_state);
         }
 
         /* Audio source policy (T09/G08). This is the only place outside the

@@ -13,6 +13,17 @@ extern "C" {
 /* The world list lives in nest_page_state.h (L1) so the page manager, the UI
  * and every future nest_world_* share one definition. Do not redeclare a
  * second page enum here. */
+/* Manual §2.3 - the Wi-Fi icon is a four-state indicator, not a connected flag.
+ * Deliberately its own enum rather than nest_wifi_state_t: the UI must not
+ * depend on the Wi-Fi driver's state machine (architecture §9.7), so app_main
+ * maps driver state -> visual state at the call site. */
+typedef enum {
+    NEST_UI_WIFI_UNPROVISIONED = 0, /* grey - factory fresh or credentials lost */
+    NEST_UI_WIFI_PROVISIONING,      /* grey + 0.5 Hz breathe */
+    NEST_UI_WIFI_CONNECTED,         /* white */
+    NEST_UI_WIFI_FAILED,            /* grey + red bang blinking for 30 s */
+} nest_ui_wifi_state_t;
+
 typedef enum {
     NEST_UI_CONTROL_NONE = 0,
     NEST_UI_CONTROL_BRIGHTNESS,
@@ -23,6 +34,8 @@ typedef enum {
     NEST_UI_CONTROL_MUSIC_PLAY,
     NEST_UI_CONTROL_MUSIC_NEXT,
     NEST_UI_CONTROL_WIFI_CONFIG,
+    /* D-22: tap the Nth page dot to jump to world N. `index` carries N. */
+    NEST_UI_CONTROL_PAGE_DOT,
 } nest_ui_control_t;
 
 typedef struct {
@@ -56,7 +69,16 @@ uint16_t nest_ui_get_hue(void);
 void nest_ui_set_hue(uint16_t hue);
 void nest_ui_get_current_color(nest_ui_light_color_t *out);
 void nest_ui_show_toast(const char *text);
-void nest_ui_update_wifi_state(bool connected);
+void nest_ui_update_wifi_state(nest_ui_wifi_state_t state);
+
+/* Manual §2.6/§2.7: five minutes without input puts the dial to sleep and any
+ * touch wakes it. Only the hands go - date, Wi-Fi icon and page dots stay, so
+ * the dial still reads as a clock. The 400 ms figure is the fade, not a delay.
+ *
+ * Ownership: app_main owns the idle timer and decides when to call this; the UI
+ * only knows how to render asleep vs awake. */
+void nest_ui_set_screensaver(bool on);
+bool nest_ui_screensaver_active(void);
 void nest_ui_handle_music_control(nest_ui_control_t control);
 const nest_ui_light_effect_t *nest_ui_select_light_effect(uint8_t index);
 const nest_ui_light_effect_t *nest_ui_select_next_light_effect(int8_t direction);

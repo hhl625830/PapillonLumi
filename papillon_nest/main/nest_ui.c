@@ -70,10 +70,45 @@ static const char *TAG = "nest_ui";
 #define NEST_UI_WIFI_ICON_CY 85
 #define NEST_UI_WIFI_ICON_HIT_R 28
 
+/* Manual §2.3 colours: grey for "nothing here", white for "connected".
+ * PROVISIONING breathes at 0.5 Hz (2 s period); FAILED blinks the red bang at
+ * 1 Hz and gives up after 30 s, falling back to plain grey. */
+#define NEST_UI_WIFI_GREY 0x6A6A6A
+#define NEST_UI_WIFI_WHITE 0xF1FAEE
+#define NEST_UI_WIFI_BANG_COLOR 0xE52F42
+#define NEST_UI_WIFI_BREATHE_PERIOD_MS 2000
+#define NEST_UI_WIFI_BANG_PERIOD_MS 1000
+#define NEST_UI_WIFI_FAIL_TIMEOUT_MS 30000
+#define NEST_UI_WIFI_ANIM_TICK_MS 100
+
+/* Manual §2.6/§2.7: 400 ms to fall asleep, 400 ms to wake. */
+#define NEST_UI_SCREENSAVER_FADE_MS 400
+
 /* Manual §2.2 puts the centre date at r <= 60. It sits on the 6 o'clock side
  * (positive y is down) so it clears the hub dot, and mirrors the temperature /
  * humidity pair that holds ±46 on the opposite side. */
 #define NEST_UI_CLOCK_DATE_Y 46
+
+/* Page indicator (D-22): five dots on a shallow arc along the bottom edge.
+ *
+ * The cross-page overview (§0.2) asks for "r ~= 180, five per 72 degrees" while
+ * the per-screen drawing (§2.2) shows a row along the bottom edge, and the two
+ * cannot both hold - a full 72 degree circle pushes dots up the left and right
+ * flanks, where they collide with each world's own content and stop reading as
+ * a page position. The bottom arc wins: it is the smartwatch convention, it is
+ * where the eye ends its scan and where the thumb lands, and §2.2 is the more
+ * specific of the two sources.
+ *
+ * r = 176 with a 6 px dot occupies 173..179, the only band left once the dial's
+ * own tick ring (163..175) and the 180 px visible radius are accounted for.
+ * 9 degree spacing over a 36 degree span reads as a near-flat row. */
+#define NEST_UI_PAGE_DOT_R 176
+#define NEST_UI_PAGE_DOT_SIZE 6
+#define NEST_UI_PAGE_DOT_FIRST_DEG 108.0f   /* leftmost dot; counts down to 72 */
+#define NEST_UI_PAGE_DOT_STEP_DEG 9.0f
+/* Neighbouring dots sit 27.7 px apart, so half of that is the widest hit
+ * radius that cannot make two dots ambiguous. */
+#define NEST_UI_PAGE_DOT_HIT_R 13
 /* Window after a local ring edit during which echoed status packets are ignored. */
 #define NEST_UI_BRIGHT_ECHO_GUARD_MS 3000
 
@@ -98,7 +133,7 @@ typedef struct {
     lv_obj_t *clock_date;
     lv_obj_t *wifi_arcs[3];
     lv_obj_t *wifi_dot;
-    bool wifi_connected;
+    lv_obj_t *wifi_bang;
     lv_obj_t *clock_ticks[60];
     lv_obj_t *clock_numbers[12];
     lv_obj_t *clock_hands[3];
@@ -115,7 +150,16 @@ typedef struct {
     lv_obj_t *bright_marker_value;
     lv_obj_t *toast;
     lv_timer_t *toast_timer;
-    lv_obj_t *page_dots;
+    lv_obj_t *page_dots[NEST_PAGE_COUNT];
+    nest_ui_wifi_state_t wifi_state;
+    lv_timer_t *wifi_anim_timer;
+    int64_t wifi_state_since_ms;
+    bool screensaver;
+    /* Dot centres in screen coordinates. Kept alongside the objects because the
+     * hit test needs them: lv_obj_get_x()/get_y() do not read back the position
+     * these dots are placed at (they come back 0), so asking LVGL is not an
+     * option here. */
+    lv_point_t page_dot_centers[NEST_PAGE_COUNT];
     lv_obj_t *boot_layer;
     lv_obj_t *boot_dial;
     lv_obj_t *boot_glow;
@@ -201,17 +245,170 @@ static float clamp_f(float value, float min, float max)
     return value;
 }
 
-static void update_wifi_icon(void)
+static void set_wifi_icon_color(uint32_t color_hex)
 {
-    uint32_t color = s_ui.wifi_connected ? 0xFFFFFF : 0x4A5262;
     for (uint8_t i = 0; i < 3; ++i) {
         if (s_ui.wifi_arcs[i]) {
-            lv_obj_set_style_arc_color(s_ui.wifi_arcs[i], lv_color_hex(color), LV_PART_MAIN);
+            lv_obj_set_style_arc_color(s_ui.wifi_arcs[i], lv_color_hex(color_hex), LV_PART_MAIN);
         }
     }
     if (s_ui.wifi_dot) {
-        lv_obj_set_style_bg_color(s_ui.wifi_dot, lv_color_hex(color), 0);
+        lv_obj_set_style_bg_color(s_ui.wifi_dot, lv_color_hex(color_hex), 0);
     }
+}
+
+/* Opacity is the animation channel: PROVISIONING and FAILED keep the icon grey
+ * and move only its alpha, so the colour stays meaningful. */
+static void set_wifi_icon_opa(lv_opa_t opa)
+{
+    for (uint8_t i = 0; i < 3; ++i) {
+        if (s_ui.wifi_arcs[i]) {
+            lv_obj_set_style_arc_opa(s_ui.wifi_arcs[i], opa, LV_PART_MAIN);
+        }
+    }
+    if (s_ui.wifi_dot) {
+        lv_obj_set_style_bg_opa(s_ui.wifi_dot, opa, 0);
+    }
+}
+
+static void set_wifi_bang_visible(bool visible)
+{
+    if (!s_ui.wifi_bang) {
+        return;
+    }
+    if (visible) {
+        lv_obj_clear_flag(s_ui.wifi_bang, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_ui.wifi_bang, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Paint the static half of a state. The animated half (breathing alpha, blinking
+ * bang) is driven by wifi_anim_timer_cb(). */
+static void update_wifi_icon(void)
+{
+    switch (s_ui.wifi_state) {
+    case NEST_UI_WIFI_CONNECTED:
+        set_wifi_icon_color(NEST_UI_WIFI_WHITE);
+        set_wifi_icon_opa(LV_OPA_COVER);
+        set_wifi_bang_visible(false);
+        break;
+    case NEST_UI_WIFI_PROVISIONING:
+    case NEST_UI_WIFI_FAILED:
+    case NEST_UI_WIFI_UNPROVISIONED:
+    default:
+        set_wifi_icon_color(NEST_UI_WIFI_GREY);
+        set_wifi_icon_opa(LV_OPA_COVER);
+        set_wifi_bang_visible(false);
+        break;
+    }
+}
+
+/* One anim per hand. Static because lv_anim_start() keeps the structure alive
+ * after the caller returns. */
+static lv_anim_t s_hand_fade_anim[3];
+
+static void hand_fade_cb(void *var, int32_t value)
+{
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
+}
+
+/* Fading out ends at alpha 0, which is invisible but still drawn on every one
+ * of the page timer's 1 Hz updates. Take the hand out of the tree once it is
+ * dark; waking clears the flag before fading back in. */
+static void hand_fade_completed_cb(lv_anim_t *anim)
+{
+    /* lv_anim_get_var() is not exposed in this LVGL version; the var is a
+     * public field on lv_anim_t. */
+    lv_obj_t *hand = (lv_obj_t *)anim->var;
+    if (hand && s_ui.screensaver) {
+        lv_obj_add_flag(hand, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Sleeping hides the hands only (§2.7): date, Wi-Fi icon and page dots stay, so
+ * the dial keeps telling the time at a glance. The page timer keeps running
+ * underneath, which means update_clock_page() still moves the hidden hands -
+ * they are simply not drawn, and they are in the right place the moment we
+ * wake. */
+static void apply_screensaver_locked(bool on)
+{
+    for (uint8_t i = 0; i < 3; ++i) {
+        lv_obj_t *hand = s_ui.clock_hands[i];
+        if (!hand) {
+            continue;
+        }
+        lv_anim_delete(hand, hand_fade_cb);
+        if (on) {
+            lv_obj_clear_flag(hand, LV_OBJ_FLAG_HIDDEN);
+            lv_anim_init(&s_hand_fade_anim[i]);
+            lv_anim_set_var(&s_hand_fade_anim[i], hand);
+            lv_anim_set_exec_cb(&s_hand_fade_anim[i], hand_fade_cb);
+            lv_anim_set_time(&s_hand_fade_anim[i], NEST_UI_SCREENSAVER_FADE_MS);
+            lv_anim_set_values(&s_hand_fade_anim[i], LV_OPA_COVER, LV_OPA_TRANSP);
+            lv_anim_set_completed_cb(&s_hand_fade_anim[i], hand_fade_completed_cb);
+            lv_anim_start(&s_hand_fade_anim[i]);
+        } else {
+            lv_obj_clear_flag(hand, LV_OBJ_FLAG_HIDDEN);
+            lv_anim_init(&s_hand_fade_anim[i]);
+            lv_anim_set_var(&s_hand_fade_anim[i], hand);
+            lv_anim_set_exec_cb(&s_hand_fade_anim[i], hand_fade_cb);
+            lv_anim_set_time(&s_hand_fade_anim[i], NEST_UI_SCREENSAVER_FADE_MS);
+            lv_anim_set_values(&s_hand_fade_anim[i], LV_OPA_TRANSP, LV_OPA_COVER);
+            lv_anim_start(&s_hand_fade_anim[i]);
+        }
+    }
+}
+
+bool nest_ui_screensaver_active(void)
+{
+    return s_ui.screensaver;
+}
+
+void nest_ui_set_screensaver(bool on)
+{
+    if (!nest_lcd_lock(1000)) {
+        return;
+    }
+    if (s_ui.screensaver == on) {
+        nest_lcd_unlock();
+        return;
+    }
+    s_ui.screensaver = on;
+    apply_screensaver_locked(on);
+    ESP_LOGI(TAG, "screensaver %s", on ? "on" : "off");
+    nest_lcd_unlock();
+}
+
+/* 100 ms tick, running only while a state needs animation. Both animations are
+ * derived from elapsed time rather than an accumulated counter, so a missed or
+ * late tick cannot make the phase drift. */
+static void wifi_anim_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    int64_t elapsed_ms = esp_timer_get_time() / 1000 - s_ui.wifi_state_since_ms;
+
+    if (s_ui.wifi_state == NEST_UI_WIFI_FAILED) {
+        if (elapsed_ms >= NEST_UI_WIFI_FAIL_TIMEOUT_MS) {
+            /* 30 s without a connection: stop shouting and settle to grey. */
+            nest_ui_update_wifi_state(NEST_UI_WIFI_UNPROVISIONED);
+            return;
+        }
+        set_wifi_bang_visible((elapsed_ms % NEST_UI_WIFI_BANG_PERIOD_MS) <
+                              (NEST_UI_WIFI_BANG_PERIOD_MS / 2));
+        return;
+    }
+
+    if (s_ui.wifi_state != NEST_UI_WIFI_PROVISIONING) {
+        lv_timer_pause(timer);
+        return;
+    }
+
+    /* 0.5 Hz breathe over a 2 s period, 40..255 alpha. */
+    float phase = (float)(elapsed_ms % NEST_UI_WIFI_BREATHE_PERIOD_MS) /
+                  (float)NEST_UI_WIFI_BREATHE_PERIOD_MS;
+    float k = 0.5f + 0.5f * sinf(phase * 2.0f * NEST_UI_PI);
+    set_wifi_icon_opa((lv_opa_t)lroundf(40.0f + 215.0f * k));
 }
 
 static float angle_from_point(uint16_t x, uint16_t y)
@@ -386,14 +583,16 @@ static void set_page_visible_locked(nest_page_t page)
     }
     /* The palette floats above the worlds, so it never survives a switch. */
     apply_color_overlay_locked(false);
-    if (s_ui.page_dots) {
-        char dots[NEST_PAGE_COUNT + 1];
-        for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
-            dots[i] = '.';
+    /* D-22: same five dots on every world, only the highlight moves. The
+     * inactive grey is the Wi-Fi icon's disconnected grey, so the dial speaks
+     * one colour language for "nothing here". */
+    for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
+        if (!s_ui.page_dots[i]) {
+            continue;
         }
-        dots[NEST_PAGE_COUNT] = '\0';
-        dots[page] = '*';
-        lv_label_set_text(s_ui.page_dots, dots);
+        bool active = (i == (uint8_t)page);
+        lv_obj_set_style_bg_color(s_ui.page_dots[i], lv_color_hex(active ? 0xF1FAEE : 0x4A5262), 0);
+        lv_obj_set_style_bg_opa(s_ui.page_dots[i], active ? LV_OPA_COVER : LV_OPA_60, 0);
     }
     nest_music_set_visible(page == NEST_PAGE_MUSIC);
 }
@@ -694,6 +893,14 @@ static void setup_pages(void)
     lv_obj_set_style_bg_opa(s_ui.wifi_dot, LV_OPA_COVER, 0);
     lv_obj_align(s_ui.wifi_dot, LV_ALIGN_CENTER, 0, -95);
 
+    /* Red bang for the failed state (§2.3). Sits just right of the icon and
+     * starts hidden; the animation timer is the only thing that shows it. */
+    s_ui.wifi_bang = make_label(s_ui.pages[NEST_PAGE_TIME], "!", NEST_UI_WIFI_BANG_COLOR,
+                                &lv_font_montserrat_20);
+    lv_obj_align(s_ui.wifi_bang, LV_ALIGN_CENTER, NEST_UI_WIFI_ICON_CX - 180 + 26,
+                 NEST_UI_WIFI_ICON_CY - 180);
+    lv_obj_add_flag(s_ui.wifi_bang, LV_OBJ_FLAG_HIDDEN);
+
     /* clock_time stays hidden: manual §2.1 strips the dial down to time +
      * Wi-Fi, so there is no top bar and no device name or MAC on this world,
      * and D-61 keeps the "invite a butterfly" hint off page 1 entirely. Only
@@ -799,8 +1006,34 @@ static void setup_pages(void)
     s_ui.hue = 174;
     s_ui.bright_angle = (1.0f - (float)s_light_brightness / 255.0f) * 180.0f;
 
-    s_ui.page_dots = make_label(s_ui.screen, "*....", 0xE8EDF5, &lv_font_montserrat_14);
-    lv_obj_align(s_ui.page_dots, LV_ALIGN_BOTTOM_MID, 0, -10);
+    /* Five dots, left to right = page 1..5. Created before the colour overlay
+     * so the palette, which is a full-screen sheet, covers them while it is
+     * open; they still sit above every world because the worlds were created
+     * first. */
+    for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
+        float angle = (NEST_UI_PAGE_DOT_FIRST_DEG - (float)i * NEST_UI_PAGE_DOT_STEP_DEG) *
+                      NEST_UI_PI / 180.0f;
+        int32_t cx = (int32_t)lroundf(180.0f + cosf(angle) * (float)NEST_UI_PAGE_DOT_R);
+        int32_t cy = (int32_t)lroundf(180.0f + sinf(angle) * (float)NEST_UI_PAGE_DOT_R);
+        lv_obj_t *dot = lv_obj_create(s_ui.screen);
+        lv_obj_remove_style_all(dot);
+        lv_obj_set_size(dot, NEST_UI_PAGE_DOT_SIZE, NEST_UI_PAGE_DOT_SIZE);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_set_pos(dot, (lv_coord_t)(cx - NEST_UI_PAGE_DOT_SIZE / 2),
+                       (lv_coord_t)(cy - NEST_UI_PAGE_DOT_SIZE / 2));
+        s_ui.page_dots[i] = dot;
+        s_ui.page_dot_centers[i].x = (lv_coord_t)cx;
+        s_ui.page_dot_centers[i].y = (lv_coord_t)cy;
+    }
+    ESP_LOGI(TAG, "page dots r=%d size=%d at (%d,%d) (%d,%d) (%d,%d) (%d,%d) (%d,%d)",
+             NEST_UI_PAGE_DOT_R, NEST_UI_PAGE_DOT_SIZE,
+             s_ui.page_dot_centers[0].x, s_ui.page_dot_centers[0].y,
+             s_ui.page_dot_centers[1].x, s_ui.page_dot_centers[1].y,
+             s_ui.page_dot_centers[2].x, s_ui.page_dot_centers[2].y,
+             s_ui.page_dot_centers[3].x, s_ui.page_dot_centers[3].y,
+             s_ui.page_dot_centers[4].x, s_ui.page_dot_centers[4].y);
+
     s_ui.page = NEST_PAGE_TIME;
     set_page_visible_locked(s_ui.page);
     update_clock_page();
@@ -1119,6 +1352,13 @@ void nest_ui_init(void)
     if (s_guard_timer == NULL) {
         s_guard_timer = lv_timer_create(guard_timer_cb, 500, NULL);
     }
+    /* Created paused: the icon is static grey until a state that animates it
+     * arrives, and a 100 ms tick that runs for nothing is exactly the kind of
+     * background cost this screen cannot afford. */
+    if (s_ui.wifi_anim_timer == NULL) {
+        s_ui.wifi_anim_timer = lv_timer_create(wifi_anim_timer_cb, NEST_UI_WIFI_ANIM_TICK_MS, NULL);
+        lv_timer_pause(s_ui.wifi_anim_timer);
+    }
     lv_timer_resume(s_ui.boot_timer);
     lv_timer_resume(s_guard_timer);
     lv_timer_resume(s_ui.page_timer);
@@ -1163,13 +1403,29 @@ void nest_ui_show_boot(void)
  * value the UI still pulls, and page_timer_cb() reaches it directly - the
  * public nest_ui_show_device_snapshot() hook went away with the snapshot. */
 
-void nest_ui_update_wifi_state(bool connected)
+void nest_ui_update_wifi_state(nest_ui_wifi_state_t state)
 {
     if (!nest_lcd_lock(1000)) {
         return;
     }
-    s_ui.wifi_connected = connected;
+    /* app_main already de-duplicates on the driver state, but the animation is
+     * phased from this timestamp, so a repeat call must not restart it - the
+     * breathe would freeze at full alpha if the caller polled every tick. */
+    bool changed = (s_ui.wifi_state != state);
+    s_ui.wifi_state = state;
+    if (changed) {
+        s_ui.wifi_state_since_ms = esp_timer_get_time() / 1000;
+    }
     update_wifi_icon();
+
+    bool animated = (state == NEST_UI_WIFI_PROVISIONING || state == NEST_UI_WIFI_FAILED);
+    if (s_ui.wifi_anim_timer) {
+        if (animated) {
+            lv_timer_resume(s_ui.wifi_anim_timer);
+        } else {
+            lv_timer_pause(s_ui.wifi_anim_timer);
+        }
+    }
     nest_lcd_unlock();
 }
 
@@ -1351,6 +1607,24 @@ static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *inde
             return NEST_UI_CONTROL_MUSIC_NEXT;
         default:
             break;
+        }
+    }
+
+    /* Page dots get last refusal: they live on the outermost ring, so a world's
+     * own controls are allowed to claim the tap first. D-22 - tap dot N to jump
+     * to world N. */
+    for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
+        lv_obj_t *dot = s_ui.page_dots[i];
+        if (!dot) {
+            continue;
+        }
+        int32_t ddx = (int32_t)x - s_ui.page_dot_centers[i].x;
+        int32_t ddy = (int32_t)y - s_ui.page_dot_centers[i].y;
+        if (ddx * ddx + ddy * ddy <= NEST_UI_PAGE_DOT_HIT_R * NEST_UI_PAGE_DOT_HIT_R) {
+            if (index) {
+                *index = i;
+            }
+            return NEST_UI_CONTROL_PAGE_DOT;
         }
     }
     return NEST_UI_CONTROL_NONE;
