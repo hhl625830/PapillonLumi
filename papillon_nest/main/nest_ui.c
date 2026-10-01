@@ -69,6 +69,11 @@ static const char *TAG = "nest_ui";
 #define NEST_UI_WIFI_ICON_CX 180
 #define NEST_UI_WIFI_ICON_CY 85
 #define NEST_UI_WIFI_ICON_HIT_R 28
+
+/* Manual §2.2 puts the centre date at r <= 60. It sits on the 6 o'clock side
+ * (positive y is down) so it clears the hub dot, and mirrors the temperature /
+ * humidity pair that holds ±46 on the opposite side. */
+#define NEST_UI_CLOCK_DATE_Y 46
 /* Window after a local ring edit during which echoed status packets are ignored. */
 #define NEST_UI_BRIGHT_ECHO_GUARD_MS 3000
 
@@ -91,9 +96,6 @@ typedef struct {
     bool color_overlay_visible;
     lv_obj_t *clock_time;
     lv_obj_t *clock_date;
-    lv_obj_t *clock_status;
-    lv_obj_t *clock_temp;
-    lv_obj_t *clock_humi;
     lv_obj_t *wifi_arcs[3];
     lv_obj_t *wifi_dot;
     bool wifi_connected;
@@ -197,34 +199,6 @@ static float clamp_f(float value, float min, float max)
         return max;
     }
     return value;
-}
-
-static uint32_t lerp_color(uint32_t from, uint32_t to, float k)
-{
-    uint32_t r = (uint32_t)(((from >> 16) & 0xff) + (int32_t)(((to >> 16) & 0xff) - ((from >> 16) & 0xff)) * k);
-    uint32_t g = (uint32_t)(((from >> 8) & 0xff) + (int32_t)(((to >> 8) & 0xff) - ((from >> 8) & 0xff)) * k);
-    uint32_t b = (uint32_t)((from & 0xff) + (int32_t)((to & 0xff) - (from & 0xff)) * k);
-    return (r << 16) | (g << 8) | b;
-}
-
-/* Temperature >= 30 C fades pink -> deep red; below it stays neutral grey. */
-static uint32_t env_temp_color(int16_t temperature_c_x100)
-{
-    float temp = (float)temperature_c_x100 / 100.0f;
-    if (temp < 30.0f) {
-        return 0x8A93A3;
-    }
-    return lerp_color(0xFF9AA5, 0xE52F42, clamp_f((temp - 30.0f) / 10.0f, 0.0f, 1.0f));
-}
-
-/* Humidity >= 60% fades light blue -> deep blue; below it stays neutral grey. */
-static uint32_t env_humi_color(uint16_t humidity_percent_x100)
-{
-    float humi = (float)humidity_percent_x100 / 100.0f;
-    if (humi < 60.0f) {
-        return 0x8A93A3;
-    }
-    return lerp_color(0x7CC4FF, 0x1457D9, clamp_f((humi - 60.0f) / 40.0f, 0.0f, 1.0f));
 }
 
 static void update_wifi_icon(void)
@@ -446,6 +420,63 @@ void nest_ui_set_color_overlay(bool visible)
     nest_lcd_unlock();
 }
 
+/* Indexed by struct tm::tm_wday, which counts 0 = Sunday. */
+static const char *s_weekday_names[7] = {
+    "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT",
+};
+
+/* Dial centre date: "10/02 FRI", refreshed 1/min.
+ *
+ * clock_date used to be created and then immediately hidden, so the dial never
+ * showed a date at all. The label is pure ASCII - month/day digits and a
+ * three-letter weekday - so it renders with montserrat rather than the CJK
+ * nest_font_16 asset, which only earns its flash here if the text is Chinese.
+ *
+ * page_timer_cb() runs this every second, but lv_label_set_text() dirties the
+ * label on every call, which would repaint the dial once a second for a field
+ * that changes once a minute. The cache holds the source fields rather than
+ * the rendered string, so an unchanged tick costs nothing and the effective
+ * refresh stays at 1/min. */
+static void update_clock_date(void)
+{
+    if (!s_ui.clock_date) {
+        return;
+    }
+    struct tm timeinfo = { 0 };
+    nest_time_get_local(&timeinfo);
+
+    /* tm_year counts from 1900, so <= 100 means the clock has never settled:
+     * neither SNTP nor the RTC has produced a usable time yet (seen on every
+     * cold boot as "RTC time is not valid yet"). Painting 1970-01-01 would be
+     * worse than a placeholder, so fall back to the same "--" shape the
+     * temperature / humidity slots use when no butterfly is connected. */
+    bool valid = timeinfo.tm_year > 100;
+    int mon = valid ? timeinfo.tm_mon + 1 : 0;
+    int mday = valid ? timeinfo.tm_mday : 0;
+    int wday = (valid && timeinfo.tm_wday >= 0 && timeinfo.tm_wday < 7) ? timeinfo.tm_wday : -1;
+
+    static int last_mon = -1;
+    static int last_mday = -1;
+    static int last_wday = -2;
+    if (mon == last_mon && mday == last_mday && wday == last_wday) {
+        return;
+    }
+    last_mon = mon;
+    last_mday = mday;
+    last_wday = wday;
+
+    if (wday >= 0) {
+        lv_label_set_text_fmt(s_ui.clock_date, "%02d/%02d %s", mon, mday, s_weekday_names[wday]);
+        lv_obj_set_style_text_color(s_ui.clock_date, lv_color_hex(0xE8EDF5), 0);
+    } else {
+        lv_label_set_text(s_ui.clock_date, "--/--");
+        lv_obj_set_style_text_color(s_ui.clock_date, lv_color_hex(0x8A93A3), 0);
+    }
+    /* One line per real change, i.e. at most 1/min - the cache above keeps the
+     * 1 Hz page timer out of here. */
+    ESP_LOGI(TAG, "clock date -> %s", lv_label_get_text(s_ui.clock_date));
+}
+
 static void update_clock_page(void)
 {
     struct tm timeinfo = { 0 };
@@ -470,6 +501,7 @@ static void update_clock_page(void)
         };
         lv_line_set_points(s_ui.clock_hands[i], s_ui.clock_hand_points[i], 2);
     }
+    update_clock_date();
 }
 
 static void update_planet_selection(void)
@@ -541,11 +573,10 @@ static void toast_hide_cb(lv_timer_t *timer)
     lv_timer_pause(timer);
 }
 
-/* Defined below. Both run with the LVGL lock already held, either from the
- * page timer or from nest_ui_show_device_snapshot(). The BLE layer only writes
- * nest_device_store; pulling the snapshot here keeps the NimBLE host task off
- * the LVGL lock entirely (architecture §9.7/§11.2: L0 must not depend on L3). */
-static void update_device_snapshot_locked(void);
+/* Defined below. Runs with the LVGL lock already held, from the page timer.
+ * The BLE layer only writes nest_device_store; pulling here keeps the NimBLE
+ * host task off the LVGL lock entirely (architecture §9.7/§11.2: L0 must not
+ * depend on L3). */
 static void sync_brightness_from_device_locked(void);
 
 static void page_timer_cb(lv_timer_t *timer)
@@ -555,7 +586,6 @@ static void page_timer_cb(lv_timer_t *timer)
     update_effect_page();
     update_color_page();
     /* Pull, never pushed: this is where the device store reaches the screen. */
-    update_device_snapshot_locked();
     sync_brightness_from_device_locked();
 }
 
@@ -633,16 +663,13 @@ static void setup_pages(void)
     s_ui.clock_hands[1] = make_line(s_ui.pages[NEST_PAGE_TIME], 0x3A3A3F, 5);
     s_ui.clock_hands[2] = make_line(s_ui.pages[NEST_PAGE_TIME], 0xFF8C2B, 2);
 
-    /* Butterfly environment: temperature left, humidity right (fixed slots).
-     * TODO(C-7): TIME is supposed to own time only (manual §4.1). The user has
-     * decided to drop butterfly temp/humi in favour of networked weather, which
-     * is a product change slated for batch 6 - so the rendering stays exactly
-     * as it is today until that change lands. Do not strip it in an
-     * architecture-only batch. */
-    s_ui.clock_temp = make_label(s_ui.pages[NEST_PAGE_TIME], "--", 0x8A93A3, &lv_font_montserrat_20);
-    lv_obj_align(s_ui.clock_temp, LV_ALIGN_CENTER, -68, -46);
-    s_ui.clock_humi = make_label(s_ui.pages[NEST_PAGE_TIME], "--", 0x8A93A3, &lv_font_montserrat_20);
-    lv_obj_align(s_ui.clock_humi, LV_ALIGN_CENTER, 68, -46);
+    /* No butterfly environment on this world any more. The temperature /
+     * humidity pair used to sit at (-68,-46) / (68,-46), but the values came
+     * from the connected butterfly's BLE status packet (K-06) - the Nest has
+     * no sensor of its own - so the dial was showing a butterfly reading next
+     * to the clock. Manual §2.1 keeps TIME down to personal information only,
+     * and networked weather is a separate product change; when it lands it
+     * gets its own element rather than these two slots back. */
 
     /* Wi-Fi status icon (three arcs + dot, apex up). */
     static const int32_t wifi_arc_sizes[] = { 12, 20, 28 };
@@ -667,12 +694,15 @@ static void setup_pages(void)
     lv_obj_set_style_bg_opa(s_ui.wifi_dot, LV_OPA_COVER, 0);
     lv_obj_align(s_ui.wifi_dot, LV_ALIGN_CENTER, 0, -95);
 
+    /* clock_time stays hidden: manual §2.1 strips the dial down to time +
+     * Wi-Fi, so there is no top bar and no device name or MAC on this world,
+     * and D-61 keeps the "invite a butterfly" hint off page 1 entirely. Only
+     * clock_date carries content. */
     s_ui.clock_time = make_label(s_ui.pages[NEST_PAGE_TIME], "", 0x000000, &lv_font_montserrat_14);
-    s_ui.clock_date = make_label(s_ui.pages[NEST_PAGE_TIME], "", 0x000000, &lv_font_montserrat_14);
-    s_ui.clock_status = make_label(s_ui.pages[NEST_PAGE_TIME], "", 0x000000, &lv_font_montserrat_14);
+    s_ui.clock_date = make_label(s_ui.pages[NEST_PAGE_TIME], "--/--", 0x8A93A3, &lv_font_montserrat_20);
+    lv_obj_set_style_text_align(s_ui.clock_date, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_ui.clock_date, LV_ALIGN_CENTER, 0, NEST_UI_CLOCK_DATE_Y);
     lv_obj_add_flag(s_ui.clock_time, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_ui.clock_date, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_ui.clock_status, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *clock_hub = make_ring(s_ui.pages[NEST_PAGE_TIME], 9, 0, 0xFF8C2B, LV_OPA_COVER);
     lv_obj_set_style_bg_opa(clock_hub, LV_OPA_COVER, 0);
     lv_obj_center(clock_hub);
@@ -1126,60 +1156,12 @@ void nest_ui_show_boot(void)
     nest_lcd_unlock();
 }
 
-/* Locked half of the public entry point below; shared with page_timer_cb().
- *
- * TODO(C-7): this paints butterfly temperature / humidity / MAC suffix /
- * connection state onto the TIME world, which the manual reserves for time
- * only. Kept verbatim for now - see the note at the clock_temp creation - and
- * it moves out with the batch 6 weather change, not with this migration. */
-static void update_device_snapshot_locked(void)
-{
-    const nest_device_t *device = nest_device_store_current();
-    if (!s_ui.clock_status) {
-        return;
-    }
-    if (!device || !device->in_use) {
-        lv_label_set_text(s_ui.clock_status, "NO BUTTERFLY");
-        if (s_ui.clock_temp) {
-            lv_label_set_text(s_ui.clock_temp, "--");
-            lv_obj_set_style_text_color(s_ui.clock_temp, lv_color_hex(0x8A93A3), 0);
-            lv_label_set_text(s_ui.clock_humi, "--");
-            lv_obj_set_style_text_color(s_ui.clock_humi, lv_color_hex(0x8A93A3), 0);
-        }
-    } else if (device->has_status) {
-        lv_label_set_text_fmt(s_ui.clock_status, "%s  %d.%02dC  %u%%", device->mac_suffix,
-                              device->status.temperature_c_x100 / 100,
-                              abs(device->status.temperature_c_x100 % 100),
-                              device->status.humidity_percent_x100 / 100);
-        if (s_ui.clock_temp) {
-            lv_label_set_text_fmt(s_ui.clock_temp, "%d.%d°", device->status.temperature_c_x100 / 100,
-                                  abs(device->status.temperature_c_x100 % 100));
-            lv_obj_set_style_text_color(s_ui.clock_temp,
-                                        lv_color_hex(env_temp_color(device->status.temperature_c_x100)), 0);
-            lv_label_set_text_fmt(s_ui.clock_humi, "%u%%", device->status.humidity_percent_x100 / 100);
-            lv_obj_set_style_text_color(s_ui.clock_humi,
-                                        lv_color_hex(env_humi_color(device->status.humidity_percent_x100)), 0);
-        }
-    } else {
-        lv_label_set_text_fmt(s_ui.clock_status, "%s  %s", device->mac_suffix,
-                              device->state == NEST_DEVICE_STATE_READY ? "READY" : "CONNECTING");
-        if (s_ui.clock_temp) {
-            lv_label_set_text(s_ui.clock_temp, "--");
-            lv_obj_set_style_text_color(s_ui.clock_temp, lv_color_hex(0x8A93A3), 0);
-            lv_label_set_text(s_ui.clock_humi, "--");
-            lv_obj_set_style_text_color(s_ui.clock_humi, lv_color_hex(0x8A93A3), 0);
-        }
-    }
-}
-
-void nest_ui_show_device_snapshot(void)
-{
-    if (!nest_lcd_lock(1000)) {
-        return;
-    }
-    update_device_snapshot_locked();
-    nest_lcd_unlock();
-}
+/* The device snapshot that used to live here is gone along with the dial's
+ * temperature / humidity pair: with those removed, everything this painted
+ * (env readings, MAC suffix, connection state) either landed on a hidden label
+ * or on an element that no longer exists. Brightness below is the one device
+ * value the UI still pulls, and page_timer_cb() reaches it directly - the
+ * public nest_ui_show_device_snapshot() hook went away with the snapshot. */
 
 void nest_ui_update_wifi_state(bool connected)
 {

@@ -60,6 +60,9 @@
 - 控制终端固件回收 28.8 KB 内部 DRAM：`NEST_LVGL_DRAW_BUF_LINES` 40 → 20。根因是 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 把 ≤16 KB 的分配强制压在内部 RAM，8 MB PSRAM 完全无法分担（此前 `esp_timer_create` 报 `ESP_ERR_NO_MEM`、BLE HCI 初始化失败都源于此）。实测运行期内部堆从 **819 B / max_blk 384 B** 提升到 **15339 B / max_blk 10752 B**，Wi-Fi 握手后仍剩 23 KB。代价是全屏刷新分块从 9 次变 18 次，实测 `flush_ready` 计数约 700~1109 次/5 秒，帧率无明显损失；动画结束后进入时钟页，只刷脏区域，计数回落到 180 属正常。
 - 控制终端固件新增启动期可观测性：`app_main` 内 `log_heap()` 打印 internal / max_blk / dma / spiram / total，覆盖 boot、ui、ble、wifi、espnow、boot_shown、peripherals 各节点，并在主循环每 500 ms 采样一次（崩溃落在上电 3 秒，只有亚秒级采样能看到崩前水位）；`nest_lcd` 的 LVGL 任务新增 `lvgl diag: flush_ready=+N` 周期计数与 `lv_timer_handler blocked` 慢回调告警（`wait_for_flushing()` 卡死会让 LVGL 任务一直持有递归锁，导致后续 `nest_lcd_lock()` 全部失败，表现为"黑屏"）。
 
+- 表盘（第 1 页）补上中心日期：原先 `clock_date` 建好即 `HIDDEN`，屏上完全没有日期；现在 r ≤ 60 居中显示 `10/02 FRI`，1 min 刷新（缓存月/日/星期三个源字段，避免 1 Hz 页面定时器每秒弄脏标签重绘整个表盘）；时间未同步时显示灰色 `--/--`，避免画出 1970-01-01。
+- 表盘移除温湿度：`clock_temp` / `clock_humi` 及配色函数 `env_temp_color` / `env_humi_color` / `lerp_color` 一并删除——温湿度取自蝴蝶 BLE 状态包（K-06），Nest 自身没有传感器，属于把蝴蝶读数摆在时钟旁边；同时移除早已隐藏的 `clock_status`（MAC 后缀 / READY / NO BUTTERFLY）和整条 `nest_ui_show_device_snapshot()` 链路（含 `app_main` 3 处调用），表盘状态指示只保留 Wi-Fi 图标。
+
 ## 2026-07-13 - Project 001 AI 档案初始化
 
 范围：

@@ -305,7 +305,6 @@ static void handle_touch_event(const nest_touch_event_t *event)
                 send_current_color(&color, true);
             } else {
                 request_status_if_ready();
-                nest_ui_show_device_snapshot();
             }
         } else if (nest_page_manager_get_page() == NEST_PAGE_NATURE && is_tap_release(event)) {
             /* Manual SS6.10: a tap in NATURE is a disturbance, not a menu. */
@@ -317,7 +316,6 @@ static void handle_touch_event(const nest_touch_event_t *event)
                 break;
             }
             request_status_if_ready();
-            nest_ui_show_device_snapshot();
         }
         break;
     }
@@ -359,7 +357,6 @@ static void handle_touch_event(const nest_touch_event_t *event)
     case NEST_TOUCH_EVENT_SINGLE_CLICK:
     case NEST_TOUCH_EVENT_LONG_PRESS:
         request_status_if_ready();
-        nest_ui_show_device_snapshot();
         break;
 
     case NEST_TOUCH_EVENT_DOUBLE_CLICK:

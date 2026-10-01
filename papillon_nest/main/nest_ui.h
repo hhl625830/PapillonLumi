@@ -38,7 +38,6 @@ typedef struct {
 
 void nest_ui_init(void);
 void nest_ui_show_boot(void);
-void nest_ui_show_device_snapshot(void);
 /* Page state is owned by nest_page_manager (L4); these are the render hooks it
  * drives. Anything that wants to switch worlds must go through the manager. */
 nest_page_t nest_ui_get_page(void);
