@@ -119,14 +119,35 @@ static esp_err_t apply_nature_response(const butterfly_response_t *response)
     return ret;
 }
 
+/* Semantic -> protocol, RHYTHM branch.
+ *
+ * Manual §8.1 item 7 is "butterflies follow the room together", so this is a
+ * group stream, exactly like MUSIC's: a beat is a property of the room, not of
+ * one butterfly, and a unicast would leave eight of them behind.
+ *
+ * Only energy has a command today. breath_period / group_sync have no protocol
+ * field - that is the same gap T07 noted for MUSIC (protocol debt G15) - so
+ * they are carried in the response and dropped here rather than approximated
+ * into something the wire cannot express. */
+static esp_err_t apply_rhythm_response(const butterfly_response_t *response)
+{
+    if (!nest_radio_broadcast_ready()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* Reuse the energy command rather than adding a second one: on the wire it
+     * is "follow this level", and the level is what a beat is. */
+    return nest_radio_broadcast_music_energy(response->activity);
+}
+
 /* Semantic -> protocol. MUSIC reuses the existing command path so its broadcast
  * behaviour is bit-for-bit what nest_player used to drive directly:
  *   release (duration_ms == 0)  -> DEFAULT, once
  *   first frame of a playing run -> MUSIC_MODE once, then the energy frame
  *   every subsequent frame      -> MUSIC_ENERGY
  *
- * TODO(T11): TIME / COSMOS / RHYTHM sources arrive with their own worlds; until
- * then they return ESP_ERR_NOT_SUPPORTED instead of guessing. */
+ * TODO(T11): TIME / COSMOS sources arrive with their own worlds; until then
+ * they return ESP_ERR_NOT_SUPPORTED instead of guessing. */
 esp_err_t nest_effect_apply_response(const butterfly_response_t *response)
 {
     if (!response) {
@@ -135,6 +156,15 @@ esp_err_t nest_effect_apply_response(const butterfly_response_t *response)
 
     if (response->source == BUTTERFLY_RESPONSE_SOURCE_NATURE) {
         return apply_nature_response(response);
+    }
+
+    if (response->source == BUTTERFLY_RESPONSE_SOURCE_RHYTHM) {
+        if (response->duration_ms == BUTTERFLY_RESPONSE_DURATION_RELEASE_MS) {
+            /* §8.8 HOLD 3 s: the rhythm radio goes off with everything else. */
+            ESP_LOGI(TAG, "rhythm response: release -> DEFAULT");
+            return nest_effect_apply_music_active(false);
+        }
+        return apply_rhythm_response(response);
     }
 
     if (response->source != BUTTERFLY_RESPONSE_SOURCE_MUSIC) {

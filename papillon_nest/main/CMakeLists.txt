@@ -26,6 +26,7 @@ idf_component_register(
         "nest_season.c"
         "nest_lunar.c"
         "nest_world_nature.c"
+        "nest_world_rhythm.c"
         "nest_espnow.c"
         "nest_font_16_loader.c"
         "nest_font_32_loader.c"

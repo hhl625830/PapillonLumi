@@ -28,6 +28,7 @@
 #include "nest_ui.h"
 #include "nest_wifi.h"
 #include "nest_world_nature.h"
+#include "nest_world_rhythm.h"
 #include "nest_wifi_prov.h"
 #include "nest_wifi_ui.h"
 
@@ -76,6 +77,22 @@ static void log_heap(const char *step)
 static bool s_brightness_dragging;
 static bool s_hue_dragging;
 static bool s_swipe_active;
+
+/* Manual §8.8: HOLD 3 s leaves RHYTHM for MUSIC. The touch driver's LONG_PRESS
+ * is a 700 ms release, which is the right event for "the user meant to press
+ * and is still there" but far too short for the three seconds the manual asks
+ * for - and the manual wants the hold *visible* while it fills, which a release
+ * event cannot provide.
+ *
+ * So the press is tracked here, where the tap-versus-swipe geometry already
+ * lives, and the world is told about the progress. The finger has to stay put:
+ * sliding away is a swipe, and swiping off RHYTHM must not fire the exit. */
+static bool    s_hold_active;
+static int64_t s_hold_started_ms;
+static uint16_t s_hold_start_x;
+static uint16_t s_hold_start_y;
+
+#define NEST_RHYTHM_HOLD_SLOP_PX 22
 /* Drives the screensaver idle timer. Seeded at start-up so the dial sleeps five
  * minutes after power-on if nobody touches it, not five minutes after the first
  * press that never comes. */
@@ -235,6 +252,18 @@ static void handle_touch_event(const nest_touch_event_t *event)
 
     switch (event->type) {
     case NEST_TOUCH_EVENT_DOWN: {
+        /* Manual §8.8: arm the 3 s hold on any press while RHYTHM is showing.
+         * Armed on every press, not only on the ring - the finger does not have
+         * to land on a target, and making it do so would be a gesture nobody
+         * would discover. */
+        if (nest_page_manager_get_page() == NEST_PAGE_RHYTHM) {
+            s_hold_active = true;
+            s_hold_started_ms = esp_timer_get_time() / 1000;
+            s_hold_start_x = event->x;
+            s_hold_start_y = event->y;
+            nest_world_rhythm_hold_begin();
+        }
+
         uint8_t index = 0;
         nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
         if (control == NEST_UI_CONTROL_BRIGHTNESS) {
@@ -257,6 +286,22 @@ static void handle_touch_event(const nest_touch_event_t *event)
         break;
 
     case NEST_TOUCH_EVENT_UP: {
+        /* Manual §8.8: settle the hold before anything else, because a
+         * completed hold leaves the world and the rest of this branch would
+         * then be acting on a page that is on its way out. */
+        if (s_hold_active) {
+            s_hold_active = false;
+            nest_world_rhythm_hold_end();
+            const int64_t held_ms = (esp_timer_get_time() / 1000) - s_hold_started_ms;
+            const bool stayed_put = abs_diff_u16(event->x, s_hold_start_x) <= NEST_RHYTHM_HOLD_SLOP_PX &&
+                                    abs_diff_u16(event->y, s_hold_start_y) <= NEST_RHYTHM_HOLD_SLOP_PX;
+            if (stayed_put && nest_world_rhythm_hold((uint32_t)held_ms)) {
+                /* The world asked to be left; the main loop does the leaving,
+                 * so the page change stays on one task. */
+                nest_world_rhythm_hold_end();
+            }
+        }
+
         if (s_swipe_active) {
             s_swipe_active = false;
             s_brightness_dragging = false;
@@ -375,6 +420,15 @@ static void handle_touch_event(const nest_touch_event_t *event)
         break;
 
     case NEST_TOUCH_EVENT_SINGLE_CLICK:
+        /* Manual §8.7: on RHYTHM a tap interrupts the resonance and the world
+         * re-focuses. It is explicitly not a device command, so this does not
+         * go through nest_effect. */
+        if (nest_page_manager_get_page() == NEST_PAGE_RHYTHM) {
+            nest_world_rhythm_disturb(event->x, event->y);
+        }
+        request_status_if_ready();
+        break;
+
     case NEST_TOUCH_EVENT_LONG_PRESS:
         request_status_if_ready();
         break;
@@ -637,6 +691,17 @@ void app_main(void)
                     ESP_LOGW(TAG, "MUSIC could not claim SD audio: %s", esp_err_to_name(src_ret));
                 }
             }
+        }
+
+        /* Manual §8.8: a completed HOLD 3 s in RHYTHM leaves for MUSIC. The
+         * world raised the flag; the page change is done here because page
+         * state belongs to the page manager and this is the loop that already
+         * watches page edges. Taking the SD source above is then the same
+         * transition RHYTHM -> MUSIC by swipe would produce. */
+        if (nest_world_rhythm_take_exit_request()) {
+            ESP_LOGI(TAG, "RHYTHM requested exit -> MUSIC");
+            s_hold_active = false;
+            (void)nest_page_manager_request_page(NEST_PAGE_MUSIC);
         }
 
         /* BLE provisioning channel. Runs here, not in the NimBLE callback:

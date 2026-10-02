@@ -15,6 +15,7 @@
 #include "nest_music.h"
 #include "nest_time.h"
 #include "nest_world_nature.h"
+#include "nest_world_rhythm.h"
 
 #include "assets/butterfly_color.c"
 #include "assets/butterfly_white.c"
@@ -963,18 +964,6 @@ static lv_obj_t *make_page(lv_obj_t *parent)
     return page;
 }
 
-/* Placeholder world: switchable and visible in the page dots, but no content
- * until its batch lands. */
-static void make_placeholder_page(lv_obj_t *page, const char *title)
-{
-    lv_obj_t *label = make_label(page, title, 0x8A93A3, &lv_font_montserrat_24);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(label);
-    lv_obj_t *hint = make_label(page, "coming soon", 0x4A5262, &lv_font_montserrat_14);
-    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 34);
-}
-
 static void setup_pages(void)
 {
     s_ui.pages[NEST_PAGE_TIME] = make_page(s_ui.screen);
@@ -985,9 +974,12 @@ static void setup_pages(void)
     nest_music_create(s_ui.pages[NEST_PAGE_MUSIC]);
 
     /* NATURE is real content now (T08): a seasonal field driven by nest_season.
-     * TODO(T11): RHYTHM content arrives with nest_world_rhythm (H1/H2/H3/H4 gate). */
+     * RHYTHM (T11) is the five technical states of manual §8.6 plus the
+     * connection and numbering that §8.1 gives this world and nothing else. Its
+     * visual parameters are still H4 placeholders - see the banner at the top
+     * of nest_world_rhythm.c. */
     nest_world_nature_create(s_ui.pages[NEST_PAGE_NATURE]);
-    make_placeholder_page(s_ui.pages[NEST_PAGE_RHYTHM], "RHYTHM");
+    nest_world_rhythm_create(s_ui.pages[NEST_PAGE_RHYTHM]);
 
     /* COLOR is no longer a world: the palette + brightness ring live on this
      * overlay so the same controls stay reachable from any world. Created last
@@ -1684,6 +1676,9 @@ void nest_ui_set_page(nest_page_t page)
     if (s_ui.page != page && s_ui.page == NEST_PAGE_NATURE) {
         nest_world_nature_exit();
     }
+    if (s_ui.page != page && s_ui.page == NEST_PAGE_RHYTHM) {
+        nest_world_rhythm_exit();
+    }
 
     if (!nest_lcd_lock(1000)) {
         return;
@@ -1694,6 +1689,9 @@ void nest_ui_set_page(nest_page_t page)
 
     if (page == NEST_PAGE_NATURE) {
         nest_world_nature_enter();
+    }
+    if (page == NEST_PAGE_RHYTHM) {
+        nest_world_rhythm_enter();
     }
 }
 
