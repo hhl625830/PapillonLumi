@@ -9,6 +9,10 @@
   整体遮掉（一个对象淡入淡出，不必逐个元素做动画），`butterfly_color` 居中在黑幕上淡入并进入
   呼吸（缩放 256→272、透明度 120→200、翅展 +4%，单次 2.6s + playback 约 5.2s 一轮）。
   验证：临时把待机压到 15 s，黑幕落下时整屏亮像素精确归零，随后只有彩蝶起伏。
+- fix(nest): 补农历「卅」字（`nest_font_16` 此前收了廿却漏了卅），并重生成 `main/assets/nest_font_16.c`。
+- test(nest): 新增 `scripts/check_font_coverage.py`——从生成物的 `U+` 注释反推真实字符集，
+  对照 `scripts/microseason_72.txt` 与内置节气 / 农历用字，缺字即以非 0 退出，可直接用于 CI。
+  实测 `nest_font_16` 3876 字覆盖全部 213 个必需字、`nest_font_32` 覆盖全部 24 节气名。
 - docs(nest): 产品手册新增 §4.4「屏保态：一只入睡的彩蝶」——定义、规则，以及调参对照表：
   大小 / 呼吸轻重 / 快慢分别对应 `nest_ui.c` 里的哪个常量、当前值、怎么调；另注待机时长
   `NEST_SCREENSAVER_IDLE_MS` 在 `app_main.c`，以及换素材时 `lv_image_set_pivot()` 的联动。

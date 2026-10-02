@@ -766,9 +766,27 @@ Visual Parameters
 - 边界年份使用公式兜底
 - 相邻节气之间做连续插值
 
-这些是技术研究结论。详见 `nature_screen_research.md`。
+以上均已落地。详见 `nature_screen_research.md`。
 
-24 节气名字符已覆盖；72 候目前已确认缺 20 个字，需要补字库。
+### 字库覆盖【已闭环】
+
+24 节气名、72 候名、农历干支用字，必须在两个中文字库里都有字，否则 Layer D
+信息提示会渲染成空白或方框。
+
+现状（2026-10-02 实测）：
+
+| 字库 | 用于 | 实际收字 | 需覆盖 | 缺失 |
+|---|---|---|---|---|
+| `nest_font_16` | 候名、农历日期、节气副行 | 3876 | 213 | 0 |
+| `nest_font_32` | 中央放大的节气名 | 140 | 27（24 节气名） | 0 |
+
+校验方式已脚本化，改字集、改候名表后可一键复验：
+
+```bash
+python3 scripts/check_font_coverage.py
+```
+
+它直接从生成物 `main/assets/nest_font_*.c` 的 `/* U+xxxx "字" */` 注释反推真实字符集（而不是读字集源文件），再对照 `scripts/microseason_72.txt` 与内置节气 / 农历用字，缺字时以非 0 退出。唯一数据源仍是 `scripts/nest_font_16_symbols.txt` / `nest_font_32_symbols.txt`，补字后重跑 `gen_nest_font_16.sh` 等生成脚本，不要手改字库资源里的数组。
 
 ## 6.10 交互
 
