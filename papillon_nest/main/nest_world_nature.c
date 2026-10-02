@@ -55,7 +55,9 @@ typedef struct {
 
 static struct {
     lv_obj_t          *field;
-    lv_obj_t          *particles[PARTICLE_MAX];
+    /* One object draws every mote; see field_draw_event_cb() for why. */
+    lv_obj_t          *motes;
+    uint16_t           motes_visible;
     nature_particle_t  state[PARTICLE_MAX];
     lv_obj_t          *hint;
     lv_timer_t        *timer;
@@ -85,6 +87,51 @@ static void seed_particles(void)
         s_nature.state[i].radius = FIELD_R_MIN_PX
                                  + (float)((mix >> 16) % 1000) * (FIELD_R_MAX_PX - FIELD_R_MIN_PX) / 1000.0f;
         s_nature.state[i].size = (uint8_t)(2 + (i % 3));
+    }
+}
+
+/* Shared with field_draw_event_cb(): the per-tick breath, applied as a radial
+ * scale and an opacity rather than as a per-object style write. */
+static lv_opa_t s_motes_opa = LV_OPA_70;
+static float    s_motes_breath_scale = 1.0f;
+
+/* Every mote used to be its own lv_obj: 36 objects moving per tick, and LVGL
+ * invalidates both the old and the new rect of a moving object - 72 areas,
+ * against a hard-coded LV_INV_BUF_SIZE of 32 (lv_display_private.h). Once that
+ * buffer is full, lv_refr.c gives up on the granularity and invalidates the
+ * whole screen, so a field of 36 four-pixel dots cost a full 360x360 repaint
+ * on every frame. Measured: 70 ms/frame, 14 fps, and one frame's 18 partial
+ * flushes smeared across 70 ms - which is what read as flicker on the panel.
+ *
+ * Drawing all of them from a single object keeps the invalid-area count at 1,
+ * so the panel only ships the band the motes actually live in. */
+static void field_draw_event_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (!layer) {
+        return;
+    }
+
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.bg_color = lv_color_make(240, 244, 250);
+    dsc.bg_opa = s_motes_opa;
+    dsc.radius = LV_RADIUS_CIRCLE;
+
+    const int visible = s_nature.motes_visible < PARTICLE_MAX ? (int)s_nature.motes_visible : PARTICLE_MAX;
+    for (int i = 0; i < visible; ++i) {
+        const nature_particle_t *p = &s_nature.state[i];
+        const float rr = p->radius * s_motes_breath_scale;
+        const float cx = (float)SCREEN_CENTER_PX + rr * cosf(p->theta);
+        const float cy = (float)SCREEN_CENTER_PX + rr * sinf(p->theta);
+        /* Absolute panel coordinates: layers in a draw event are screen-space. */
+        lv_area_t a = {
+            .x1 = (lv_coord_t)lroundf(cx - (float)p->size / 2.0f),
+            .y1 = (lv_coord_t)lroundf(cy - (float)p->size / 2.0f),
+            .x2 = (lv_coord_t)lroundf(cx + (float)p->size / 2.0f),
+            .y2 = (lv_coord_t)lroundf(cy + (float)p->size / 2.0f),
+        };
+        lv_draw_rect(layer, &dsc, &a);
     }
 }
 
@@ -265,6 +312,10 @@ static void hint_tick(uint32_t now_ms)
     lv_obj_set_style_opa(s_nature.hint, opa, 0);
 }
 
+static uint8_t s_last_bg_r;
+static uint8_t s_last_bg_g;
+static uint8_t s_last_bg_b;
+
 static void nature_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
@@ -302,10 +353,28 @@ static void nature_timer_cb(lv_timer_t *timer)
     uint8_t b = 0;
     nest_season_field_rgb(s->warmth, s->clarity, s->moisture, &r, &g, &b);
 
-    lv_obj_set_style_bg_color(s_nature.field, lv_color_make(r, g, b), 0);
-    /* Breathing is a change of presence, not of hue: opacity rides the breath,
-     * the colour itself only moves with the season. */
-    lv_obj_set_style_bg_opa(s_nature.field, (lv_opa_t)(90u + (uint16_t)(breath * 110.0f)), 0);
+    /* The field is a full 360x360 rect, so any per-frame change to it dirties
+     * all 129,600 pixels and the panel has to ship 259,200 bytes per frame.
+     * Measurable on this board: with the background refreshed every 50 ms,
+     * lv_timer_handler() sat at 63 ms and the page ran at 15 fps, so one frame's
+     * 18 partial flushes were smeared over 63 ms of wall clock - which is what
+     * reads as flicker.
+     *
+     * The colour therefore only follows the season (a 60 s cadence, see
+     * SEASON_REFRESH_MS) and is written only when it actually changed. The
+     * breath is carried by the motes instead, which is also closer to what the
+     * breath *is*: manual SS6.6 makes it the field's life, not its backdrop. */
+    /* Deliberately no `lv_obj_set_style_*` call outside this branch. Setting a
+     * style property invalidates the object even when the value is unchanged,
+     * so an unconditional per-tick write would dirty all 129,600 pixels of the
+     * field every frame and undo the whole point of this cache: measured, that
+     * alone costs 7 ms/frame. */
+    if (r != s_last_bg_r || g != s_last_bg_g || b != s_last_bg_b) {
+        s_last_bg_r = r;
+        s_last_bg_g = g;
+        s_last_bg_b = b;
+        lv_obj_set_style_bg_color(s_nature.field, lv_color_make(r, g, b), 0);
+    }
 
     if (s_nature.disturb_ms > dt_ms) {
         s_nature.disturb_ms -= dt_ms;
@@ -328,23 +397,14 @@ static void nature_timer_cb(lv_timer_t *timer)
                              * (1.0f + disturb_boost * 3.0f);
     const float drift = (0.05f + (float)s->activity * 0.20f / 255.0f) * (1.0f + disturb_boost * 4.0f);
     const float dt_s = (float)dt_ms / 1000.0f;
-    const lv_opa_t mote_opa = (lv_opa_t)(70u + (uint16_t)(breath * 130.0f));
+    /* Quantised to 16 steps so a 3-7 s breath reads as a swell rather than
+     * shimmering one unit at a time. */
+    const lv_opa_t mote_opa = (lv_opa_t)((70u + (uint16_t)(breath * 130.0f)) & ~7u);
 
+    /* Integration only - nothing here touches an LVGL object. The motes are one
+     * object now (field_draw_event_cb), so a tick advances the numbers and then
+     * invalidates that single object once. */
     for (int i = 0; i < PARTICLE_MAX; ++i) {
-        lv_obj_t *mote = s_nature.particles[i];
-        if (!mote) {
-            continue;
-        }
-        if (i >= (int)visible) {
-            if (!lv_obj_has_flag(mote, LV_OBJ_FLAG_HIDDEN)) {
-                lv_obj_add_flag(mote, LV_OBJ_FLAG_HIDDEN);
-            }
-            continue;
-        }
-        if (lv_obj_has_flag(mote, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_clear_flag(mote, LV_OBJ_FLAG_HIDDEN);
-        }
-
         nature_particle_t *p = &s_nature.state[i];
         p->theta += drift * dt_s;
         p->radius += (float)flow / 127.0f * radial_speed * dt_s;
@@ -355,11 +415,15 @@ static void nature_timer_cb(lv_timer_t *timer)
         } else if (p->radius < FIELD_R_MIN_PX) {
             p->radius = FIELD_R_MAX_PX;
         }
+    }
 
-        const float x = (float)SCREEN_CENTER_PX + p->radius * cosf(p->theta);
-        const float y = (float)SCREEN_CENTER_PX + p->radius * sinf(p->theta);
-        lv_obj_set_pos(mote, (int32_t)(x - p->size / 2.0f), (int32_t)(y - p->size / 2.0f));
-        lv_obj_set_style_bg_opa(mote, mote_opa, 0);
+    s_nature.motes_visible = visible;
+    s_motes_opa = mote_opa;
+    /* Radial breathing: the field swells and settles once per breath. Applied
+     * at draw time, so the drift integration above keeps its own scale. */
+    s_motes_breath_scale = 0.88f + 0.12f * breath;
+    if (s_nature.motes) {
+        lv_obj_invalidate(s_nature.motes);
     }
 
     emit_response_if_due(now_ms);
@@ -377,19 +441,22 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_obj_set_style_radius(s_nature.field, 0, 0);
     lv_obj_set_style_border_width(s_nature.field, 0, 0);
     lv_obj_set_style_bg_color(s_nature.field, lv_color_make(78, 118, 168), 0);
-    lv_obj_set_style_bg_opa(s_nature.field, LV_OPA_60, 0);
+    /* Opaque, set once. A translucent field costs the software renderer a
+     * read-modify-write blend on every pixel of every frame; an opaque one hits
+     * the `lv_color_fill` memset-width fast path instead. */
+    lv_obj_set_style_bg_opa(s_nature.field, LV_OPA_COVER, 0);
 
     seed_particles();
-    for (int i = 0; i < PARTICLE_MAX; ++i) {
-        lv_obj_t *mote = lv_obj_create(s_nature.field);
-        lv_obj_set_size(mote, s_nature.state[i].size, s_nature.state[i].size);
-        lv_obj_set_style_radius(mote, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_border_width(mote, 0, 0);
-        lv_obj_set_style_bg_color(mote, lv_color_make(240, 244, 250), 0);
-        lv_obj_set_style_bg_opa(mote, LV_OPA_70, 0);
-        lv_obj_add_flag(mote, LV_OBJ_FLAG_HIDDEN);
-        s_nature.particles[i] = mote;
-    }
+    /* Sized to the band the motes occupy (FIELD_R_MAX_PX either side of the
+     * centre) rather than to the whole screen: this is the area that gets
+     * repushed to the panel every tick, so every pixel outside it is free. */
+    s_nature.motes = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_nature.motes);
+    lv_obj_set_size(s_nature.motes, FIELD_R_MAX_PX * 2, FIELD_R_MAX_PX * 2);
+    lv_obj_set_pos(s_nature.motes, SCREEN_CENTER_PX - FIELD_R_MAX_PX, SCREEN_CENTER_PX - FIELD_R_MAX_PX);
+    lv_obj_set_style_bg_opa(s_nature.motes, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(s_nature.motes, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_nature.motes, field_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* Layer D: a single line at the bottom of the circle, hidden by default.
      * It lives on the page (not inside the field) so the field's own opacity

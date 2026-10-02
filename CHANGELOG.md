@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+- fix(nest): 修复第 3 页（NATURE 节气世界）粒子场闪烁——LVGL 失效区域溢出导致每帧全屏重绘。
+  36 个粒子各自是独立 `lv_obj`，一次 tick 会为「旧位置 + 新位置」各提交一个失效区域，共 72 个，
+  而 `LV_INV_BUF_SIZE` 在 `lv_display_private.h` 硬编码为 32；`lv_refr.c` 在缓冲满时放弃粒度、
+  直接失效整屏，于是每帧都要重绘并推送 360x360 全屏。实测 `lv_timer_handler()` 70 ms/帧、
+  14 fps，一帧的 18 次分块 flush 摊在 70 ms 上，即表现为闪屏。
+  改：36 个对象合并为单个自绘对象（`LV_EVENT_DRAW_MAIN` + `lv_draw_rect`），失效区域恒为 1，
+  且对象尺寸收窄到粒子实际所在的 300x300 带；背景色改为只随季节（60 s）写入，且仅在颜色真变化时
+  才写（无条件 `lv_obj_set_style_*` 即使值未变也会使对象失效，单此一项实测 7 ms/帧）；背景改不透明
+  走 `lv_color_fill` 快路径；呼吸改由粒子承载（径向缩放 + 量化到 16 级的透明度）。
+  实测：70 ms/帧 → 55 ms，14 fps → 17.4 fps，超时 tick 由 70/70 降到 4/87，flush 18 → 14 块/帧。
 - 新增三种 BLE 灯效：海洋水母（深海青紫轻呼吸）、极光漫游（绿青流光）和流星回响（双翼相向彗尾），同步接入 papillon-wing 固件与微信小程序预览，命令为 `0x20`、`0x21`、`0x22`。
 - 项目根目录 `papillon_project/` 更名为 `PapillonLumi/`（本地路径，与 GitHub 仓库名一致）。
 - 项目总名称统一为 **PapillonLumi**（README / PROJECT 文档同步更新）。

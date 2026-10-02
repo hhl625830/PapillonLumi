@@ -495,12 +495,33 @@ static void lvgl_task(void *arg)
     ESP_LOGI(TAG, "LVGL task started");
     int64_t diag_last_us = esp_timer_get_time();
     uint32_t diag_flush_last = s_flush_ready_cnt;
+    /* Splits a frame into the two halves that need different fixes: `handler`
+     * is render + waiting on the SPI flush, `loop` is the whole cycle including
+     * whatever else gets scheduled in between. handler ~= loop means the panel
+     * is the bottleneck; handler << loop means the LVGL task is being preempted
+     * and no drawing optimisation will help. */
+    uint32_t diag_runs = 0;
+    uint64_t diag_handler_us_total = 0;
+    int64_t diag_handler_max_us = 0;
+    int64_t diag_loop_last_us = esp_timer_get_time();
+    int64_t diag_loop_max_us = 0;
     while (true) {
+        int64_t loop_start_us = esp_timer_get_time();
+        int64_t loop_delta_us = loop_start_us - diag_loop_last_us;
+        diag_loop_last_us = loop_start_us;
+        if (loop_delta_us > diag_loop_max_us) {
+            diag_loop_max_us = loop_delta_us;
+        }
         xSemaphoreTakeRecursive(s_lvgl_lock, portMAX_DELAY);
         int64_t handler_start_us = esp_timer_get_time();
         uint32_t wait_ms = lv_timer_handler();
         int64_t handler_us = esp_timer_get_time() - handler_start_us;
         xSemaphoreGiveRecursive(s_lvgl_lock);
+        diag_runs++;
+        diag_handler_us_total += (uint64_t)handler_us;
+        if (handler_us > diag_handler_max_us) {
+            diag_handler_max_us = handler_us;
+        }
 
         /* A stuck `while(disp->flushing)` pins the LVGL task and, because it
          * still owns the recursive mutex, makes every later nest_lcd_lock()
@@ -512,11 +533,19 @@ static void lvgl_task(void *arg)
 
         int64_t now_us = esp_timer_get_time();
         if (now_us - diag_last_us >= NEST_LVGL_TASK_DIAG_PERIOD_US) {
-            ESP_LOGI(TAG, "lvgl diag: stack_free=%lu flush_ready=+%lu",
+            ESP_LOGI(TAG,
+                     "lvgl diag: stack_free=%lu flush_ready=+%lu runs=%lu handler_avg=%llums "
+                     "handler_max=%llums loop_max=%lldms",
                      (unsigned long)uxTaskGetStackHighWaterMark(NULL),
-                     (unsigned long)(s_flush_ready_cnt - diag_flush_last));
+                     (unsigned long)(s_flush_ready_cnt - diag_flush_last), (unsigned long)diag_runs,
+                     (unsigned long long)(diag_runs ? diag_handler_us_total / diag_runs / 1000 : 0),
+                     (unsigned long long)(diag_handler_max_us / 1000), (long long)(diag_loop_max_us / 1000));
             diag_last_us = now_us;
             diag_flush_last = s_flush_ready_cnt;
+            diag_runs = 0;
+            diag_handler_us_total = 0;
+            diag_handler_max_us = 0;
+            diag_loop_max_us = 0;
         }
 
         wait_ms = MAX(wait_ms, NEST_LVGL_TASK_MIN_DELAY_MS);
