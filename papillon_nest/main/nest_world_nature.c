@@ -55,12 +55,69 @@
  * 38 px against a 32 px two-glyph label, so names sit ~6 px apart - the reason
  * the 16 px font is used here and not the 32 px one.
  *
- * No four-season palette: the current term is highlighted in the season's own
- * field colour, per SS6.7. */
+ * Legibility is adaptive, not fixed. nest_season_field_rgb() is a colour
+ * temperature ramp and legitimately lands on a *pale* slate in late autumn -
+ * on which the old fixed dim-grey-on-dark palette washed out completely
+ * (measured on the board: every ring name and the white centre read as faint
+ * smudges). The field colour is therefore classified by luminance into a light
+ * and a dark class, and the whole dial re-styles from the matching palette:
+ * dark ink on a light field, light ink on a dark one. The class only crosses a
+ * few times a year, so the full-dial restyle it triggers is rare.
+ *
+ * Hierarchy inside the ring: the four season opens (立春/立夏/立秋/立冬) read
+ * at full strength as anchors, the other twenty names one step down, and the
+ * current term in the season's own contrast colour (SS6.7 - no four-season
+ * palette, hue preserved, contrast forced).
+ *
+ * A guide circle at r = 163 plus a season-coloured progress arc from 小寒
+ * clockwise to the current term gives the dial a spine: you can see the year
+ * move. Drawn by one object (ring_draw_event_cb), invalidated only on term or
+ * palette changes - never per tick. */
 #define TERM_DIAL_R            145
 #define TERM_DIAL_LABEL_W      34
 #define TERM_DIAL_LABEL_H      18
-#define TERM_DIAL_DIM_COLOR    0x7C8699
+#define TERM_DIAL_DIM_COLOR    0x93A0B4   /* pre-palette default, dark class */
+#define TERM_DIAL_RING_R       163
+#define TERM_DIAL_RING_W       2
+#define TERM_DIAL_PROGRESS_W   3
+
+/* Anchor indices in the 小寒-first table: 立春 立夏 立秋 立冬. */
+static bool term_is_anchor(int i)
+{
+    return i == 2 || i == 8 || i == 14 || i == 20;
+}
+
+typedef struct {
+    uint32_t dim;      /* ordinary term names */
+    uint32_t anchor;   /* the four season opens */
+    uint32_t ring;     /* guide circle */
+    lv_opa_t ring_opa;
+    uint32_t hint;     /* Layer D hint text */
+    uint8_t  mote_r;
+    uint8_t  mote_g;
+    uint8_t  mote_b;
+} dial_palette_t;
+
+static const dial_palette_t k_pal_dark = {
+    .dim      = 0x93A0B4,
+    .anchor   = 0xDCE2EC,
+    .ring     = 0xC9D2E0,
+    .ring_opa = 36,
+    .hint     = 0xDCE4F0,
+    .mote_r   = 240, .mote_g = 244, .mote_b = 250,
+};
+
+static const dial_palette_t k_pal_light = {
+    .dim      = 0x4E5868,
+    .anchor   = 0x232B38,
+    .ring     = 0x39424F,
+    .ring_opa = 44,
+    .hint     = 0x2A3342,
+    .mote_r   = 74,  .mote_g = 84,  .mote_b = 100,
+};
+
+static bool s_palette_valid = false;
+static bool s_palette_light = false;   /* dark class until the first season read */
 
 typedef struct {
     float   radius;
@@ -73,8 +130,11 @@ static struct {
     /* One object draws every mote; see field_draw_event_cb() for why. */
     lv_obj_t          *motes;
     uint16_t           motes_visible;
+    /* Year ring: guide circle + progress arc, one object, rare redraws. */
+    lv_obj_t          *ring;
     lv_obj_t          *term_labels[NEST_SEASON_TERM_COUNT];
     lv_obj_t          *term_name;
+    lv_obj_t          *term_plate;     /* shared pill under the two labels */
     lv_obj_t          *term_next;
     lv_obj_t          *term_countdown;
     int                term_shown;      /* -1 = nothing rendered yet */
@@ -115,6 +175,12 @@ static void seed_particles(void)
  * scale and an opacity rather than as a per-object style write. */
 static lv_opa_t s_motes_opa = LV_OPA_70;
 static float    s_motes_breath_scale = 1.0f;
+/* Mote ink follows the palette: near-white on a dark field, dark ink on a
+ * light one (a white mote on late autumn's pale slate is literally invisible,
+ * which is half of why the page read as washed out). */
+static uint8_t s_mote_r = 240;
+static uint8_t s_mote_g = 244;
+static uint8_t s_mote_b = 250;
 
 /* Every mote used to be its own lv_obj: 36 objects moving per tick, and LVGL
  * invalidates both the old and the new rect of a moving object - 72 areas,
@@ -135,7 +201,7 @@ static void field_draw_event_cb(lv_event_t *e)
 
     lv_draw_rect_dsc_t dsc;
     lv_draw_rect_dsc_init(&dsc);
-    dsc.bg_color = lv_color_make(240, 244, 250);
+    dsc.bg_color = lv_color_make(s_mote_r, s_mote_g, s_mote_b);
     dsc.bg_opa = s_motes_opa;
     dsc.radius = LV_RADIUS_CIRCLE;
 
@@ -156,13 +222,13 @@ static void field_draw_event_cb(lv_event_t *e)
     }
 }
 
-/* The season's own colour, lifted until it is legible on the field.
+/* The season's own colour, forced into contrast against the current field.
  *
  * nest_season_field_rgb() is a colour *temperature* ramp, so a still, cold
  * season legitimately comes out as a dark slate - correct as a backdrop, unread-
- * able as text. Scaling the largest channel up to 0xB8 keeps the hue and the
- * seasonal identity while guaranteeing contrast. */
-static uint32_t term_highlight_color(uint8_t r, uint8_t g, uint8_t b)
+ * able as text. On a dark field the largest channel is scaled up (hue kept), on
+ * a light field it is scaled down to deep ink - the same hue, but legible. */
+static uint32_t term_contrast_color(uint8_t r, uint8_t g, uint8_t b, bool light_bg)
 {
     uint8_t mx = r;
     if (g > mx) {
@@ -171,8 +237,9 @@ static uint32_t term_highlight_color(uint8_t r, uint8_t g, uint8_t b)
     if (b > mx) {
         mx = b;
     }
-    if (mx < 0xB8 && mx > 0) {
-        const float k = 184.0f / (float)mx;
+    const uint8_t target = light_bg ? 56 : 208;
+    if (mx > 0 && (light_bg ? mx > target : mx < target)) {
+        const float k = (float)target / (float)mx;
         uint16_t nr = (uint16_t)((float)r * k);
         uint16_t ng = (uint16_t)((float)g * k);
         uint16_t nb = (uint16_t)((float)b * k);
@@ -183,29 +250,128 @@ static uint32_t term_highlight_color(uint8_t r, uint8_t g, uint8_t b)
     return (uint32_t)((uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b);
 }
 
-/* Repaints only the two labels whose state actually changed. A full pass over
- * all 24 would post 48 invalid areas - past LV_INV_BUF_SIZE (32), which is
- * exactly what made this page repaint the whole screen every frame before. */
-static void term_dial_apply_highlight(int previous, int current)
+/* Year ring: a faint guide circle plus a season-coloured progress arc from
+ * 小寒 (top, LVGL angle 270 deg - the arc convention is 0 deg at 3 o'clock,
+ * increasing clockwise, matching the label layout) to the current term.
+ * Sweeps past 360 deg are drawn as two arcs so the renderer never sees a
+ * wrapped range. */
+static void ring_draw_event_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (!layer) {
+        return;
+    }
+
+    const dial_palette_t *pal = s_palette_light ? &k_pal_light : &k_pal_dark;
+
+    lv_draw_arc_dsc_t dsc;
+    lv_draw_arc_dsc_init(&dsc);
+    dsc.center.x = SCREEN_CENTER_PX;
+    dsc.center.y = SCREEN_CENTER_PX;
+    dsc.radius = TERM_DIAL_RING_R;
+    dsc.width = TERM_DIAL_RING_W;
+    dsc.color = lv_color_hex(pal->ring);
+    dsc.opa = pal->ring_opa;
+    dsc.start_angle = 0;
+    dsc.end_angle = 360;
+    lv_draw_arc(layer, &dsc);
+
+    if (!s_nature.season_valid) {
+        return;
+    }
+    const int sweep = s_nature.season.term_index * (360 / NEST_SEASON_TERM_COUNT);
+    if (sweep <= 0) {
+        return; /* 小寒: the year has not filled in any arc yet */
+    }
+
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    nest_season_field_rgb(s_nature.season.warmth, s_nature.season.clarity,
+                          s_nature.season.moisture, &r, &g, &b);
+    dsc.color = lv_color_hex(term_contrast_color(r, g, b, s_palette_light));
+    dsc.width = TERM_DIAL_PROGRESS_W;
+    dsc.opa = LV_OPA_COVER;
+    dsc.rounded = 1;
+    if (sweep <= 90) {
+        dsc.start_angle = 270;
+        dsc.end_angle = 270 + sweep;
+        lv_draw_arc(layer, &dsc);
+    } else {
+        dsc.start_angle = 270;
+        dsc.end_angle = 360;
+        lv_draw_arc(layer, &dsc);
+        dsc.start_angle = 0;
+        dsc.end_angle = sweep - 90;
+        lv_draw_arc(layer, &dsc);
+    }
+}
+
+/* Re-styles the whole dial from the current season and palette: ring names
+ * (anchor / dim / current), the centre term, the mote ink, the hint colour and
+ * the ring itself. Walks all 24 labels, so callers must be rare - a term change
+ * (twice a month), a palette class flip (a few times a year) and the first
+ * season read after entry. Never the 50 ms tick: a full walk posts ~26 invalid
+ * areas and a whole-screen ring redraw, both fine at that cadence only. */
+static void term_dial_refresh_locked(void)
 {
     if (!s_nature.season_valid) {
         return;
     }
+    const dial_palette_t *pal = s_palette_light ? &k_pal_light : &k_pal_dark;
+    const nest_season_state_t *s = &s_nature.season;
+
     uint8_t r = 0;
     uint8_t g = 0;
     uint8_t b = 0;
-    nest_season_field_rgb(s_nature.season.warmth, s_nature.season.clarity, s_nature.season.moisture,
-                          &r, &g, &b);
-    const uint32_t hot = term_highlight_color(r, g, b);
+    nest_season_field_rgb(s->warmth, s->clarity, s->moisture, &r, &g, &b);
+    const uint32_t cur = term_contrast_color(r, g, b, s_palette_light);
 
-    if (previous >= 0 && previous < NEST_SEASON_TERM_COUNT && s_nature.term_labels[previous]) {
-        lv_obj_set_style_text_color(s_nature.term_labels[previous], lv_color_hex(TERM_DIAL_DIM_COLOR), 0);
-        lv_obj_set_style_text_opa(s_nature.term_labels[previous], LV_OPA_70, 0);
+    for (int i = 0; i < NEST_SEASON_TERM_COUNT; ++i) {
+        lv_obj_t *lab = s_nature.term_labels[i];
+        if (!lab) {
+            continue;
+        }
+        uint32_t c = pal->dim;
+        if (i == s->term_index) {
+            c = cur;
+        } else if (term_is_anchor(i)) {
+            c = pal->anchor;
+        }
+        lv_obj_set_style_text_color(lab, lv_color_hex(c), 0);
+        lv_obj_set_style_text_opa(lab, LV_OPA_COVER, 0);
     }
-    if (current >= 0 && current < NEST_SEASON_TERM_COUNT && s_nature.term_labels[current]) {
-        lv_obj_set_style_text_color(s_nature.term_labels[current], lv_color_hex(hot), 0);
-        lv_obj_set_style_text_opa(s_nature.term_labels[current], LV_OPA_COVER, 0);
+    if (s_nature.term_name) {
+        lv_obj_set_style_text_color(s_nature.term_name, lv_color_hex(cur), 0);
     }
+    if (s_nature.hint) {
+        lv_obj_set_style_text_color(s_nature.hint, lv_color_hex(pal->hint), 0);
+    }
+    s_mote_r = pal->mote_r;
+    s_mote_g = pal->mote_g;
+    s_mote_b = pal->mote_b;
+    if (s_nature.ring) {
+        lv_obj_invalidate(s_nature.ring);
+    }
+}
+
+/* Light-field / dark-field classification of the field colour. Recomputed on
+ * the 60 s season cadence; a class flip is what triggers the whole-dial
+ * restyle. */
+static void palette_update_locked(void)
+{
+    const nest_season_state_t *s = &s_nature.season;
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    nest_season_field_rgb(s->warmth, s->clarity, s->moisture, &r, &g, &b);
+    const bool light = (uint16_t)((r * 299u + g * 587u + b * 114u) / 1000u) > 128;
+    if (s_palette_valid && light == s_palette_light) {
+        return;
+    }
+    s_palette_valid = true;
+    s_palette_light = light;
+    term_dial_refresh_locked();
 }
 
 static int8_t field_flow_direction(const nest_season_state_t *season)
@@ -303,11 +469,12 @@ static void update_term_info_locked(void)
     const int days = (next_start > now) ? (int)((next_start - now + 86399) / 86400) : 1;
 
     if (s->term_index != s_nature.term_shown) {
-        const int previous = s_nature.term_shown;
         s_nature.term_shown = s->term_index;
         lv_label_set_text(s_nature.term_name, nest_season_term_name(s->term_index));
         lv_label_set_text(s_nature.term_next, nest_season_term_name(s->next_term_index));
-        term_dial_apply_highlight(previous, s->term_index);
+        /* Term changed: the highlighted ring name moves, and the progress arc
+         * with it. A full dial restyle, but only twice a month. */
+        term_dial_refresh_locked();
     }
 
     if (days != s_nature.days_shown) {
@@ -329,6 +496,9 @@ static void refresh_season(uint32_t now_ms)
         s_nature.season_valid = true;
         s_nature.last_season_ms = now_ms;
         build_response_locked();
+        /* Before the term readout: it may restyle the dial, which wants the
+         * palette class settled first. */
+        palette_update_locked();
         update_term_info_locked();
     }
 }
@@ -579,6 +749,16 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_obj_clear_flag(s_nature.motes, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_nature.motes, field_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
 
+    /* Year ring between the motes (132) and the page dots (176): guide circle
+     * at r=163 plus the term progress arc, drawn by one non-clickable object so
+     * taps fall through to the field. Lives above the motes, below the labels. */
+    s_nature.ring = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_nature.ring);
+    lv_obj_set_size(s_nature.ring, 360, 360);
+    lv_obj_set_pos(s_nature.ring, 0, 0);
+    lv_obj_clear_flag(s_nature.ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_nature.ring, ring_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+
     /* Solar-term dial + centre readout. Both live on the page rather than in
      * the field so the field's own colour cannot tint them, and they are
      * created after the motes so they stack on top. */
@@ -594,7 +774,7 @@ void nest_world_nature_create(lv_obj_t *parent)
         lv_obj_t *lab = lv_label_create(parent);
         lv_obj_set_style_text_font(lab, &nest_font_16, 0);
         lv_obj_set_style_text_color(lab, lv_color_hex(TERM_DIAL_DIM_COLOR), 0);
-        lv_obj_set_style_text_opa(lab, LV_OPA_70, 0);
+        lv_obj_set_style_text_opa(lab, LV_OPA_COVER, 0);
         lv_obj_set_style_text_align(lab, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_bg_opa(lab, LV_OPA_TRANSP, 0);
         lv_obj_set_size(lab, TERM_DIAL_LABEL_W, TERM_DIAL_LABEL_H);
@@ -611,30 +791,32 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_label_set_text(s_nature.term_name, "--");
     lv_obj_align(s_nature.term_name, LV_ALIGN_CENTER, 0, -18);
 
-    /* Both halves of the sub-line sit on a dark plate: they are small and the
-     * field behind them is a moving, seasonally tinted gradient, so bare text
-     * on it was unreadable. */
-    s_nature.term_next = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_nature.term_next, &nest_font_16, 0);
-    lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(0xE8EDF5), 0);
-    lv_obj_set_style_text_align(s_nature.term_next, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_color(s_nature.term_next, lv_color_hex(0x0B1220), 0);
-    lv_obj_set_style_bg_opa(s_nature.term_next, LV_OPA_50, 0);
-    lv_obj_set_style_pad_all(s_nature.term_next, 2, 0);
-    lv_obj_set_style_radius(s_nature.term_next, 3, 0);
-    lv_label_set_text(s_nature.term_next, "--");
-    lv_obj_align(s_nature.term_next, LV_ALIGN_CENTER, -24, 26);
+    /* Next-term readout: one pill, two labels. The 16 px CJK asset carries no
+     * ASCII and montserrat no CJK, so the halves stay separate labels - but
+     * they share a single rounded plate. Two floating black chips read as
+     * clutter on a 360 px dial; one quiet pill does not. */
+    s_nature.term_plate = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_nature.term_plate);
+    lv_obj_set_size(s_nature.term_plate, 116, 30);
+    lv_obj_align(s_nature.term_plate, LV_ALIGN_CENTER, 0, 30);
+    lv_obj_set_style_bg_color(s_nature.term_plate, lv_color_hex(0x0B1220), 0);
+    lv_obj_set_style_bg_opa(s_nature.term_plate, LV_OPA_60, 0);
+    lv_obj_set_style_radius(s_nature.term_plate, 15, 0);
+    lv_obj_clear_flag(s_nature.term_plate, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
-    s_nature.term_countdown = lv_label_create(parent);
+    s_nature.term_next = lv_label_create(s_nature.term_plate);
+    lv_obj_set_style_text_font(s_nature.term_next, &nest_font_16, 0);
+    lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(0xF2F5FA), 0);
+    lv_obj_set_style_text_align(s_nature.term_next, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_nature.term_next, "--");
+    lv_obj_align(s_nature.term_next, LV_ALIGN_LEFT_MID, 16, 0);
+
+    s_nature.term_countdown = lv_label_create(s_nature.term_plate);
     lv_obj_set_style_text_font(s_nature.term_countdown, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(s_nature.term_countdown, lv_color_hex(0xE8EDF5), 0);
+    lv_obj_set_style_text_color(s_nature.term_countdown, lv_color_hex(0xF2F5FA), 0);
     lv_obj_set_style_text_align(s_nature.term_countdown, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_color(s_nature.term_countdown, lv_color_hex(0x0B1220), 0);
-    lv_obj_set_style_bg_opa(s_nature.term_countdown, LV_OPA_50, 0);
-    lv_obj_set_style_pad_all(s_nature.term_countdown, 2, 0);
-    lv_obj_set_style_radius(s_nature.term_countdown, 3, 0);
     lv_label_set_text(s_nature.term_countdown, "--");
-    lv_obj_align(s_nature.term_countdown, LV_ALIGN_CENTER, 30, 26);
+    lv_obj_align(s_nature.term_countdown, LV_ALIGN_RIGHT_MID, -16, 0);
     s_nature.term_shown = -1;
     s_nature.days_shown = -1;
 
