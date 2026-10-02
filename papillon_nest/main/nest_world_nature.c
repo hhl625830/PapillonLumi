@@ -77,40 +77,47 @@
  * forced). The ring is a calendar, so a name's weight says when it is, not
  * how important it is.
  *
- * The term coming next is the one solid element on the ring: its name sits on
- * a rounded plate in the palette's strongest ink, with the text inverted.
- * Colour weight alone did not answer "which one is next" at a glance, and the
- * guide circle plus progress arc that used to sit outside the names was dropped
- * for that reason - it drew the eye to the ring instead of to the term.
+ * The term coming next is separated by ink weight alone - the palette's
+ * strongest colour, nothing else. Plates were tried and removed: a filled
+ * chip behind one name read as a button trapped in a ring of text, and the
+ * guide circle plus progress arc before it pulled the eye to the ring instead
+ * of to the term. Colour is the only channel left, so it has to carry the
+ * whole distinction: passed = grey, ahead = normal, next = strongest, current
+ * = the season's own contrast colour.
  *
- * Every label box is the size of that plate whether or not it is filled, so
- * promoting a name to "next" is a style change and never a reposition: the boxes
- * are transparent and the glyphs inside stay 32 px wide and centred, so the
- * 38 px arc pitch is untouched. */
+ * The same applies to the next-term readout under the centre: two bare labels,
+ * no backing pill. The adaptive palette is what makes that safe - the plate
+ * was only ever there because a fixed near-white text had no contrast to a
+ * pale autumn field. */
 #define TERM_DIAL_R            145
 #define TERM_DIAL_LABEL_W      40
 #define TERM_DIAL_LABEL_H      22
 #define TERM_DIAL_DIM_COLOR    0x93A0B4   /* pre-palette default, dark class */
 
+/* Next-term readout slot under the centre: fixed boxes so the pair cannot
+ * shuffle when the date's length changes, anchored so the pair is centred. */
+#define TERM_READOUT_NAME_W    36         /* 2 CJK glyphs at 16 px */
+#define TERM_READOUT_DATE_W    96         /* worst case 6: 闰腊月三十 */
+#define TERM_READOUT_H         22
+#define TERM_READOUT_Y         30
+
 typedef struct {
     uint32_t past;      /* terms already gone this year */
     uint32_t future;    /* terms still ahead */
-    uint32_t next_bg;   /* plate behind the next term - strongest ink */
-    uint32_t next_text; /* its inverted text */
+    uint32_t strong;    /* the next term, and the readout under the centre */
     uint32_t hint;      /* Layer D hint text */
     uint8_t  mote_r;
     uint8_t  mote_g;
     uint8_t  mote_b;
 } dial_palette_t;
 
-/* "next" is the page's strongest ink rather than literal white: on a pale late
- * -autumn field a white plate would disappear, and what the screen needs is a
- * weight, not a colour value. */
+/* "strong" is the page's heaviest ink rather than literal white: on a pale late
+ * -autumn field white disappears, and what the screen needs is a weight, not a
+ * colour value. */
 static const dial_palette_t k_pal_dark = {
     .past      = 0x6B7484,
     .future    = 0x93A0B4,
-    .next_bg   = 0xFFFFFF,
-    .next_text = 0x1A2130,
+    .strong    = 0xFFFFFF,
     .hint      = 0xDCE4F0,
     .mote_r    = 240, .mote_g = 244, .mote_b = 250,
 };
@@ -118,8 +125,7 @@ static const dial_palette_t k_pal_dark = {
 static const dial_palette_t k_pal_light = {
     .past      = 0x8A919D,
     .future    = 0x4E5868,
-    .next_bg   = 0x11161F,
-    .next_text = 0xF2F5FA,
+    .strong    = 0x11161F,
     .hint      = 0x2A3342,
     .mote_r    = 74,  .mote_g = 84,  .mote_b = 100,
 };
@@ -140,7 +146,6 @@ static struct {
     uint16_t           motes_visible;
     lv_obj_t          *term_labels[NEST_SEASON_TERM_COUNT];
     lv_obj_t          *term_name;      /* centre: today's 农历 date */
-    lv_obj_t          *term_plate;     /* shared pill under the two labels */
     lv_obj_t          *term_next;      /* next solar term, CJK 16 px */
     lv_obj_t          *term_date;      /* that term's 农历 date, CJK 16 px */
     int                term_shown;      /* -1 = nothing rendered yet */
@@ -282,12 +287,10 @@ static void term_dial_refresh_locked(void)
             continue;
         }
         uint32_t c;
-        bool plate = false;
         if (i == s->term_index) {
             c = cur;                 /* where the year is now */
         } else if (i == s->next_term_index) {
-            c = pal->next_text;      /* what is coming, on its own plate */
-            plate = true;
+            c = pal->strong;         /* what is coming - heaviest ink, no plate */
         } else if (i < s->term_index) {
             /* The ring runs 小寒 (January) to 冬至, so inside one calendar
              * year "already happened" is simply a lower index. At 冬至 the
@@ -299,12 +302,18 @@ static void term_dial_refresh_locked(void)
         }
         lv_obj_set_style_text_color(lab, lv_color_hex(c), 0);
         lv_obj_set_style_text_opa(lab, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(lab, lv_color_hex(pal->next_bg), 0);
-        lv_obj_set_style_bg_opa(lab, plate ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_radius(lab, plate ? (TERM_DIAL_LABEL_H / 2) : 0, 0);
     }
     if (s_nature.term_name) {
         lv_obj_set_style_text_color(s_nature.term_name, lv_color_hex(cur), 0);
+    }
+    /* The readout is bare text on the field, so it takes the strongest ink the
+     * palette offers - it is the one thing on this page that must stay legible
+     * whatever the season colour does. */
+    if (s_nature.term_next) {
+        lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(pal->strong), 0);
+    }
+    if (s_nature.term_date) {
+        lv_obj_set_style_text_color(s_nature.term_date, lv_color_hex(pal->strong), 0);
     }
     if (s_nature.hint) {
         lv_obj_set_style_text_color(s_nature.hint, lv_color_hex(pal->hint), 0);
@@ -769,34 +778,34 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_label_set_text(s_nature.term_name, "--");
     lv_obj_align(s_nature.term_name, LV_ALIGN_CENTER, 0, -18);
 
-    /* Next-term readout: one pill, two labels. The 16 px CJK asset carries no
-     * ASCII and montserrat no CJK, so the halves stay separate labels - but
-     * they share a single rounded plate. Two floating black chips read as
-     * clutter on a 360 px dial; one quiet pill does not. */
-    s_nature.term_plate = lv_obj_create(parent);
-    lv_obj_remove_style_all(s_nature.term_plate);
-    /* Wide enough for the worst case: "霜降" + "闰八月初九" = 2 + 6 CJK glyphs
-     * at 16 px, plus the insets. */
-    lv_obj_set_size(s_nature.term_plate, 176, 30);
-    lv_obj_align(s_nature.term_plate, LV_ALIGN_CENTER, 0, 30);
-    lv_obj_set_style_bg_color(s_nature.term_plate, lv_color_hex(0x0B1220), 0);
-    lv_obj_set_style_bg_opa(s_nature.term_plate, LV_OPA_60, 0);
-    lv_obj_set_style_radius(s_nature.term_plate, 15, 0);
-    lv_obj_clear_flag(s_nature.term_plate, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-
-    s_nature.term_next = lv_label_create(s_nature.term_plate);
+    /* Next-term readout: two bare labels, no plate. The 16 px CJK asset carries
+     * no ASCII and montserrat no CJK, so the halves stay separate labels, and
+     * the adaptive palette gives them enough contrast to sit directly on the
+     * field - the rounded plate they used to share was only ever there to
+     * rescue a fixed near-white text from a pale autumn field.
+     *
+     * Both boxes are fixed-width with the glyphs centred inside: the date
+     * changes length with the month (八月廿八 / 闰八月初九), and a content-sized
+     * box would shuffle the pair sideways whenever it did. Widths cover the
+     * worst case - 2 glyphs for the name, 6 for a leap-month date - and the
+     * two anchors are placed so the pair as a whole is centred. */
+    s_nature.term_next = lv_label_create(parent);
     lv_obj_set_style_text_font(s_nature.term_next, &nest_font_16, 0);
     lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(0xF2F5FA), 0);
     lv_obj_set_style_text_align(s_nature.term_next, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(s_nature.term_next, LV_OPA_TRANSP, 0);
+    lv_obj_set_size(s_nature.term_next, TERM_READOUT_NAME_W, TERM_READOUT_H);
     lv_label_set_text(s_nature.term_next, "--");
-    lv_obj_align(s_nature.term_next, LV_ALIGN_LEFT_MID, 16, 0);
+    lv_obj_align(s_nature.term_next, LV_ALIGN_CENTER, -62, TERM_READOUT_Y);
 
-    s_nature.term_date = lv_label_create(s_nature.term_plate);
+    s_nature.term_date = lv_label_create(parent);
     lv_obj_set_style_text_font(s_nature.term_date, &nest_font_16, 0);
     lv_obj_set_style_text_color(s_nature.term_date, lv_color_hex(0xF2F5FA), 0);
     lv_obj_set_style_text_align(s_nature.term_date, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(s_nature.term_date, LV_OPA_TRANSP, 0);
+    lv_obj_set_size(s_nature.term_date, TERM_READOUT_DATE_W, TERM_READOUT_H);
     lv_label_set_text(s_nature.term_date, "--");
-    lv_obj_align(s_nature.term_date, LV_ALIGN_RIGHT_MID, -14, 0);
+    lv_obj_align(s_nature.term_date, LV_ALIGN_CENTER, 26, TERM_READOUT_Y);
     s_nature.term_shown = -1;
     s_nature.days_shown = -1;
     s_nature.lunar_day_shown = -1;
