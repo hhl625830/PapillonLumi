@@ -25,7 +25,9 @@
 
 #define SCREEN_CENTER_PX     180
 #define FIELD_R_MIN_PX       30
-#define FIELD_R_MAX_PX       150
+/* 150 -> 132: the solar-term dial needs a ring of its own, and this is also
+ * the object LVGL repushes every tick, so a narrower field is a cheaper frame. */
+#define FIELD_R_MAX_PX       132
 #define PARTICLE_MAX         36
 #define TICK_PERIOD_MS       50
 #define SEASON_REFRESH_MS    60000
@@ -47,6 +49,15 @@
 /* Worst case in the table is "小寒一候 · 天气上升地气下降": 40 UTF-8 bytes. */
 #define HINT_TEXT_MAX        48
 
+/* Solar-term dial (manual §4.3): one tick per term, 24 in all, r = 145.
+ * The motes stop at FIELD_R_MAX_PX (132) and nest_ui's page dots sit at 176,
+ * so 145 owns a clear ring. The current term's tick is drawn larger and in the
+ * season's own field colour - no four-season palette, per SS6.7. */
+#define TERM_DIAL_R            145
+#define TERM_DIAL_TICK_SIZE    3
+#define TERM_DIAL_CURRENT_SIZE 7
+#define TERM_DIAL_PAD          10
+
 typedef struct {
     float   radius;
     float   theta;
@@ -58,6 +69,12 @@ static struct {
     /* One object draws every mote; see field_draw_event_cb() for why. */
     lv_obj_t          *motes;
     uint16_t           motes_visible;
+    lv_obj_t          *term_dial;
+    lv_obj_t          *term_name;
+    lv_obj_t          *term_next;
+    lv_obj_t          *term_countdown;
+    int                term_shown;      /* -1 = nothing rendered yet */
+    int                days_shown;
     nature_particle_t  state[PARTICLE_MAX];
     lv_obj_t          *hint;
     lv_timer_t        *timer;
@@ -135,6 +152,46 @@ static void field_draw_event_cb(lv_event_t *e)
     }
 }
 
+/* 24 ticks, redrawn only when the term changes - never per animation tick.
+ * Same reasoning as field_draw_event_cb(): one object, one invalid area. */
+static void term_dial_draw_event_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (!layer || !s_nature.season_valid) {
+        return;
+    }
+
+    const nest_season_state_t *s = &s_nature.season;
+    uint8_t cr = 0;
+    uint8_t cg = 0;
+    uint8_t cb = 0;
+    nest_season_field_rgb(s->warmth, s->clarity, s->moisture, &cr, &cg, &cb);
+
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.radius = LV_RADIUS_CIRCLE;
+
+    for (int i = 0; i < NEST_SEASON_TERM_COUNT; ++i) {
+        const bool current = (i == s->term_index);
+        /* Term 0 (小寒) sits at the top, counting clockwise - the reading order
+         * of a year that starts in midwinter. */
+        const float angle = (float)i * (2.0f * (float)M_PI / (float)NEST_SEASON_TERM_COUNT)
+                          - (float)M_PI / 2.0f;
+        const lv_coord_t size = current ? TERM_DIAL_CURRENT_SIZE : TERM_DIAL_TICK_SIZE;
+        const lv_coord_t cx = (lv_coord_t)lroundf((float)SCREEN_CENTER_PX + cosf(angle) * (float)TERM_DIAL_R);
+        const lv_coord_t cy = (lv_coord_t)lroundf((float)SCREEN_CENTER_PX + sinf(angle) * (float)TERM_DIAL_R);
+        dsc.bg_color = current ? lv_color_make(cr, cg, cb) : lv_color_hex(0x5A6577);
+        dsc.bg_opa = current ? LV_OPA_COVER : LV_OPA_60;
+        lv_area_t a = {
+            .x1 = (lv_coord_t)(cx - size / 2),
+            .y1 = (lv_coord_t)(cy - size / 2),
+            .x2 = (lv_coord_t)(cx - size / 2 + size - 1),
+            .y2 = (lv_coord_t)(cy - size / 2 + size - 1),
+        };
+        lv_draw_rect(layer, &dsc, &a);
+    }
+}
+
 static int8_t field_flow_direction(const nest_season_state_t *season)
 {
     /* Spring pushes light outward (growth high, stillness low), autumn and
@@ -204,6 +261,48 @@ static void emit_response_if_due(uint32_t now_ms)
     }
 }
 
+/* Solar-term readout: current term, the next one, and how many days are left.
+ *
+ * Driven from the same 60 s season refresh as the field colour, not from the
+ * 50 ms animation tick - the countdown changes once a day and the name twice a
+ * month, so anything faster would only repaint text that has not moved.
+ *
+ * The name labels are CJK and must use nest_font_16; the countdown is a
+ * separate label in montserrat because that font has no ASCII glyphs at all
+ * (checked: 0 of 95), so a mixed string would render the digits blank. */
+static void update_term_info_locked(void)
+{
+    if (!s_nature.season_valid || !s_nature.term_name) {
+        return;
+    }
+
+    const nest_season_state_t *s = &s_nature.season;
+    const time_t now = time(NULL);
+    time_t next_start = nest_season_term_start_utc(s->year, s->next_term_index);
+    /* next_term_index wraps to 0 at the end of the year, and term 0 of `year`
+     * is already in the past by then - roll the year forward and re-read. */
+    if (next_start <= now) {
+        next_start = nest_season_term_start_utc(s->year + 1, s->next_term_index);
+    }
+    const int days = (next_start > now) ? (int)((next_start - now + 86399) / 86400) : 1;
+
+    if (s->term_index != s_nature.term_shown) {
+        s_nature.term_shown = s->term_index;
+        lv_label_set_text(s_nature.term_name, nest_season_term_name(s->term_index));
+        lv_label_set_text(s_nature.term_next, nest_season_term_name(s->next_term_index));
+        if (s_nature.term_dial) {
+            lv_obj_invalidate(s_nature.term_dial);
+        }
+    }
+
+    if (days != s_nature.days_shown) {
+        s_nature.days_shown = days;
+        lv_label_set_text_fmt(s_nature.term_countdown, "%dd", days);
+        ESP_LOGI(TAG, "term: %s (%d/24) next=%s in %dd", nest_season_term_name(s->term_index),
+                 s->term_index, nest_season_term_name(s->next_term_index), days);
+    }
+}
+
 static void refresh_season(uint32_t now_ms)
 {
     if (s_nature.season_valid && s_nature.last_season_ms != 0
@@ -215,6 +314,7 @@ static void refresh_season(uint32_t now_ms)
         s_nature.season_valid = true;
         s_nature.last_season_ms = now_ms;
         build_response_locked();
+        update_term_info_locked();
     }
 }
 
@@ -457,6 +557,45 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(s_nature.motes, LV_OPA_TRANSP, 0);
     lv_obj_clear_flag(s_nature.motes, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_nature.motes, field_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    /* Solar-term dial + centre readout. Both live on the page rather than in
+     * the field so the field's own colour cannot tint them, and they are
+     * created after the motes so they stack on top. */
+    const lv_coord_t dial_span = (TERM_DIAL_R + TERM_DIAL_PAD) * 2;
+    s_nature.term_dial = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_nature.term_dial);
+    lv_obj_set_size(s_nature.term_dial, dial_span, dial_span);
+    lv_obj_set_pos(s_nature.term_dial, SCREEN_CENTER_PX - (TERM_DIAL_R + TERM_DIAL_PAD),
+                   SCREEN_CENTER_PX - (TERM_DIAL_R + TERM_DIAL_PAD));
+    lv_obj_set_style_bg_opa(s_nature.term_dial, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(s_nature.term_dial, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_nature.term_dial, term_dial_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    s_nature.term_name = lv_label_create(parent);
+    lv_obj_set_style_text_font(s_nature.term_name, &nest_font_16, 0);
+    lv_obj_set_style_text_color(s_nature.term_name, lv_color_hex(0xF1FAEE), 0);
+    lv_obj_set_style_text_align(s_nature.term_name, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(s_nature.term_name, LV_OPA_TRANSP, 0);
+    lv_label_set_text(s_nature.term_name, "--");
+    lv_obj_align(s_nature.term_name, LV_ALIGN_CENTER, 0, -12);
+
+    s_nature.term_next = lv_label_create(parent);
+    lv_obj_set_style_text_font(s_nature.term_next, &nest_font_16, 0);
+    lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(0x9AA6B8), 0);
+    lv_obj_set_style_text_align(s_nature.term_next, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(s_nature.term_next, LV_OPA_TRANSP, 0);
+    lv_label_set_text(s_nature.term_next, "--");
+    lv_obj_align(s_nature.term_next, LV_ALIGN_CENTER, -22, 20);
+
+    s_nature.term_countdown = lv_label_create(parent);
+    lv_obj_set_style_text_font(s_nature.term_countdown, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_nature.term_countdown, lv_color_hex(0x9AA6B8), 0);
+    lv_obj_set_style_text_align(s_nature.term_countdown, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(s_nature.term_countdown, LV_OPA_TRANSP, 0);
+    lv_label_set_text(s_nature.term_countdown, "--");
+    lv_obj_align(s_nature.term_countdown, LV_ALIGN_CENTER, 26, 20);
+    s_nature.term_shown = -1;
+    s_nature.days_shown = -1;
 
     /* Layer D: a single line at the bottom of the circle, hidden by default.
      * It lives on the page (not inside the field) so the field's own opacity
