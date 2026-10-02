@@ -29,6 +29,13 @@ idf_component_register(
         "nest_espnow.c"
         "nest_font_16_loader.c"
         "nest_font_32_loader.c"
+        # T10 batch 1. Pure algorithm (no ESP-IDF / LVGL / HAL headers), so it
+        # builds here to prove it compiles under the target toolchain and not
+        # only on the host. Nothing calls it yet and that is deliberate: H1 is
+        # still open, so there is no PCM to feed it. Unreferenced functions are
+        # dropped by the linker, so this costs no flash until batch 2 wires the
+        # I2S RX callback in. Host test: scripts/test_nest_beat.c
+        "nest_beat.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES
         bt
