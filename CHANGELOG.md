@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+- feat(nest): 屏保改为「一只轻呼吸的彩蝶」。此前是白色剪影叠在完整表盘上——刻度、数字、
+  Wi-Fi、日期全在下面，看起来像一个坏掉的表盘而不是睡着。现在 `sleep_layer` 全屏黑幕把表盘
+  整体遮掉（一个对象淡入淡出，不必逐个元素做动画），`butterfly_color` 居中在黑幕上淡入并进入
+  呼吸（缩放 256→272、透明度 120→200、翅展 +4%，单次 2.6s + playback 约 5.2s 一轮）。
 - feat(nest): NATURE 微事件补齐 8 类生命行为——补春夏四类（Wake / Bud / Bloom / Fullness）。
   此前只接了秋冬四类（Clear / Rain / Falling / Dormant），春夏候在屏幕上无事发生。
   事件表 `k_micro_event[]` 现在八类齐全，并按「类别即不同的偏离方式」而非「同一偏离的不同幅度」取值：

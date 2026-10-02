@@ -84,6 +84,15 @@ static const char *TAG = "nest_ui";
 /* Manual §2.6/§2.7: 400 ms to fall asleep, 400 ms to wake. */
 #define NEST_UI_SCREENSAVER_FADE_MS 400
 
+/* §4.4 the sleep butterfly: one colour butterfly, centred, breathing alone.
+ * sleep_layer is the black veil that takes the dial away behind it. */
+#define NEST_UI_SLEEP_BUTTERFLY_ZOOM   256  /* 1.0x of the 200 px colour source */
+#define NEST_UI_SLEEP_BREATH_ZOOM      272  /* +6% on the inhale */
+#define NEST_UI_SLEEP_WING_ZOOM        266  /* wings open ~4% with it */
+#define NEST_UI_SLEEP_OPA_MIN          120
+#define NEST_UI_SLEEP_OPA_MAX          200
+#define NEST_UI_SLEEP_BREATH_MS        2600 /* inhale; playback makes it 5.2 s */
+
 /* Manual §2.2 puts the centre date at r <= 60. It sits on the 6 o'clock side
  * (positive y is down) so it clears the hub dot, and mirrors the temperature /
  * humidity pair that holds ±46 on the opposite side. */
@@ -134,9 +143,14 @@ typedef struct {
     lv_obj_t *wifi_arcs[3];
     lv_obj_t *wifi_dot;
     lv_obj_t *wifi_bang;
+    /* Everything the dial draws except the sleep butterfly. One container so
+     * the screensaver can fade the whole face as a single object (§4.4). */
+    lv_obj_t *clock_face;
     lv_obj_t *clock_ticks[60];
     lv_obj_t *clock_numbers[12];
     lv_obj_t *clock_hands[3];
+    lv_obj_t *sleep_layer;
+    lv_obj_t *sleep_butterfly;
     lv_point_precise_t clock_tick_points[60][2];
     lv_point_precise_t clock_hand_points[3][2];
     lv_obj_t *effect_status;
@@ -326,11 +340,164 @@ static void hand_fade_completed_cb(lv_anim_t *anim)
     }
 }
 
-/* Sleeping hides the hands only (§2.7): date, Wi-Fi icon and page dots stay, so
- * the dial keeps telling the time at a glance. The page timer keeps running
- * underneath, which means update_clock_page() still moves the hidden hands -
- * they are simply not drawn, and they are in the right place the moment we
- * wake. */
+/* ------------------------------------------------------------------ */
+/* The sleep butterfly (manual §4.4).                                  */
+/*                                                                     */
+/* The old sleep state hid the hands and nothing else: the dial went    */
+/* from "a clock" to "a clock with no hands", which reads as broken,    */
+/* not asleep. The sleep state is now a small scene instead: the hands  */
+/* fold away and one white silhouette fades in above the date and       */
+/* breathes - zoom and ink swell on the inhale, the wings open a        */
+/* little with it, and everything settles on the exhale. The date, the  */
+/* Wi-Fi icon and the page dots stay exactly where they were.           */
+/*                                                                     */
+/* The breath is one animation with playback (inhale = exhale =         */
+/* NEST_UI_SLEEP_BREATH_MS, ~5.2 s round trip) so the phase can never   */
+/* drift apart between zoom, ink and wings. The silhouette reuses the   */
+/* boot asset: no new flash, and the sleeping bird is the same butterfly*/
+/* the user met at boot.                                                */
+/* ------------------------------------------------------------------ */
+
+static lv_anim_t s_sleep_entrance_anim;   /* the 400 ms fade-in / fade-out */
+static lv_anim_t s_sleep_breath_anim[3];  /* zoom / ink / wings, one phase */
+static lv_anim_t s_sleep_veil_anim;       /* the black veil over the dial */
+
+static void sleep_zoom_cb(void *var, int32_t value)
+{
+    lv_obj_set_style_transform_zoom((lv_obj_t *)var, value, 0);
+}
+
+static void sleep_ink_cb(void *var, int32_t value)
+{
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
+}
+
+static void sleep_wing_cb(void *var, int32_t value)
+{
+    /* Image-internal scale, separate from the style zoom above: the body
+     * swells while the wings open, and the two must not multiply blindly.
+     * pivot is the image centre, set once at creation. */
+    lv_image_set_scale_x((lv_obj_t *)var, (uint32_t)value);
+}
+
+static void sleep_breath_start(lv_obj_t *img)
+{
+    struct {
+        lv_anim_exec_xcb_t cb;
+        int32_t from;
+        int32_t to;
+    } const legs[3] = {
+        { sleep_zoom_cb, NEST_UI_SLEEP_BUTTERFLY_ZOOM, NEST_UI_SLEEP_BREATH_ZOOM },
+        { sleep_ink_cb,  NEST_UI_SLEEP_OPA_MIN,        NEST_UI_SLEEP_OPA_MAX },
+        { sleep_wing_cb, LV_SCALE_NONE,                NEST_UI_SLEEP_WING_ZOOM },
+    };
+    for (int i = 0; i < 3; ++i) {
+        lv_anim_init(&s_sleep_breath_anim[i]);
+        lv_anim_set_var(&s_sleep_breath_anim[i], img);
+        lv_anim_set_exec_cb(&s_sleep_breath_anim[i], legs[i].cb);
+        lv_anim_set_values(&s_sleep_breath_anim[i], legs[i].from, legs[i].to);
+        lv_anim_set_time(&s_sleep_breath_anim[i], NEST_UI_SLEEP_BREATH_MS);
+        lv_anim_set_playback_duration(&s_sleep_breath_anim[i], NEST_UI_SLEEP_BREATH_MS);
+        lv_anim_set_path_cb(&s_sleep_breath_anim[i], lv_anim_path_ease_in_out);
+        lv_anim_set_repeat_count(&s_sleep_breath_anim[i], LV_ANIM_REPEAT_INFINITE);
+        lv_anim_start(&s_sleep_breath_anim[i]);
+    }
+}
+
+static void sleep_entrance_done_cb(lv_anim_t *anim)
+{
+    lv_obj_t *img = (lv_obj_t *)anim->var;
+    /* The entrance races the wake-up: only hand over to the breath if the
+     * dial is still asleep and still on this page. */
+    if (img && s_ui.screensaver && s_ui.page == NEST_PAGE_TIME) {
+        sleep_breath_start(img);
+    }
+}
+
+static void sleep_veil_cb(void *var, int32_t value)
+{
+    lv_obj_set_style_bg_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
+}
+
+static void sleep_veil_exit_done_cb(lv_anim_t *anim)
+{
+    lv_obj_t *veil = (lv_obj_t *)anim->var;
+    if (veil && !s_ui.screensaver) {
+        lv_obj_add_flag(veil, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_opa(veil, LV_OPA_TRANSP, 0);
+        if (s_ui.sleep_butterfly) {
+            lv_obj_add_flag(s_ui.sleep_butterfly, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void sleep_butterfly_stop_breath(lv_obj_t *img)
+{
+    lv_anim_delete(img, sleep_zoom_cb);
+    lv_anim_delete(img, sleep_ink_cb);
+    lv_anim_delete(img, sleep_wing_cb);
+}
+
+/* Butterfly half of the sleep transition. Runs under the LCD lock, same as
+ * the hand fades. `on` only takes effect on the TIME page: the butterfly
+ * lives on that page, and sleep engaged from another world must not paint
+ * one on top of it. */
+static void sleep_butterfly_apply_locked(bool on)
+{
+    lv_obj_t *img = s_ui.sleep_butterfly;
+    lv_obj_t *veil = s_ui.sleep_layer;
+    if (!img || !veil) {
+        return;
+    }
+    if (on && (!s_ui.screensaver || s_ui.page != NEST_PAGE_TIME)) {
+        return;
+    }
+
+    lv_anim_delete(img, sleep_ink_cb);
+    lv_anim_delete(veil, sleep_veil_cb);
+    sleep_butterfly_stop_breath(img);
+
+    if (on) {
+        lv_obj_clear_flag(veil, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(img, LV_OBJ_FLAG_HIDDEN);
+
+        lv_anim_init(&s_sleep_veil_anim);
+        lv_anim_set_var(&s_sleep_veil_anim, veil);
+        lv_anim_set_exec_cb(&s_sleep_veil_anim, sleep_veil_cb);
+        lv_anim_set_values(&s_sleep_veil_anim, LV_OPA_TRANSP, LV_OPA_COVER);
+        lv_anim_set_time(&s_sleep_veil_anim, NEST_UI_SCREENSAVER_FADE_MS);
+        lv_anim_start(&s_sleep_veil_anim);
+
+        lv_anim_init(&s_sleep_entrance_anim);
+        lv_anim_set_var(&s_sleep_entrance_anim, img);
+        lv_anim_set_exec_cb(&s_sleep_entrance_anim, sleep_ink_cb);
+        lv_anim_set_values(&s_sleep_entrance_anim, LV_OPA_TRANSP, NEST_UI_SLEEP_OPA_MIN);
+        lv_anim_set_time(&s_sleep_entrance_anim, NEST_UI_SCREENSAVER_FADE_MS);
+        lv_anim_set_completed_cb(&s_sleep_entrance_anim, sleep_entrance_done_cb);
+        lv_anim_start(&s_sleep_entrance_anim);
+    } else {
+        const int32_t veil_from = lv_obj_get_style_bg_opa(veil, 0);
+        lv_anim_init(&s_sleep_veil_anim);
+        lv_anim_set_var(&s_sleep_veil_anim, veil);
+        lv_anim_set_exec_cb(&s_sleep_veil_anim, sleep_veil_cb);
+        lv_anim_set_values(&s_sleep_veil_anim, veil_from, LV_OPA_TRANSP);
+        lv_anim_set_time(&s_sleep_veil_anim, NEST_UI_SCREENSAVER_FADE_MS);
+        lv_anim_set_completed_cb(&s_sleep_veil_anim, sleep_veil_exit_done_cb);
+        lv_anim_start(&s_sleep_veil_anim);
+
+        const int32_t from = lv_obj_get_style_opa(img, 0);
+        lv_anim_init(&s_sleep_entrance_anim);
+        lv_anim_set_var(&s_sleep_entrance_anim, img);
+        lv_anim_set_exec_cb(&s_sleep_entrance_anim, sleep_ink_cb);
+        lv_anim_set_values(&s_sleep_entrance_anim, from > 0 ? from : LV_OPA_TRANSP, LV_OPA_TRANSP);
+        lv_anim_set_time(&s_sleep_entrance_anim, NEST_UI_SCREENSAVER_FADE_MS);
+        lv_anim_start(&s_sleep_entrance_anim);
+    }
+}
+
+/* Sleep (manual §4.4): the veil covers the dial and the butterfly fades in on
+ * top of it, alone. update_clock_page() keeps running underneath, so the hands
+ * are where they should be the moment we wake. */
 static void apply_screensaver_locked(bool on)
 {
     for (uint8_t i = 0; i < 3; ++i) {
@@ -358,6 +525,7 @@ static void apply_screensaver_locked(bool on)
             lv_anim_start(&s_hand_fade_anim[i]);
         }
     }
+    sleep_butterfly_apply_locked(on);
 }
 
 bool nest_ui_screensaver_active(void)
@@ -913,6 +1081,23 @@ static void setup_pages(void)
     lv_obj_t *clock_hub = make_ring(s_ui.pages[NEST_PAGE_TIME], 9, 0, 0xFF8C2B, LV_OPA_COVER);
     lv_obj_set_style_bg_opa(clock_hub, LV_OPA_COVER, 0);
     lv_obj_center(clock_hub);
+
+    s_ui.sleep_layer = make_fullscreen_panel(s_ui.pages[NEST_PAGE_TIME]);
+    lv_obj_set_style_bg_color(s_ui.sleep_layer, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_ui.sleep_layer, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(s_ui.sleep_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_ui.sleep_layer, LV_OBJ_FLAG_HIDDEN);
+
+    s_ui.sleep_butterfly = lv_image_create(s_ui.sleep_layer);
+    lv_image_set_src(s_ui.sleep_butterfly, &butterfly_color);
+    lv_image_set_pivot(s_ui.sleep_butterfly, 100, 100);
+    lv_obj_set_style_transform_pivot_x(s_ui.sleep_butterfly, 100, 0);
+    lv_obj_set_style_transform_pivot_y(s_ui.sleep_butterfly, 100, 0);
+    lv_obj_set_style_transform_zoom(s_ui.sleep_butterfly, NEST_UI_SLEEP_BUTTERFLY_ZOOM, 0);
+    lv_obj_set_style_opa(s_ui.sleep_butterfly, LV_OPA_TRANSP, 0);
+    lv_obj_center(s_ui.sleep_butterfly);
+    lv_obj_clear_flag(s_ui.sleep_butterfly, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_ui.sleep_butterfly, LV_OBJ_FLAG_HIDDEN);
 
     const int32_t orbit_sizes[] = { 108, 136, 164, 192, 224, 252, 280 };
     for (uint8_t i = 0; i < NEST_UI_COUNT_OF(orbit_sizes); ++i) {
