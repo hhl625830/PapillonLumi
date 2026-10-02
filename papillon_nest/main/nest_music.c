@@ -365,6 +365,14 @@ static void album_x_anim_cb(void *obj, int32_t x)
     lv_obj_set_x((lv_obj_t *)obj, (int32_t)x);
 }
 
+/* Album-swap animations. They have to outlive track_load(): lv_anim_start()
+ * keeps the pointer on its own list, and one stack variable re-inited per
+ * animation would make all five share memory, leaving only the last alive. */
+static lv_anim_t s_album_anim[5];
+/* Spectrum sweep - only one ever runs, and LVGL drops the previous animation
+ * for the same var + callback, so one slot is reusable. */
+static lv_anim_t s_spectrum_anim;
+
 static void track_load(uint32_t id)
 {
     s_music.spectrum_i = 0;
@@ -384,51 +392,60 @@ static void track_load(uint32_t id)
     lv_label_set_text(s_music.artist, lv_demo_music_get_artist(id));
 
     /* Fade and slide the old album out. Opacity and scale act on the cover
-     * image; sliding moves the whole clip container. */
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_music.album_img);
-    lv_anim_set_values(&a, lv_obj_get_style_image_opa(s_music.album_img, 0), LV_OPA_TRANSP);
-    lv_anim_set_exec_cb(&a, album_fade_anim_cb);
-    lv_anim_set_duration(&a, 500);
-    lv_anim_start(&a);
+     * image; sliding moves the whole clip container.
+     *
+     * One slot per animation: LVGL keeps the structure after lv_anim_start()
+     * returns, so a single stack variable re-inited for each of them - the
+     * obvious way to write this - makes them share memory and only the last
+     * one survives. */
+    lv_anim_t *a = &s_album_anim[0];
+    lv_anim_init(a);
+    lv_anim_set_var(a, s_music.album_img);
+    lv_anim_set_values(a, lv_obj_get_style_image_opa(s_music.album_img, 0), LV_OPA_TRANSP);
+    lv_anim_set_exec_cb(a, album_fade_anim_cb);
+    lv_anim_set_duration(a, 500);
+    lv_anim_start(a);
 
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_music.album);
-    lv_anim_set_duration(&a, 500);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_set_values(&a, 0, next ? -(int32_t)NEST_LCD_H_RES / 2 : (int32_t)NEST_LCD_H_RES / 2);
-    lv_anim_set_exec_cb(&a, album_x_anim_cb);
-    lv_anim_set_completed_cb(&a, lv_obj_delete_anim_completed_cb);
-    lv_anim_start(&a);
+    a = &s_album_anim[1];
+    lv_anim_init(a);
+    lv_anim_set_var(a, s_music.album);
+    lv_anim_set_duration(a, 500);
+    lv_anim_set_path_cb(a, lv_anim_path_ease_out);
+    lv_anim_set_values(a, 0, next ? -(int32_t)NEST_LCD_H_RES / 2 : (int32_t)NEST_LCD_H_RES / 2);
+    lv_anim_set_exec_cb(a, album_x_anim_cb);
+    lv_anim_set_completed_cb(a, lv_obj_delete_anim_completed_cb);
+    lv_anim_start(a);
 
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_music.album_img);
-    lv_anim_set_duration(&a, 500);
-    lv_anim_set_path_cb(&a, lv_anim_path_linear);
-    lv_anim_set_values(&a, NEST_MUSIC_ALBUM_SCALE, NEST_MUSIC_ALBUM_SCALE / 2);
-    lv_anim_set_exec_cb(&a, album_scale_anim_cb);
-    lv_anim_start(&a);
+    a = &s_album_anim[2];
+    lv_anim_init(a);
+    lv_anim_set_var(a, s_music.album_img);
+    lv_anim_set_duration(a, 500);
+    lv_anim_set_path_cb(a, lv_anim_path_linear);
+    lv_anim_set_values(a, NEST_MUSIC_ALBUM_SCALE, NEST_MUSIC_ALBUM_SCALE / 2);
+    lv_anim_set_exec_cb(a, album_scale_anim_cb);
+    lv_anim_start(a);
 
     /* Create the new album and pop it in. */
     s_music.album = album_image_create();
 
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_music.album_img);
-    lv_anim_set_duration(&a, 500);
-    lv_anim_set_delay(&a, 100);
-    lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
-    lv_anim_set_values(&a, NEST_MUSIC_ALBUM_SCALE / 4, NEST_MUSIC_ALBUM_SCALE);
-    lv_anim_set_exec_cb(&a, album_scale_anim_cb);
-    lv_anim_start(&a);
+    a = &s_album_anim[3];
+    lv_anim_init(a);
+    lv_anim_set_var(a, s_music.album_img);
+    lv_anim_set_duration(a, 500);
+    lv_anim_set_delay(a, 100);
+    lv_anim_set_path_cb(a, lv_anim_path_overshoot);
+    lv_anim_set_values(a, NEST_MUSIC_ALBUM_SCALE / 4, NEST_MUSIC_ALBUM_SCALE);
+    lv_anim_set_exec_cb(a, album_scale_anim_cb);
+    lv_anim_start(a);
 
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_music.album_img);
-    lv_anim_set_values(&a, 0, LV_OPA_COVER);
-    lv_anim_set_exec_cb(&a, album_fade_anim_cb);
-    lv_anim_set_duration(&a, 500);
-    lv_anim_set_delay(&a, 100);
-    lv_anim_start(&a);
+    a = &s_album_anim[4];
+    lv_anim_init(a);
+    lv_anim_set_var(a, s_music.album_img);
+    lv_anim_set_values(a, 0, LV_OPA_COVER);
+    lv_anim_set_exec_cb(a, album_fade_anim_cb);
+    lv_anim_set_duration(a, 500);
+    lv_anim_set_delay(a, 100);
+    lv_anim_start(a);
 }
 
 static void sec_timer_cb(lv_timer_t *t)
@@ -499,15 +516,15 @@ static void start_spectrum_anim(void)
     if (!s_music.spectrum_data || s_music.spectrum_len == 0) {
         return;
     }
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_values(&a, (int32_t)s_music.spectrum_i, (int32_t)(s_music.spectrum_len - 1));
-    lv_anim_set_exec_cb(&a, spectrum_anim_cb);
-    lv_anim_set_var(&a, s_music.spectrum);
-    lv_anim_set_duration(&a, ((int32_t)s_music.spectrum_len - (int32_t)s_music.spectrum_i) * 1000 / 30);
-    lv_anim_set_playback_duration(&a, 0);
-    lv_anim_set_completed_cb(&a, spectrum_end_cb);
-    lv_anim_start(&a);
+    lv_anim_t *a = &s_spectrum_anim;
+    lv_anim_init(a);
+    lv_anim_set_values(a, (int32_t)s_music.spectrum_i, (int32_t)(s_music.spectrum_len - 1));
+    lv_anim_set_exec_cb(a, spectrum_anim_cb);
+    lv_anim_set_var(a, s_music.spectrum);
+    lv_anim_set_duration(a, ((int32_t)s_music.spectrum_len - (int32_t)s_music.spectrum_i) * 1000 / 30);
+    lv_anim_set_playback_duration(a, 0);
+    lv_anim_set_completed_cb(a, spectrum_end_cb);
+    lv_anim_start(a);
 
     if (s_music.sec_timer) {
         lv_timer_resume(s_music.sec_timer);

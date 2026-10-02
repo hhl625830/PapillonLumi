@@ -1058,6 +1058,13 @@ static void pause_boot_timer(void)
     }
 }
 
+/* The page's entrance animations. lv_anim_start() hands LVGL a pointer it keeps
+ * on its own list, so these have to outlive boot_finish() - declared on the
+ * stack they were somebody else's memory by the time the first frame ran, which
+ * left the dial half-faded or drawn without its hands, depending on what reused
+ * that stack space. Same reason s_hand_fade_anim above is static. */
+static lv_anim_t s_page_enter_anim[2];
+
 static void boot_finish(void)
 {
     if (s_ui.boot_finished) {
@@ -1071,23 +1078,23 @@ static void boot_finish(void)
     lv_obj_set_style_translate_y(s_ui.pages[NEST_PAGE_TIME], 24, 0);
     lv_obj_set_style_opa(s_ui.pages[NEST_PAGE_TIME], LV_OPA_TRANSP, 0);
 
-    lv_anim_t translate_anim;
-    lv_anim_init(&translate_anim);
-    lv_anim_set_var(&translate_anim, s_ui.pages[NEST_PAGE_TIME]);
-    lv_anim_set_values(&translate_anim, 24, 0);
-    lv_anim_set_duration(&translate_anim, 650);
-    lv_anim_set_path_cb(&translate_anim, lv_anim_path_ease_out);
-    lv_anim_set_exec_cb(&translate_anim, page_enter_translate_cb);
-    lv_anim_start(&translate_anim);
+    lv_anim_t *translate_anim = &s_page_enter_anim[0];
+    lv_anim_init(translate_anim);
+    lv_anim_set_var(translate_anim, s_ui.pages[NEST_PAGE_TIME]);
+    lv_anim_set_values(translate_anim, 24, 0);
+    lv_anim_set_duration(translate_anim, 650);
+    lv_anim_set_path_cb(translate_anim, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(translate_anim, page_enter_translate_cb);
+    lv_anim_start(translate_anim);
 
-    lv_anim_t alpha_anim;
-    lv_anim_init(&alpha_anim);
-    lv_anim_set_var(&alpha_anim, s_ui.pages[NEST_PAGE_TIME]);
-    lv_anim_set_values(&alpha_anim, LV_OPA_TRANSP, LV_OPA_COVER);
-    lv_anim_set_duration(&alpha_anim, 650);
-    lv_anim_set_path_cb(&alpha_anim, lv_anim_path_ease_out);
-    lv_anim_set_exec_cb(&alpha_anim, page_enter_alpha_cb);
-    lv_anim_start(&alpha_anim);
+    lv_anim_t *alpha_anim = &s_page_enter_anim[1];
+    lv_anim_init(alpha_anim);
+    lv_anim_set_var(alpha_anim, s_ui.pages[NEST_PAGE_TIME]);
+    lv_anim_set_values(alpha_anim, LV_OPA_TRANSP, LV_OPA_COVER);
+    lv_anim_set_duration(alpha_anim, 650);
+    lv_anim_set_path_cb(alpha_anim, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(alpha_anim, page_enter_alpha_cb);
+    lv_anim_start(alpha_anim);
     ESP_LOGI(TAG, "boot sequence completed");
 }
 
