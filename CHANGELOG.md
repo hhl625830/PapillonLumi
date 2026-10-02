@@ -4,6 +4,18 @@
 
 ## Unreleased
 
+- feat(nest): NATURE 微事件补齐 8 类生命行为——补春夏四类（Wake / Bud / Bloom / Fullness）。
+  此前只接了秋冬四类（Clear / Rain / Falling / Dormant），春夏候在屏幕上无事发生。
+  事件表 `k_micro_event[]` 现在八类齐全，并按「类别即不同的偏离方式」而非「同一偏离的不同幅度」取值：
+  Wake 走新增的 jitter（每颗微粒按自身角度做不规则摆动，角向而非径向，避免越出粒子带被裁切），
+  Bloom 走新增的 dispersion（墨色按角度拆成相隔 120° 的三通道，外缘最强、中心为零，即「虹始见」的
+  淡色散），Fullness 走新增的 breath_gain（把呼吸摆幅由 0.12 放大到 0.24，即 SS6.6 的「空间范围达峰」
+  而非「亮度达峰」）；Bud 只靠既有维度（径向 +78 向外生长、多 6 颗、尺寸 0.88 小而紧）。
+  时长也改为每类自带（3.0 s 一颤 / 4.6 s 生长 / 5.0 s 开合 / 6.4 s 饱满），不再是统一 5.2 s。
+  全部维度仍为「叠加/倍乘到静止值」，事件结束后精确回到自然状态。
+  实测：强制轮转八类，日志确认 radial/drift/motes/opa/size/jit/disp/bgain 均按profile 送达
+  （BLOOM disp=30、FULLNESS bgain=1.69、WAKE jit=0.110），无崩溃；`lv_timer_handler` 87 ms/帧
+  与改动前基线 85 ms 持平（该耗时为 NATURE 页既有成本，非本次引入）。
 - feat(nest): 第 3 页节气可读性——32px 中心大字、圆周 24 个节气名、副行加底衬。
   中心节气名原本用 nest_font_16，两字只有 32px，在 360px 圆屏上读不出「现在到哪个节气」；
   圆周原本只有 24 个刻度点、不显示节气名，看不出全年分布。

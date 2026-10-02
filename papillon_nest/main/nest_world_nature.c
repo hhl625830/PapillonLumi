@@ -29,6 +29,9 @@
 /* 150 -> 132: the solar-term dial needs a ring of its own, and this is also
  * the object LVGL repushes every tick, so a narrower field is a cheaper frame. */
 #define FIELD_R_MAX_PX       132
+/* How far one breath carries the field's radius, as a fraction of it: the
+ * resting swing of the swell. Layer C may ask for a deeper one. */
+#define BREATH_SWING         0.12f
 #define PARTICLE_MAX         36
 #define TICK_PERIOD_MS       50
 #define SEASON_REFRESH_MS    60000
@@ -46,16 +49,18 @@
  * forbids it outright (no bug for 惊蛰, no droplet for 白露) - the whole
  * vocabulary is the behaviour of the light and of the motes carrying it.
  *
- * Four of the eight classes are wired up, the four the year is in from 立秋 to
- * 大寒: CLEAR, RAIN, FALLING, DORMANT. The spring and summer four (WAKE, BUD,
- * BLOOM, FULLNESS) are deliberately absent rather than approximated: an event
- * is only worth adding once it can be watched on the board in season.
+ * All eight classes are wired up (SS6.5). Each one is a different *kind* of
+ * departure, not a different amount of the same one: the vocabulary is
+ * direction (radial), motion (drift), density (motes), weight (opa), scale
+ * (size), and - for the three that need it - wobble (jitter), spectral split
+ * (dispersion) and the depth of the breath. A class only takes the dimensions
+ * it can be told apart by; the rest stay at rest.
  *
  * Minutes apart, a few seconds long - often enough to be found, rare enough
  * that finding one is the point (SS6.5: "只表现为偶尔被发现的生命迹象"). */
 #define MICRO_EVENT_MIN_GAP_MS   45000
 #define MICRO_EVENT_MAX_GAP_MS   105000
-#define MICRO_EVENT_DURATION_MS  5200
+#define MICRO_EVENT_DURATION_MS  5200   /* fallback for a profile without one */
 
 typedef enum {
     MICRO_ENV_PULSE = 0,   /* 0 -> 1 -> 0: one departure, one return */
@@ -68,41 +73,89 @@ typedef struct {
     int16_t      mote_delta;   /* visible motes added (negative: removed) */
     int16_t      opa_delta;    /* opacity added (negative: thinned) */
     float        size_scale;   /* mote diameter multiplier */
+    float        jitter;       /* rad: irregular angular wobble (WAKE) */
+    int16_t      dispersion;   /* chroma split at the outer edge (BLOOM) */
+    float        breath_gain;  /* multiplier on the breath's radial swing */
+    uint16_t     duration_ms;  /* 0 = MICRO_EVENT_DURATION_MS */
     micro_env_t  env;
 } micro_event_profile_t;
 
-/* Indexed by nest_season_event_t. The four unwired classes are all-zero, which
- * *is* the resting field - and micro_event_tick() never picks them anyway. */
+/* Indexed by nest_season_event_t, in the order the year meets them: 立春 wakes,
+ * 春分 buds, 清明 blooms, 谷雨 rains, 夏至 fills, 白露 clears, 霜降 falls,
+ * 冬至 sleeps. */
 static const micro_event_profile_t k_micro_event[NEST_SEASON_EVENT_COUNT] = {
+    [NEST_SEASON_EVENT_WAKE] = {
+        /* 惊蛰·蛰虫始振: 静止中出现第一次微动 - and "微动" is the whole of it.
+         * Nothing grows, nothing thickens: the field *stirs*. A uniform speed-up
+         * would read as "everything moved faster", so the motion is irregular -
+         * each mote wobbles by its own amount (see s_motes_jitter) and the
+         * wobble travels. Short, because a first movement is a moment. */
+        .radial = 14, .drift_scale = 1.45f, .mote_delta = 0,
+        .opa_delta = 12, .size_scale = 1.0f,
+        .jitter = 0.11f, .dispersion = 0, .breath_gain = 1.0f,
+        .duration_ms = 3000, .env = MICRO_ENV_PULSE,
+    },
+    [NEST_SEASON_EVENT_BUD] = {
+        /* 立春·东风解冻 / 春分·玄鸟至: 光从中心向外生长 - direction is the
+         * meaning here, so the push is outward and slightly faster than a
+         * drift. New motes, small ones: a bud is not yet a leaf. */
+        .radial = 78, .drift_scale = 0.92f, .mote_delta = 6,
+        .opa_delta = 26, .size_scale = 0.88f,
+        .jitter = 0.0f, .dispersion = 0, .breath_gain = 1.0f,
+        .duration_ms = 4600, .env = MICRO_ENV_PULSE,
+    },
+    [NEST_SEASON_EVENT_BLOOM] = {
+        /* 清明·虹始见: 光展开，边缘出现淡色散. The opening is a swing - out,
+         * then back - while the spectral split at the outer edge stays for the
+         * whole of it (CYCLE keeps `mag` up while the radial reverses). The
+         * split is what makes this 虹 and not just "more light". */
+        .radial = 58, .drift_scale = 1.05f, .mote_delta = 4,
+        .opa_delta = 20, .size_scale = 1.08f,
+        .jitter = 0.0f, .dispersion = 34, .breath_gain = 1.0f,
+        .duration_ms = 5000, .env = MICRO_ENV_CYCLE,
+    },
+    [NEST_SEASON_EVENT_FULLNESS] = {
+        /* 夏至: 空间范围、密度、活动性达到峰值 - and SS6.6 is explicit that
+         * this is not "maximum brightness": the light gains weight, not
+         * luminosity. The range peaks through breath_gain, which is what
+         * widens the field's swell. Slow: a swell is not a flicker. */
+        .radial = 30, .drift_scale = 1.35f, .mote_delta = 10,
+        .opa_delta = 42, .size_scale = 1.12f,
+        .jitter = 0.0f, .dispersion = 0, .breath_gain = 2.0f,
+        .duration_ms = 6400, .env = MICRO_ENV_PULSE,
+    },
     [NEST_SEASON_EVENT_CLEAR] = {
         /* 白露 / 寒露: 光变薄、清澈、凝聚 - the motes draw inward and thin. */
         .radial = -74, .drift_scale = 0.72f, .mote_delta = 0,
-        .opa_delta = -46, .size_scale = 0.82f, .env = MICRO_ENV_PULSE,
+        .opa_delta = -46, .size_scale = 0.82f,
+        .jitter = 0.0f, .dispersion = 0, .breath_gain = 1.0f,
+        .duration_ms = 5200, .env = MICRO_ENV_PULSE,
     },
     [NEST_SEASON_EVENT_RAIN] = {
         /* 谷雨·萍始生: 粒子从空气感转为水感，向下沉降后向上生长 - which is
          * exactly what CYCLE is: inward first, outward on the way back, and
          * denser and fatter for the whole of it. */
         .radial = -96, .drift_scale = 0.85f, .mote_delta = 9,
-        .opa_delta = -14, .size_scale = 1.25f, .env = MICRO_ENV_CYCLE,
+        .opa_delta = -14, .size_scale = 1.25f,
+        .jitter = 0.0f, .dispersion = 0, .breath_gain = 1.0f,
+        .duration_ms = 5200, .env = MICRO_ENV_CYCLE,
     },
     [NEST_SEASON_EVENT_FALLING] = {
         /* 霜降·草木黄落: 粒子减少，光从外向内收敛 (SS6.7: 秋落 = 光从外向内收敛). */
         .radial = -104, .drift_scale = 1.15f, .mote_delta = -9,
-        .opa_delta = -34, .size_scale = 0.90f, .env = MICRO_ENV_PULSE,
+        .opa_delta = -34, .size_scale = 0.90f,
+        .jitter = 0.0f, .dispersion = 0, .breath_gain = 1.0f,
+        .duration_ms = 5200, .env = MICRO_ENV_PULSE,
     },
     [NEST_SEASON_EVENT_DORMANT] = {
-        /* 冬至 / 大寒: 低活动、长停顿、接近静止 - the drift all but stops. */
+        /* 冬至 / 大寒: 低活动、长停顿、接近静止 - the drift all but stops. The
+         * breath keeps its own swing: 冬至 is 深呼吸, period long, not shallow. */
         .radial = -26, .drift_scale = 0.12f, .mote_delta = -5,
-        .opa_delta = -40, .size_scale = 1.0f, .env = MICRO_ENV_PULSE,
+        .opa_delta = -40, .size_scale = 1.0f,
+        .jitter = 0.0f, .dispersion = 0, .breath_gain = 1.0f,
+        .duration_ms = 5800, .env = MICRO_ENV_PULSE,
     },
 };
-
-static bool micro_event_supported(nest_season_event_t ev)
-{
-    return ev == NEST_SEASON_EVENT_CLEAR || ev == NEST_SEASON_EVENT_RAIN
-        || ev == NEST_SEASON_EVENT_FALLING || ev == NEST_SEASON_EVENT_DORMANT;
-}
 
 /* Deterministic, like seed_particles(): no rand(), so a given build replays the
  * same sequence of events and a behaviour can be reproduced on the bench. */
@@ -284,12 +337,40 @@ static float    s_motes_breath_scale = 1.0f;
 /* Layer C drives the mote diameter: 白露 thins the light, 谷雨 makes it heavy
  * with water. Applied at draw time so the integration keeps its own scale. */
 static float    s_motes_size_scale = 1.0f;
+/* Two more Layer C dimensions, both draw-only and both 0 at rest.
+ *
+ * jitter is the WAKE behaviour: an angular wobble, in radians, whose amount
+ * differs per mote (it is a function of that mote's own theta) and which
+ * travels as the phase advances - which is what makes the movement read as
+ * irregular rather than as "the field sped up". Angular rather than radial
+ * because a radial wobble would push motes out of the band this object owns
+ * and get clipped; an angular one cannot leave the ring.
+ *
+ * dispersion is the BLOOM behaviour: the mote ink is split into three
+ * channels 120 deg apart around the ring, strongest at the outer edge and
+ * absent at the centre - 虹始见 as a faint spectral offset, not as a colour. */
+static float    s_motes_jitter = 0.0f;         /* rad */
+static float    s_motes_jitter_phase = 0.0f;   /* rad, advances with wall clock */
+static int16_t  s_motes_dispersion = 0;        /* 0..64, per-channel ink offset */
 /* Mote ink follows the palette: near-white on a dark field, dark ink on a
  * light one (a white mote on late autumn's pale slate is literally invisible,
  * which is half of why the page read as washed out). */
 static uint8_t s_mote_r = 240;
 static uint8_t s_mote_g = 244;
 static uint8_t s_mote_b = 250;
+
+/* A channel offset by the BLOOM split can leave 0..255 in either direction;
+ * wrapping would turn a faint tint into a flash of the opposite colour. */
+static uint8_t clamp_u8(int v)
+{
+    if (v < 0) {
+        return 0;
+    }
+    if (v > 255) {
+        return 255;
+    }
+    return (uint8_t)v;
+}
 
 /* Every mote used to be its own lv_obj: 36 objects moving per tick, and LVGL
  * invalidates both the old and the new rect of a moving object - 72 areas,
@@ -318,10 +399,35 @@ static void field_draw_event_cb(lv_event_t *e)
     for (int i = 0; i < visible; ++i) {
         const nature_particle_t *p = &s_nature.state[i];
         const float rr = p->radius * s_motes_breath_scale;
-        const float cx = (float)SCREEN_CENTER_PX + rr * cosf(p->theta);
-        const float cy = (float)SCREEN_CENTER_PX + rr * sinf(p->theta);
+        /* One trig pair per mote, jitter included: the wobble is folded into
+         * the angle before it is resolved, so it costs nothing extra. */
+        const float th = (s_motes_jitter != 0.0f)
+                       ? p->theta + s_motes_jitter
+                         * sinf(p->theta * 3.0f + s_motes_jitter_phase)
+                       : p->theta;
+        const float ca = cosf(th);
+        const float sa = sinf(th);
+        const float cx = (float)SCREEN_CENTER_PX + rr * ca;
+        const float cy = (float)SCREEN_CENTER_PX + rr * sa;
         const float sz = (float)p->size * s_motes_size_scale;
         const float half = sz > 1.0f ? sz / 2.0f : 0.5f;
+        if (s_motes_dispersion != 0) {
+            /* Three channels 120 deg apart, taken from the same ca/sa: at one
+             * side of the ring the light leans warm, at the other cool, and at
+             * the centre it does not lean at all. */
+            float edge = (rr - (float)FIELD_R_MIN_PX)
+                       / (float)(FIELD_R_MAX_PX - FIELD_R_MIN_PX);
+            if (edge < 0.0f) {
+                edge = 0.0f;
+            } else if (edge > 1.0f) {
+                edge = 1.0f;
+            }
+            const float amp = (float)s_motes_dispersion * edge;
+            dsc.bg_color = lv_color_make(
+                clamp_u8((int)s_mote_r + (int)lroundf(amp * ca)),
+                clamp_u8((int)s_mote_g + (int)lroundf(amp * (-0.5f * ca + 0.866f * sa))),
+                clamp_u8((int)s_mote_b + (int)lroundf(amp * (-0.5f * ca - 0.866f * sa))));
+        }
         /* Absolute panel coordinates: layers in a draw event are screen-space. */
         lv_area_t a = {
             .x1 = (lv_coord_t)lroundf(cx - half),
@@ -330,6 +436,11 @@ static void field_draw_event_cb(lv_event_t *e)
             .y2 = (lv_coord_t)lroundf(cy + half),
         };
         lv_draw_rect(layer, &dsc, &a);
+        /* Dispersion is per mote: put the plain ink back before the next one,
+         * so a mote drawn while no event is running is never tinted. */
+        if (s_motes_dispersion != 0) {
+            dsc.bg_color = lv_color_make(s_mote_r, s_mote_g, s_mote_b);
+        }
     }
 }
 
@@ -806,19 +917,18 @@ static void micro_event_tick(uint32_t now_ms)
         return;
     }
 
+    /* The hou the year is in decides which of the eight plays; all eight do. */
     const nest_season_event_t ev = s_nature.season.event;
-    if (!micro_event_supported(ev)) {
-        /* A spring or summer hou has nothing to play yet. Re-arm instead of
-         * pinning the scheduler to a class that will never start. */
-        s_nature.evt_next_ms = now_ms + micro_event_gap();
-        return;
+    uint32_t duration = k_micro_event[ev].duration_ms;
+    if (duration == 0) {
+        duration = MICRO_EVENT_DURATION_MS;
     }
-
     s_nature.evt_type = ev;
     s_nature.evt_start_ms = now_ms ? now_ms : 1u;
-    s_nature.evt_duration_ms = MICRO_EVENT_DURATION_MS;
+    s_nature.evt_duration_ms = duration;
     s_nature.evt_hint_armed = true;
-    ESP_LOGI(TAG, "micro event: %s (%d ms)", nest_season_event_name(ev), MICRO_EVENT_DURATION_MS);
+    ESP_LOGI(TAG, "micro event: %s (%lu ms)", nest_season_event_name(ev),
+             (unsigned long)duration);
 }
 
 /* Shape of a running event. `mag` is 0..1 - how far the field has departed.
@@ -936,6 +1046,9 @@ static void nature_timer_cb(lv_timer_t *timer)
     int   evt_mote_delta = 0;
     int   evt_opa_delta = 0;
     float evt_size_scale = 1.0f;
+    float evt_jitter = 0.0f;
+    int   evt_dispersion = 0;
+    float evt_breath_gain = 1.0f;
     if (s_nature.evt_start_ms != 0) {
         const uint32_t elapsed = now_ms - s_nature.evt_start_ms;
         if (elapsed < s_nature.evt_duration_ms) {
@@ -948,6 +1061,11 @@ static void nature_timer_cb(lv_timer_t *timer)
             evt_mote_delta = (int)((float)pr->mote_delta * mag);
             evt_opa_delta  = (int)((float)pr->opa_delta * mag);
             evt_size_scale = 1.0f + (pr->size_scale - 1.0f) * mag;
+            /* Wobble and spectral split ride `mag` too, so they arrive and
+             * leave with the rest of the departure rather than snapping on. */
+            evt_jitter = pr->jitter * mag;
+            evt_dispersion = (int)((float)pr->dispersion * mag);
+            evt_breath_gain = 1.0f + (pr->breath_gain - 1.0f) * mag;
         }
     }
 
@@ -999,9 +1117,22 @@ static void nature_timer_cb(lv_timer_t *timer)
     }
     s_motes_opa = (lv_opa_t)opa;
     /* Radial breathing: the field swells and settles once per breath. Applied
-     * at draw time, so the drift integration above keeps its own scale. */
-    s_motes_breath_scale = 0.88f + 0.12f * breath;
+     * at draw time, so the drift integration above keeps its own scale.
+     * BREATH_SWING is how far it travels, and breath_gain is how far a
+     * 夏至 event asks it to travel: the range of the field peaking, which is
+     * what SS6.6 asks of the solstice - not a brighter one. */
+    const float swing = BREATH_SWING * evt_breath_gain;
+    s_motes_breath_scale = 1.0f - swing + swing * breath;
     s_motes_size_scale = evt_size_scale;
+    s_motes_jitter = evt_jitter;
+    s_motes_dispersion = (int16_t)evt_dispersion;
+    /* The wobble travels; at ~2.4 rad/s a mote crosses its own wobble roughly
+     * every 2.6 s, which is slow enough to read as stirring. Wrapped at 2*pi,
+     * where the sine that consumes it is periodic. */
+    s_motes_jitter_phase += dt_s * 2.4f;
+    if (s_motes_jitter_phase > (float)(2.0 * M_PI)) {
+        s_motes_jitter_phase -= (float)(2.0 * M_PI);
+    }
     if (s_nature.motes) {
         lv_obj_invalidate(s_nature.motes);
     }
@@ -1160,6 +1291,11 @@ void nest_world_nature_exit(void)
     s_nature.evt_start_ms = 0;
     s_nature.evt_next_ms = 0;
     s_nature.evt_hint_armed = false;
+    /* The draw-only dimensions go with it: a paused world is a resting one,
+     * and the next entry must not inherit a wobble or a spectral split. */
+    s_motes_jitter = 0.0f;
+    s_motes_dispersion = 0;
+    s_motes_size_scale = 1.0f;
     if (s_nature.timer) {
         lv_timer_pause(s_nature.timer);
     }
