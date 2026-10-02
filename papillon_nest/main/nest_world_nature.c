@@ -77,51 +77,51 @@
  * forced). The ring is a calendar, so a name's weight says when it is, not
  * how important it is.
  *
- * A guide circle at r = 163 plus a season-coloured progress arc from 小寒
- * clockwise to the current term gives the dial a spine: you can see the year
- * move. Drawn by one object (ring_draw_event_cb), invalidated only on term or
- * palette changes - never per tick. */
+ * The term coming next is the one solid element on the ring: its name sits on
+ * a rounded plate in the palette's strongest ink, with the text inverted.
+ * Colour weight alone did not answer "which one is next" at a glance, and the
+ * guide circle plus progress arc that used to sit outside the names was dropped
+ * for that reason - it drew the eye to the ring instead of to the term.
+ *
+ * Every label box is the size of that plate whether or not it is filled, so
+ * promoting a name to "next" is a style change and never a reposition: the boxes
+ * are transparent and the glyphs inside stay 32 px wide and centred, so the
+ * 38 px arc pitch is untouched. */
 #define TERM_DIAL_R            145
-#define TERM_DIAL_LABEL_W      34
-#define TERM_DIAL_LABEL_H      18
+#define TERM_DIAL_LABEL_W      40
+#define TERM_DIAL_LABEL_H      22
 #define TERM_DIAL_DIM_COLOR    0x93A0B4   /* pre-palette default, dark class */
-#define TERM_DIAL_RING_R       163
-#define TERM_DIAL_RING_W       2
-#define TERM_DIAL_PROGRESS_W   3
 
 typedef struct {
-    uint32_t past;     /* terms already gone this year */
-    uint32_t future;   /* terms still ahead */
-    uint32_t next;     /* the term coming up - the strongest weight */
-    uint32_t ring;     /* guide circle */
-    lv_opa_t ring_opa;
-    uint32_t hint;     /* Layer D hint text */
+    uint32_t past;      /* terms already gone this year */
+    uint32_t future;    /* terms still ahead */
+    uint32_t next_bg;   /* plate behind the next term - strongest ink */
+    uint32_t next_text; /* its inverted text */
+    uint32_t hint;      /* Layer D hint text */
     uint8_t  mote_r;
     uint8_t  mote_g;
     uint8_t  mote_b;
 } dial_palette_t;
 
 /* "next" is the page's strongest ink rather than literal white: on a pale late
- * -autumn field a white name disappears, and what the user asked for - the next
- * term standing out - is a weight, not a colour value. */
+ * -autumn field a white plate would disappear, and what the screen needs is a
+ * weight, not a colour value. */
 static const dial_palette_t k_pal_dark = {
-    .past     = 0x6B7484,
-    .future   = 0x93A0B4,
-    .next     = 0xFFFFFF,
-    .ring     = 0xC9D2E0,
-    .ring_opa = 36,
-    .hint     = 0xDCE4F0,
-    .mote_r   = 240, .mote_g = 244, .mote_b = 250,
+    .past      = 0x6B7484,
+    .future    = 0x93A0B4,
+    .next_bg   = 0xFFFFFF,
+    .next_text = 0x1A2130,
+    .hint      = 0xDCE4F0,
+    .mote_r    = 240, .mote_g = 244, .mote_b = 250,
 };
 
 static const dial_palette_t k_pal_light = {
-    .past     = 0x8A919D,
-    .future   = 0x4E5868,
-    .next     = 0x11161F,
-    .ring     = 0x39424F,
-    .ring_opa = 44,
-    .hint     = 0x2A3342,
-    .mote_r   = 74,  .mote_g = 84,  .mote_b = 100,
+    .past      = 0x8A919D,
+    .future    = 0x4E5868,
+    .next_bg   = 0x11161F,
+    .next_text = 0xF2F5FA,
+    .hint      = 0x2A3342,
+    .mote_r    = 74,  .mote_g = 84,  .mote_b = 100,
 };
 
 static bool s_palette_valid = false;
@@ -138,8 +138,6 @@ static struct {
     /* One object draws every mote; see field_draw_event_cb() for why. */
     lv_obj_t          *motes;
     uint16_t           motes_visible;
-    /* Year ring: guide circle + progress arc, one object, rare redraws. */
-    lv_obj_t          *ring;
     lv_obj_t          *term_labels[NEST_SEASON_TERM_COUNT];
     lv_obj_t          *term_name;      /* centre: today's 农历 date */
     lv_obj_t          *term_plate;     /* shared pill under the two labels */
@@ -259,69 +257,11 @@ static uint32_t term_contrast_color(uint8_t r, uint8_t g, uint8_t b, bool light_
     return (uint32_t)((uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b);
 }
 
-/* Year ring: a faint guide circle plus a season-coloured progress arc from
- * 小寒 (top, LVGL angle 270 deg - the arc convention is 0 deg at 3 o'clock,
- * increasing clockwise, matching the label layout) to the current term.
- * Sweeps past 360 deg are drawn as two arcs so the renderer never sees a
- * wrapped range. */
-static void ring_draw_event_cb(lv_event_t *e)
-{
-    lv_layer_t *layer = lv_event_get_layer(e);
-    if (!layer) {
-        return;
-    }
-
-    const dial_palette_t *pal = s_palette_light ? &k_pal_light : &k_pal_dark;
-
-    lv_draw_arc_dsc_t dsc;
-    lv_draw_arc_dsc_init(&dsc);
-    dsc.center.x = SCREEN_CENTER_PX;
-    dsc.center.y = SCREEN_CENTER_PX;
-    dsc.radius = TERM_DIAL_RING_R;
-    dsc.width = TERM_DIAL_RING_W;
-    dsc.color = lv_color_hex(pal->ring);
-    dsc.opa = pal->ring_opa;
-    dsc.start_angle = 0;
-    dsc.end_angle = 360;
-    lv_draw_arc(layer, &dsc);
-
-    if (!s_nature.season_valid) {
-        return;
-    }
-    const int sweep = s_nature.season.term_index * (360 / NEST_SEASON_TERM_COUNT);
-    if (sweep <= 0) {
-        return; /* 小寒: the year has not filled in any arc yet */
-    }
-
-    uint8_t r = 0;
-    uint8_t g = 0;
-    uint8_t b = 0;
-    nest_season_field_rgb(s_nature.season.warmth, s_nature.season.clarity,
-                          s_nature.season.moisture, &r, &g, &b);
-    dsc.color = lv_color_hex(term_contrast_color(r, g, b, s_palette_light));
-    dsc.width = TERM_DIAL_PROGRESS_W;
-    dsc.opa = LV_OPA_COVER;
-    dsc.rounded = 1;
-    if (sweep <= 90) {
-        dsc.start_angle = 270;
-        dsc.end_angle = 270 + sweep;
-        lv_draw_arc(layer, &dsc);
-    } else {
-        dsc.start_angle = 270;
-        dsc.end_angle = 360;
-        lv_draw_arc(layer, &dsc);
-        dsc.start_angle = 0;
-        dsc.end_angle = sweep - 90;
-        lv_draw_arc(layer, &dsc);
-    }
-}
-
 /* Re-styles the whole dial from the current season and palette: ring names
- * (anchor / dim / current), the centre term, the mote ink, the hint colour and
- * the ring itself. Walks all 24 labels, so callers must be rare - a term change
- * (twice a month), a palette class flip (a few times a year) and the first
- * season read after entry. Never the 50 ms tick: a full walk posts ~26 invalid
- * areas and a whole-screen ring redraw, both fine at that cadence only. */
+ * (past / next / future / current), the centre date, the mote ink and the hint
+ * colour. Walks all 24 labels, so callers must be rare - a term change (twice a
+ * month), a palette class flip (a few times a year) and the first season read
+ * after entry. Never the 50 ms tick. */
 static void term_dial_refresh_locked(void)
 {
     if (!s_nature.season_valid) {
@@ -342,10 +282,12 @@ static void term_dial_refresh_locked(void)
             continue;
         }
         uint32_t c;
+        bool plate = false;
         if (i == s->term_index) {
             c = cur;                 /* where the year is now */
         } else if (i == s->next_term_index) {
-            c = pal->next;           /* what is coming */
+            c = pal->next_text;      /* what is coming, on its own plate */
+            plate = true;
         } else if (i < s->term_index) {
             /* The ring runs 小寒 (January) to 冬至, so inside one calendar
              * year "already happened" is simply a lower index. At 冬至 the
@@ -357,6 +299,9 @@ static void term_dial_refresh_locked(void)
         }
         lv_obj_set_style_text_color(lab, lv_color_hex(c), 0);
         lv_obj_set_style_text_opa(lab, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(lab, lv_color_hex(pal->next_bg), 0);
+        lv_obj_set_style_bg_opa(lab, plate ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_radius(lab, plate ? (TERM_DIAL_LABEL_H / 2) : 0, 0);
     }
     if (s_nature.term_name) {
         lv_obj_set_style_text_color(s_nature.term_name, lv_color_hex(cur), 0);
@@ -367,9 +312,6 @@ static void term_dial_refresh_locked(void)
     s_mote_r = pal->mote_r;
     s_mote_g = pal->mote_g;
     s_mote_b = pal->mote_b;
-    if (s_nature.ring) {
-        lv_obj_invalidate(s_nature.ring);
-    }
 }
 
 /* Light-field / dark-field classification of the field colour. Recomputed on
@@ -794,16 +736,6 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(s_nature.motes, LV_OPA_TRANSP, 0);
     lv_obj_clear_flag(s_nature.motes, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_nature.motes, field_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
-
-    /* Year ring between the motes (132) and the page dots (176): guide circle
-     * at r=163 plus the term progress arc, drawn by one non-clickable object so
-     * taps fall through to the field. Lives above the motes, below the labels. */
-    s_nature.ring = lv_obj_create(parent);
-    lv_obj_remove_style_all(s_nature.ring);
-    lv_obj_set_size(s_nature.ring, 360, 360);
-    lv_obj_set_pos(s_nature.ring, 0, 0);
-    lv_obj_clear_flag(s_nature.ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(s_nature.ring, ring_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* Solar-term dial + centre readout. Both live on the page rather than in
      * the field so the field's own colour cannot tint them, and they are
