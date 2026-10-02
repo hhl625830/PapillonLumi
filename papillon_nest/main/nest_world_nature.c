@@ -19,6 +19,7 @@
 
 #include "esp_log.h"
 #include "nest_effect.h"
+#include "nest_lunar.h"
 #include "nest_season.h"
 
 #define TAG "nest_nature"
@@ -33,6 +34,11 @@
 #define SEASON_REFRESH_MS    60000
 #define RESPONSE_INTERVAL_MS 60000
 #define DISTURB_DECAY_MS     1800
+
+/* 农历 is a Chinese civil calendar: its day boundary is a Beijing midnight. A
+ * UTC-day lookup would show yesterday's lunar date for the first eight hours of
+ * every Beijing day, and would disagree with the 朔 that defines each month. */
+#define NATURE_TZ_MINUTES    480
 
 /* Layer D envelope (manual SS6.2: "默认隐藏，短暂浮现"). Fade in, hold, fade out
  * - a step-in/step-out would read as a notification, and NATURE is explicitly
@@ -64,10 +70,12 @@
  * dark ink on a light field, light ink on a dark one. The class only crosses a
  * few times a year, so the full-dial restyle it triggers is rare.
  *
- * Hierarchy inside the ring: the four season opens (立春/立夏/立秋/立冬) read
- * at full strength as anchors, the other twenty names one step down, and the
- * current term in the season's own contrast colour (SS6.7 - no four-season
- * palette, hue preserved, contrast forced).
+ * Hierarchy inside the ring is temporal, not decorative: names already passed
+ * fade to grey, the term coming next reads at full strength, the ones still
+ * ahead sit at a normal weight, and the current term keeps the season's own
+ * contrast colour (SS6.7 - no four-season palette, hue preserved, contrast
+ * forced). The ring is a calendar, so a name's weight says when it is, not
+ * how important it is.
  *
  * A guide circle at r = 163 plus a season-coloured progress arc from 小寒
  * clockwise to the current term gives the dial a spine: you can see the year
@@ -81,15 +89,10 @@
 #define TERM_DIAL_RING_W       2
 #define TERM_DIAL_PROGRESS_W   3
 
-/* Anchor indices in the 小寒-first table: 立春 立夏 立秋 立冬. */
-static bool term_is_anchor(int i)
-{
-    return i == 2 || i == 8 || i == 14 || i == 20;
-}
-
 typedef struct {
-    uint32_t dim;      /* ordinary term names */
-    uint32_t anchor;   /* the four season opens */
+    uint32_t past;     /* terms already gone this year */
+    uint32_t future;   /* terms still ahead */
+    uint32_t next;     /* the term coming up - the strongest weight */
     uint32_t ring;     /* guide circle */
     lv_opa_t ring_opa;
     uint32_t hint;     /* Layer D hint text */
@@ -98,9 +101,13 @@ typedef struct {
     uint8_t  mote_b;
 } dial_palette_t;
 
+/* "next" is the page's strongest ink rather than literal white: on a pale late
+ * -autumn field a white name disappears, and what the user asked for - the next
+ * term standing out - is a weight, not a colour value. */
 static const dial_palette_t k_pal_dark = {
-    .dim      = 0x93A0B4,
-    .anchor   = 0xDCE2EC,
+    .past     = 0x6B7484,
+    .future   = 0x93A0B4,
+    .next     = 0xFFFFFF,
     .ring     = 0xC9D2E0,
     .ring_opa = 36,
     .hint     = 0xDCE4F0,
@@ -108,8 +115,9 @@ static const dial_palette_t k_pal_dark = {
 };
 
 static const dial_palette_t k_pal_light = {
-    .dim      = 0x4E5868,
-    .anchor   = 0x232B38,
+    .past     = 0x8A919D,
+    .future   = 0x4E5868,
+    .next     = 0x11161F,
     .ring     = 0x39424F,
     .ring_opa = 44,
     .hint     = 0x2A3342,
@@ -133,12 +141,13 @@ static struct {
     /* Year ring: guide circle + progress arc, one object, rare redraws. */
     lv_obj_t          *ring;
     lv_obj_t          *term_labels[NEST_SEASON_TERM_COUNT];
-    lv_obj_t          *term_name;
+    lv_obj_t          *term_name;      /* centre: today's 农历 date */
     lv_obj_t          *term_plate;     /* shared pill under the two labels */
-    lv_obj_t          *term_next;
-    lv_obj_t          *term_countdown;
+    lv_obj_t          *term_next;      /* next solar term, CJK 16 px */
+    lv_obj_t          *term_date;      /* that term's 农历 date, CJK 16 px */
     int                term_shown;      /* -1 = nothing rendered yet */
     int                days_shown;
+    int32_t            lunar_day_shown; /* Beijing day the centre was drawn for */
     nature_particle_t  state[PARTICLE_MAX];
     lv_obj_t          *hint;
     lv_timer_t        *timer;
@@ -332,11 +341,19 @@ static void term_dial_refresh_locked(void)
         if (!lab) {
             continue;
         }
-        uint32_t c = pal->dim;
+        uint32_t c;
         if (i == s->term_index) {
-            c = cur;
-        } else if (term_is_anchor(i)) {
-            c = pal->anchor;
+            c = cur;                 /* where the year is now */
+        } else if (i == s->next_term_index) {
+            c = pal->next;           /* what is coming */
+        } else if (i < s->term_index) {
+            /* The ring runs 小寒 (January) to 冬至, so inside one calendar
+             * year "already happened" is simply a lower index. At 冬至 the
+             * next term is 小寒 of next year, which the branch above has
+             * already claimed. */
+            c = pal->past;
+        } else {
+            c = pal->future;
         }
         lv_obj_set_style_text_color(lab, lv_color_hex(c), 0);
         lv_obj_set_style_text_opa(lab, LV_OPA_COVER, 0);
@@ -443,15 +460,17 @@ static void emit_response_if_due(uint32_t now_ms)
     }
 }
 
-/* Solar-term readout: current term, the next one, and how many days are left.
+/* Readout: today's 农历 date in the centre, and - under it - the next solar
+ * term together with that term's 农历 date.
  *
  * Driven from the same 60 s season refresh as the field colour, not from the
- * 50 ms animation tick - the countdown changes once a day and the name twice a
+ * 50 ms animation tick: the lunar date changes once a day and the term twice a
  * month, so anything faster would only repaint text that has not moved.
  *
- * The name labels are CJK and must use nest_font_16; the countdown is a
- * separate label in montserrat because that font has no ASCII glyphs at all
- * (checked: 0 of 95), so a mixed string would render the digits blank. */
+ * Both halves are pure CJK and must use a CJK font: nest_font_32 carries the
+ * lunar vocabulary plus ASCII, nest_font_16 is the general-purpose one. The
+ * date is never split across fonts - a mixed string would render the other
+ * half blank, since neither CJK asset carries the other's glyphs. */
 static void update_term_info_locked(void)
 {
     if (!s_nature.season_valid || !s_nature.term_name) {
@@ -468,10 +487,38 @@ static void update_term_info_locked(void)
     }
     const int days = (next_start > now) ? (int)((next_start - now + 86399) / 86400) : 1;
 
+    /* Centre: today, in 农历, at Beijing time. Keyed on the Beijing day, not on
+     * the text, so a day that starts while the page is open still rolls over
+     * (the world's own 60 s refresh is what notices). */
+    const int32_t today_local = (int32_t)((now + (time_t)NATURE_TZ_MINUTES * 60) / 86400);
+    if (today_local != s_nature.lunar_day_shown) {
+        nest_lunar_date_t lunar;
+        char text[NEST_LUNAR_TEXT_MAX];
+        if (nest_lunar_from_utc(now, NATURE_TZ_MINUTES, &lunar)) {
+            (void)nest_lunar_format(&lunar, text, sizeof(text));
+            lv_label_set_text(s_nature.term_name, text);
+        } else {
+            lv_label_set_text(s_nature.term_name, "--");
+        }
+        ESP_LOGI(TAG, "lunar today: %s", lv_label_get_text(s_nature.term_name));
+        s_nature.lunar_day_shown = today_local;
+    }
+
     if (s->term_index != s_nature.term_shown) {
         s_nature.term_shown = s->term_index;
-        lv_label_set_text(s_nature.term_name, nest_season_term_name(s->term_index));
         lv_label_set_text(s_nature.term_next, nest_season_term_name(s->next_term_index));
+        /* The sub-line carries the next term's own 农历 date: which day of the
+         * lunar month it lands on is the half a paper calendar would print. */
+        nest_lunar_date_t next_lunar;
+        char date_text[NEST_LUNAR_TEXT_MAX];
+        if (nest_lunar_from_utc(next_start, NATURE_TZ_MINUTES, &next_lunar)) {
+            (void)nest_lunar_format(&next_lunar, date_text, sizeof(date_text));
+            lv_label_set_text(s_nature.term_date, date_text);
+        } else {
+            lv_label_set_text(s_nature.term_date, "--");
+        }
+        ESP_LOGI(TAG, "next %s falls on 农历 %s", nest_season_term_name(s->next_term_index),
+                 lv_label_get_text(s_nature.term_date));
         /* Term changed: the highlighted ring name moves, and the progress arc
          * with it. A full dial restyle, but only twice a month. */
         term_dial_refresh_locked();
@@ -479,7 +526,6 @@ static void update_term_info_locked(void)
 
     if (days != s_nature.days_shown) {
         s_nature.days_shown = days;
-        lv_label_set_text_fmt(s_nature.term_countdown, "%dd", days);
         ESP_LOGI(TAG, "term: %s (%d/24) next=%s in %dd", nest_season_term_name(s->term_index),
                  s->term_index, nest_season_term_name(s->next_term_index), days);
     }
@@ -797,7 +843,9 @@ void nest_world_nature_create(lv_obj_t *parent)
      * clutter on a 360 px dial; one quiet pill does not. */
     s_nature.term_plate = lv_obj_create(parent);
     lv_obj_remove_style_all(s_nature.term_plate);
-    lv_obj_set_size(s_nature.term_plate, 116, 30);
+    /* Wide enough for the worst case: "霜降" + "闰八月初九" = 2 + 6 CJK glyphs
+     * at 16 px, plus the insets. */
+    lv_obj_set_size(s_nature.term_plate, 176, 30);
     lv_obj_align(s_nature.term_plate, LV_ALIGN_CENTER, 0, 30);
     lv_obj_set_style_bg_color(s_nature.term_plate, lv_color_hex(0x0B1220), 0);
     lv_obj_set_style_bg_opa(s_nature.term_plate, LV_OPA_60, 0);
@@ -811,14 +859,15 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_label_set_text(s_nature.term_next, "--");
     lv_obj_align(s_nature.term_next, LV_ALIGN_LEFT_MID, 16, 0);
 
-    s_nature.term_countdown = lv_label_create(s_nature.term_plate);
-    lv_obj_set_style_text_font(s_nature.term_countdown, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(s_nature.term_countdown, lv_color_hex(0xF2F5FA), 0);
-    lv_obj_set_style_text_align(s_nature.term_countdown, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(s_nature.term_countdown, "--");
-    lv_obj_align(s_nature.term_countdown, LV_ALIGN_RIGHT_MID, -16, 0);
+    s_nature.term_date = lv_label_create(s_nature.term_plate);
+    lv_obj_set_style_text_font(s_nature.term_date, &nest_font_16, 0);
+    lv_obj_set_style_text_color(s_nature.term_date, lv_color_hex(0xF2F5FA), 0);
+    lv_obj_set_style_text_align(s_nature.term_date, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_nature.term_date, "--");
+    lv_obj_align(s_nature.term_date, LV_ALIGN_RIGHT_MID, -14, 0);
     s_nature.term_shown = -1;
     s_nature.days_shown = -1;
+    s_nature.lunar_day_shown = -1;
 
     /* Layer D: a single line at the bottom of the circle, hidden by default.
      * It lives on the page (not inside the field) so the field's own opacity
