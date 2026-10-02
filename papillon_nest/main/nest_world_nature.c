@@ -49,14 +49,18 @@
 /* Worst case in the table is "小寒一候 · 天气上升地气下降": 40 UTF-8 bytes. */
 #define HINT_TEXT_MAX        48
 
-/* Solar-term dial (manual §4.3): one tick per term, 24 in all, r = 145.
- * The motes stop at FIELD_R_MAX_PX (132) and nest_ui's page dots sit at 176,
- * so 145 owns a clear ring. The current term's tick is drawn larger and in the
- * season's own field colour - no four-season palette, per SS6.7. */
+/* Solar-term dial (manual §4.3): all 24 names on the ring, one every 15 deg,
+ * r = 145. The motes stop at FIELD_R_MAX_PX (132) and nest_ui's page dots sit
+ * at 176, so 145 owns a clear ring. Arc pitch at this radius is 2*pi*145/24 =
+ * 38 px against a 32 px two-glyph label, so names sit ~6 px apart - the reason
+ * the 16 px font is used here and not the 32 px one.
+ *
+ * No four-season palette: the current term is highlighted in the season's own
+ * field colour, per SS6.7. */
 #define TERM_DIAL_R            145
-#define TERM_DIAL_TICK_SIZE    3
-#define TERM_DIAL_CURRENT_SIZE 7
-#define TERM_DIAL_PAD          10
+#define TERM_DIAL_LABEL_W      34
+#define TERM_DIAL_LABEL_H      18
+#define TERM_DIAL_DIM_COLOR    0x7C8699
 
 typedef struct {
     float   radius;
@@ -69,7 +73,7 @@ static struct {
     /* One object draws every mote; see field_draw_event_cb() for why. */
     lv_obj_t          *motes;
     uint16_t           motes_visible;
-    lv_obj_t          *term_dial;
+    lv_obj_t          *term_labels[NEST_SEASON_TERM_COUNT];
     lv_obj_t          *term_name;
     lv_obj_t          *term_next;
     lv_obj_t          *term_countdown;
@@ -152,43 +156,55 @@ static void field_draw_event_cb(lv_event_t *e)
     }
 }
 
-/* 24 ticks, redrawn only when the term changes - never per animation tick.
- * Same reasoning as field_draw_event_cb(): one object, one invalid area. */
-static void term_dial_draw_event_cb(lv_event_t *e)
+/* The season's own colour, lifted until it is legible on the field.
+ *
+ * nest_season_field_rgb() is a colour *temperature* ramp, so a still, cold
+ * season legitimately comes out as a dark slate - correct as a backdrop, unread-
+ * able as text. Scaling the largest channel up to 0xB8 keeps the hue and the
+ * seasonal identity while guaranteeing contrast. */
+static uint32_t term_highlight_color(uint8_t r, uint8_t g, uint8_t b)
 {
-    lv_layer_t *layer = lv_event_get_layer(e);
-    if (!layer || !s_nature.season_valid) {
+    uint8_t mx = r;
+    if (g > mx) {
+        mx = g;
+    }
+    if (b > mx) {
+        mx = b;
+    }
+    if (mx < 0xB8 && mx > 0) {
+        const float k = 184.0f / (float)mx;
+        uint16_t nr = (uint16_t)((float)r * k);
+        uint16_t ng = (uint16_t)((float)g * k);
+        uint16_t nb = (uint16_t)((float)b * k);
+        r = (uint8_t)(nr > 255 ? 255 : nr);
+        g = (uint8_t)(ng > 255 ? 255 : ng);
+        b = (uint8_t)(nb > 255 ? 255 : nb);
+    }
+    return (uint32_t)((uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b);
+}
+
+/* Repaints only the two labels whose state actually changed. A full pass over
+ * all 24 would post 48 invalid areas - past LV_INV_BUF_SIZE (32), which is
+ * exactly what made this page repaint the whole screen every frame before. */
+static void term_dial_apply_highlight(int previous, int current)
+{
+    if (!s_nature.season_valid) {
         return;
     }
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    nest_season_field_rgb(s_nature.season.warmth, s_nature.season.clarity, s_nature.season.moisture,
+                          &r, &g, &b);
+    const uint32_t hot = term_highlight_color(r, g, b);
 
-    const nest_season_state_t *s = &s_nature.season;
-    uint8_t cr = 0;
-    uint8_t cg = 0;
-    uint8_t cb = 0;
-    nest_season_field_rgb(s->warmth, s->clarity, s->moisture, &cr, &cg, &cb);
-
-    lv_draw_rect_dsc_t dsc;
-    lv_draw_rect_dsc_init(&dsc);
-    dsc.radius = LV_RADIUS_CIRCLE;
-
-    for (int i = 0; i < NEST_SEASON_TERM_COUNT; ++i) {
-        const bool current = (i == s->term_index);
-        /* Term 0 (小寒) sits at the top, counting clockwise - the reading order
-         * of a year that starts in midwinter. */
-        const float angle = (float)i * (2.0f * (float)M_PI / (float)NEST_SEASON_TERM_COUNT)
-                          - (float)M_PI / 2.0f;
-        const lv_coord_t size = current ? TERM_DIAL_CURRENT_SIZE : TERM_DIAL_TICK_SIZE;
-        const lv_coord_t cx = (lv_coord_t)lroundf((float)SCREEN_CENTER_PX + cosf(angle) * (float)TERM_DIAL_R);
-        const lv_coord_t cy = (lv_coord_t)lroundf((float)SCREEN_CENTER_PX + sinf(angle) * (float)TERM_DIAL_R);
-        dsc.bg_color = current ? lv_color_make(cr, cg, cb) : lv_color_hex(0x5A6577);
-        dsc.bg_opa = current ? LV_OPA_COVER : LV_OPA_60;
-        lv_area_t a = {
-            .x1 = (lv_coord_t)(cx - size / 2),
-            .y1 = (lv_coord_t)(cy - size / 2),
-            .x2 = (lv_coord_t)(cx - size / 2 + size - 1),
-            .y2 = (lv_coord_t)(cy - size / 2 + size - 1),
-        };
-        lv_draw_rect(layer, &dsc, &a);
+    if (previous >= 0 && previous < NEST_SEASON_TERM_COUNT && s_nature.term_labels[previous]) {
+        lv_obj_set_style_text_color(s_nature.term_labels[previous], lv_color_hex(TERM_DIAL_DIM_COLOR), 0);
+        lv_obj_set_style_text_opa(s_nature.term_labels[previous], LV_OPA_70, 0);
+    }
+    if (current >= 0 && current < NEST_SEASON_TERM_COUNT && s_nature.term_labels[current]) {
+        lv_obj_set_style_text_color(s_nature.term_labels[current], lv_color_hex(hot), 0);
+        lv_obj_set_style_text_opa(s_nature.term_labels[current], LV_OPA_COVER, 0);
     }
 }
 
@@ -287,12 +303,11 @@ static void update_term_info_locked(void)
     const int days = (next_start > now) ? (int)((next_start - now + 86399) / 86400) : 1;
 
     if (s->term_index != s_nature.term_shown) {
+        const int previous = s_nature.term_shown;
         s_nature.term_shown = s->term_index;
         lv_label_set_text(s_nature.term_name, nest_season_term_name(s->term_index));
         lv_label_set_text(s_nature.term_next, nest_season_term_name(s->next_term_index));
-        if (s_nature.term_dial) {
-            lv_obj_invalidate(s_nature.term_dial);
-        }
+        term_dial_apply_highlight(previous, s->term_index);
     }
 
     if (days != s_nature.days_shown) {
@@ -323,6 +338,12 @@ static void refresh_season(uint32_t now_ms)
 /* ------------------------------------------------------------------ */
 
 extern const lv_font_t nest_font_16; /* defined in nest_font_16_loader.c (own TU) */
+/* 32 px, solar-term vocabulary only (scripts/nest_font_32_symbols.txt). The
+ * 16 px asset is the only general-purpose CJK font on this board and two of its
+ * glyphs read as decoration rather than as a headline in the middle of a 360 px
+ * dial. Unlike nest_font_16 this one was generated with -r 0x20-0x7E, so it
+ * does carry ASCII. */
+extern const lv_font_t nest_font_32; /* defined in nest_font_32_loader.c (own TU) */
 
 static void hint_hide_locked(void)
 {
@@ -561,39 +582,59 @@ void nest_world_nature_create(lv_obj_t *parent)
     /* Solar-term dial + centre readout. Both live on the page rather than in
      * the field so the field's own colour cannot tint them, and they are
      * created after the motes so they stack on top. */
-    const lv_coord_t dial_span = (TERM_DIAL_R + TERM_DIAL_PAD) * 2;
-    s_nature.term_dial = lv_obj_create(parent);
-    lv_obj_remove_style_all(s_nature.term_dial);
-    lv_obj_set_size(s_nature.term_dial, dial_span, dial_span);
-    lv_obj_set_pos(s_nature.term_dial, SCREEN_CENTER_PX - (TERM_DIAL_R + TERM_DIAL_PAD),
-                   SCREEN_CENTER_PX - (TERM_DIAL_R + TERM_DIAL_PAD));
-    lv_obj_set_style_bg_opa(s_nature.term_dial, LV_OPA_TRANSP, 0);
-    lv_obj_clear_flag(s_nature.term_dial, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(s_nature.term_dial, term_dial_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+    for (int i = 0; i < NEST_SEASON_TERM_COUNT; ++i) {
+        /* Term 0 (小寒) at the top, counting clockwise - the reading order of a
+         * year that starts in midwinter. */
+        const float angle = (float)i * (2.0f * (float)M_PI / (float)NEST_SEASON_TERM_COUNT)
+                          - (float)M_PI / 2.0f;
+        const lv_coord_t cx = (lv_coord_t)lroundf((float)SCREEN_CENTER_PX
+                                                + cosf(angle) * (float)TERM_DIAL_R);
+        const lv_coord_t cy = (lv_coord_t)lroundf((float)SCREEN_CENTER_PX
+                                                + sinf(angle) * (float)TERM_DIAL_R);
+        lv_obj_t *lab = lv_label_create(parent);
+        lv_obj_set_style_text_font(lab, &nest_font_16, 0);
+        lv_obj_set_style_text_color(lab, lv_color_hex(TERM_DIAL_DIM_COLOR), 0);
+        lv_obj_set_style_text_opa(lab, LV_OPA_70, 0);
+        lv_obj_set_style_text_align(lab, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_bg_opa(lab, LV_OPA_TRANSP, 0);
+        lv_obj_set_size(lab, TERM_DIAL_LABEL_W, TERM_DIAL_LABEL_H);
+        lv_label_set_text(lab, nest_season_term_name(i));
+        lv_obj_set_pos(lab, cx - TERM_DIAL_LABEL_W / 2, cy - TERM_DIAL_LABEL_H / 2);
+        s_nature.term_labels[i] = lab;
+    }
 
     s_nature.term_name = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_nature.term_name, &nest_font_16, 0);
-    lv_obj_set_style_text_color(s_nature.term_name, lv_color_hex(0xF1FAEE), 0);
+    lv_obj_set_style_text_font(s_nature.term_name, &nest_font_32, 0);
+    lv_obj_set_style_text_color(s_nature.term_name, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_align(s_nature.term_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_opa(s_nature.term_name, LV_OPA_TRANSP, 0);
     lv_label_set_text(s_nature.term_name, "--");
-    lv_obj_align(s_nature.term_name, LV_ALIGN_CENTER, 0, -12);
+    lv_obj_align(s_nature.term_name, LV_ALIGN_CENTER, 0, -18);
 
+    /* Both halves of the sub-line sit on a dark plate: they are small and the
+     * field behind them is a moving, seasonally tinted gradient, so bare text
+     * on it was unreadable. */
     s_nature.term_next = lv_label_create(parent);
     lv_obj_set_style_text_font(s_nature.term_next, &nest_font_16, 0);
-    lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(0x9AA6B8), 0);
+    lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(0xE8EDF5), 0);
     lv_obj_set_style_text_align(s_nature.term_next, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_opa(s_nature.term_next, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(s_nature.term_next, lv_color_hex(0x0B1220), 0);
+    lv_obj_set_style_bg_opa(s_nature.term_next, LV_OPA_50, 0);
+    lv_obj_set_style_pad_all(s_nature.term_next, 2, 0);
+    lv_obj_set_style_radius(s_nature.term_next, 3, 0);
     lv_label_set_text(s_nature.term_next, "--");
-    lv_obj_align(s_nature.term_next, LV_ALIGN_CENTER, -22, 20);
+    lv_obj_align(s_nature.term_next, LV_ALIGN_CENTER, -24, 26);
 
     s_nature.term_countdown = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_nature.term_countdown, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_nature.term_countdown, lv_color_hex(0x9AA6B8), 0);
+    lv_obj_set_style_text_font(s_nature.term_countdown, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(s_nature.term_countdown, lv_color_hex(0xE8EDF5), 0);
     lv_obj_set_style_text_align(s_nature.term_countdown, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_opa(s_nature.term_countdown, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(s_nature.term_countdown, lv_color_hex(0x0B1220), 0);
+    lv_obj_set_style_bg_opa(s_nature.term_countdown, LV_OPA_50, 0);
+    lv_obj_set_style_pad_all(s_nature.term_countdown, 2, 0);
+    lv_obj_set_style_radius(s_nature.term_countdown, 3, 0);
     lv_label_set_text(s_nature.term_countdown, "--");
-    lv_obj_align(s_nature.term_countdown, LV_ALIGN_CENTER, 26, 20);
+    lv_obj_align(s_nature.term_countdown, LV_ALIGN_CENTER, 30, 26);
     s_nature.term_shown = -1;
     s_nature.days_shown = -1;
 
