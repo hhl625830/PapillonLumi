@@ -96,10 +96,12 @@
 
 /* Next-term readout slot under the centre: fixed boxes so the pair cannot
  * shuffle when the date's length changes, anchored so the pair is centred. */
-#define TERM_READOUT_NAME_W    36         /* 2 CJK glyphs at 16 px */
-#define TERM_READOUT_DATE_W    96         /* worst case 6: 闰腊月三十 */
-#define TERM_READOUT_H         22
-#define TERM_READOUT_Y         30
+/* Next-term readout slot under the centre: two bare, content-sized labels
+ * typeset as one centred pair with a fixed gap. Fixed boxes wide enough for
+ * the worst-case date (闰腊月三十, 6 glyphs) were tried first and left a hole
+ * between the halves that read as disconnection on the board. */
+#define TERM_READOUT_GAP       16
+#define TERM_READOUT_TOP_Y     199   /* centre + 30 - 11: the old box top */
 
 typedef struct {
     uint32_t past;      /* terms already gone this year */
@@ -113,21 +115,28 @@ typedef struct {
 
 /* "strong" is the page's heaviest ink rather than literal white: on a pale late
  * -autumn field white disappears, and what the screen needs is a weight, not a
- * colour value. */
+ * colour value.
+ *
+ * The three greys are spaced to read as three distinct weights even through a
+ * bright camera exposure, which flattens everything: past is a true recessive
+ * grey, future is one full step darker, and only next/current sit at the
+ * extremes. When past and future sit too close the whole ring reads as one
+ * even noise band - measured on the board, that was exactly the on-photo
+ * impression of the first light-class values. */
 static const dial_palette_t k_pal_dark = {
-    .past      = 0x6B7484,
-    .future    = 0x93A0B4,
+    .past      = 0x5E6776,
+    .future    = 0xA6B1C2,
     .strong    = 0xFFFFFF,
     .hint      = 0xDCE4F0,
     .mote_r    = 240, .mote_g = 244, .mote_b = 250,
 };
 
 static const dial_palette_t k_pal_light = {
-    .past      = 0x8A919D,
-    .future    = 0x4E5868,
+    .past      = 0x79828F,
+    .future    = 0x3A4351,
     .strong    = 0x11161F,
     .hint      = 0x2A3342,
-    .mote_r    = 74,  .mote_g = 84,  .mote_b = 100,
+    .mote_r    = 58,  .mote_g = 68,  .mote_b = 84,
 };
 
 static bool s_palette_valid = false;
@@ -422,6 +431,20 @@ static void emit_response_if_due(uint32_t now_ms)
  * lunar vocabulary plus ASCII, nest_font_16 is the general-purpose one. The
  * date is never split across fonts - a mixed string would render the other
  * half blank, since neither CJK asset carries the other's glyphs. */
+static void term_readout_relayout_locked(void)
+{
+    if (!s_nature.term_next || !s_nature.term_date) {
+        return;
+    }
+    lv_obj_update_layout(s_nature.term_next);
+    lv_obj_update_layout(s_nature.term_date);
+    const lv_coord_t total = lv_obj_get_width(s_nature.term_next)
+                           + TERM_READOUT_GAP + lv_obj_get_width(s_nature.term_date);
+    lv_obj_align(s_nature.term_next, LV_ALIGN_TOP_MID, -total / 2, TERM_READOUT_TOP_Y);
+    lv_obj_align_to(s_nature.term_date, s_nature.term_next,
+                    LV_ALIGN_OUT_RIGHT_MID, TERM_READOUT_GAP, 0);
+}
+
 static void update_term_info_locked(void)
 {
     if (!s_nature.season_valid || !s_nature.term_name) {
@@ -470,6 +493,8 @@ static void update_term_info_locked(void)
         }
         ESP_LOGI(TAG, "next %s falls on 农历 %s", nest_season_term_name(s->next_term_index),
                  lv_label_get_text(s_nature.term_date));
+        /* Either half may have changed length: re-typeset the pair. */
+        term_readout_relayout_locked();
         /* Term changed: the highlighted ring name moves, and the progress arc
          * with it. A full dial restyle, but only twice a month. */
         term_dial_refresh_locked();
@@ -782,30 +807,24 @@ void nest_world_nature_create(lv_obj_t *parent)
      * no ASCII and montserrat no CJK, so the halves stay separate labels, and
      * the adaptive palette gives them enough contrast to sit directly on the
      * field - the rounded plate they used to share was only ever there to
-     * rescue a fixed near-white text from a pale autumn field.
-     *
-     * Both boxes are fixed-width with the glyphs centred inside: the date
-     * changes length with the month (八月廿八 / 闰八月初九), and a content-sized
-     * box would shuffle the pair sideways whenever it did. Widths cover the
-     * worst case - 2 glyphs for the name, 6 for a leap-month date - and the
-     * two anchors are placed so the pair as a whole is centred. */
+     * rescue a fixed near-white text from a pale autumn field. Widths follow
+     * the text; term_readout_relayout_locked() does the typesetting. */
     s_nature.term_next = lv_label_create(parent);
     lv_obj_set_style_text_font(s_nature.term_next, &nest_font_16, 0);
     lv_obj_set_style_text_color(s_nature.term_next, lv_color_hex(0xF2F5FA), 0);
     lv_obj_set_style_text_align(s_nature.term_next, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_opa(s_nature.term_next, LV_OPA_TRANSP, 0);
-    lv_obj_set_size(s_nature.term_next, TERM_READOUT_NAME_W, TERM_READOUT_H);
     lv_label_set_text(s_nature.term_next, "--");
-    lv_obj_align(s_nature.term_next, LV_ALIGN_CENTER, -62, TERM_READOUT_Y);
+    lv_obj_align(s_nature.term_next, LV_ALIGN_TOP_MID, -26, TERM_READOUT_TOP_Y);
 
     s_nature.term_date = lv_label_create(parent);
     lv_obj_set_style_text_font(s_nature.term_date, &nest_font_16, 0);
     lv_obj_set_style_text_color(s_nature.term_date, lv_color_hex(0xF2F5FA), 0);
     lv_obj_set_style_text_align(s_nature.term_date, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_opa(s_nature.term_date, LV_OPA_TRANSP, 0);
-    lv_obj_set_size(s_nature.term_date, TERM_READOUT_DATE_W, TERM_READOUT_H);
     lv_label_set_text(s_nature.term_date, "--");
-    lv_obj_align(s_nature.term_date, LV_ALIGN_CENTER, 26, TERM_READOUT_Y);
+    lv_obj_align(s_nature.term_date, LV_ALIGN_TOP_MID, 26, TERM_READOUT_TOP_Y);
+    term_readout_relayout_locked();
     s_nature.term_shown = -1;
     s_nature.days_shown = -1;
     s_nature.lunar_day_shown = -1;
