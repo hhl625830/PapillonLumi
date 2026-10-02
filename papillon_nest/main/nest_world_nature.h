@@ -6,7 +6,12 @@
  *   Layer A  Nature Field           implemented - light, colour temperature,
  *                                   particle density, spatial breathing
  *   Layer B  Life Motion            carried by the field drift direction only
- *   Layer C  Microseason Event      NOT implemented (its own task)
+ *   Layer C  Microseason Event      implemented for the four autumn-winter
+ *                                   classes (CLEAR / RAIN / FALLING / DORMANT):
+ *                                   a brief, missable departure of the field,
+ *                                   minutes apart, ending back at rest and
+ *                                   surfacing the hou name. The spring-summer
+ *                                   four are absent, not approximated.
  *   Layer D  Information Hint       implemented (T16) - "惊蛰三候 · 鹰化为鸠",
  *                                   hidden by default, see the trigger rules in
  *                                   nest_world_nature.c

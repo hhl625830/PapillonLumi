@@ -35,6 +35,85 @@
 #define RESPONSE_INTERVAL_MS 60000
 #define DISTURB_DECAY_MS     1800
 
+/* Layer C - Microseason Event (manual SS6.2 / SS6.5).
+ *
+ * "72 候不是 72 个页面，也不是列表。每一候只作为一个很小的生命事件:
+ * 静止 -> 微弱变化 -> 被偶然发现 -> 回到自然状态。"
+ *
+ * An event is therefore a brief, missable departure from the resting field,
+ * never a state the page settles into. The hou class decides *which* departure;
+ * the envelope below decides its shape. Nothing here draws an icon - SS6.5
+ * forbids it outright (no bug for 惊蛰, no droplet for 白露) - the whole
+ * vocabulary is the behaviour of the light and of the motes carrying it.
+ *
+ * Four of the eight classes are wired up, the four the year is in from 立秋 to
+ * 大寒: CLEAR, RAIN, FALLING, DORMANT. The spring and summer four (WAKE, BUD,
+ * BLOOM, FULLNESS) are deliberately absent rather than approximated: an event
+ * is only worth adding once it can be watched on the board in season.
+ *
+ * Minutes apart, a few seconds long - often enough to be found, rare enough
+ * that finding one is the point (SS6.5: "只表现为偶尔被发现的生命迹象"). */
+#define MICRO_EVENT_MIN_GAP_MS   45000
+#define MICRO_EVENT_MAX_GAP_MS   105000
+#define MICRO_EVENT_DURATION_MS  5200
+
+typedef enum {
+    MICRO_ENV_PULSE = 0,   /* 0 -> 1 -> 0: one departure, one return */
+    MICRO_ENV_CYCLE,       /* sin(2*pi*p): in then out, zero at both ends */
+} micro_env_t;
+
+typedef struct {
+    int16_t      radial;       /* radial push; the sign is the direction */
+    float        drift_scale;  /* angular drift multiplier at full strength */
+    int16_t      mote_delta;   /* visible motes added (negative: removed) */
+    int16_t      opa_delta;    /* opacity added (negative: thinned) */
+    float        size_scale;   /* mote diameter multiplier */
+    micro_env_t  env;
+} micro_event_profile_t;
+
+/* Indexed by nest_season_event_t. The four unwired classes are all-zero, which
+ * *is* the resting field - and micro_event_tick() never picks them anyway. */
+static const micro_event_profile_t k_micro_event[NEST_SEASON_EVENT_COUNT] = {
+    [NEST_SEASON_EVENT_CLEAR] = {
+        /* 白露 / 寒露: 光变薄、清澈、凝聚 - the motes draw inward and thin. */
+        .radial = -74, .drift_scale = 0.72f, .mote_delta = 0,
+        .opa_delta = -46, .size_scale = 0.82f, .env = MICRO_ENV_PULSE,
+    },
+    [NEST_SEASON_EVENT_RAIN] = {
+        /* 谷雨·萍始生: 粒子从空气感转为水感，向下沉降后向上生长 - which is
+         * exactly what CYCLE is: inward first, outward on the way back, and
+         * denser and fatter for the whole of it. */
+        .radial = -96, .drift_scale = 0.85f, .mote_delta = 9,
+        .opa_delta = -14, .size_scale = 1.25f, .env = MICRO_ENV_CYCLE,
+    },
+    [NEST_SEASON_EVENT_FALLING] = {
+        /* 霜降·草木黄落: 粒子减少，光从外向内收敛 (SS6.7: 秋落 = 光从外向内收敛). */
+        .radial = -104, .drift_scale = 1.15f, .mote_delta = -9,
+        .opa_delta = -34, .size_scale = 0.90f, .env = MICRO_ENV_PULSE,
+    },
+    [NEST_SEASON_EVENT_DORMANT] = {
+        /* 冬至 / 大寒: 低活动、长停顿、接近静止 - the drift all but stops. */
+        .radial = -26, .drift_scale = 0.12f, .mote_delta = -5,
+        .opa_delta = -40, .size_scale = 1.0f, .env = MICRO_ENV_PULSE,
+    },
+};
+
+static bool micro_event_supported(nest_season_event_t ev)
+{
+    return ev == NEST_SEASON_EVENT_CLEAR || ev == NEST_SEASON_EVENT_RAIN
+        || ev == NEST_SEASON_EVENT_FALLING || ev == NEST_SEASON_EVENT_DORMANT;
+}
+
+/* Deterministic, like seed_particles(): no rand(), so a given build replays the
+ * same sequence of events and a behaviour can be reproduced on the bench. */
+static uint32_t micro_event_gap(void)
+{
+    static uint32_t lcg = 0x9E3779B9u;
+    lcg = lcg * 1664525u + 1013904223u;
+    return MICRO_EVENT_MIN_GAP_MS
+         + (lcg >> 8) % (MICRO_EVENT_MAX_GAP_MS - MICRO_EVENT_MIN_GAP_MS);
+}
+
 /* 农历 is a Chinese civil calendar: its day boundary is a Beijing midnight. A
  * UTC-day lookup would show yesterday's lunar date for the first eight hours of
  * every Beijing day, and would disagree with the 朔 that defines each month. */
@@ -175,6 +254,13 @@ static struct {
     uint32_t           hint_start_ms;   /* 0 = not showing */
     uint32_t           hint_shown_ms;   /* start of the last show, for the cooldown */
     int32_t            hint_day;        /* UTC day already greeted; -1 = none yet */
+    /* Layer C: one micro event at a time. start 0 = resting; next_ms is the
+     * earliest instant the following one may begin. */
+    uint32_t           evt_start_ms;
+    uint32_t           evt_next_ms;
+    uint32_t           evt_duration_ms;
+    nest_season_event_t evt_type;
+    bool               evt_hint_armed;  /* surface the hou name when it ends */
 } s_nature;
 
 /* Small deterministic scatter: no rand(), so the field looks identical on every
@@ -195,6 +281,9 @@ static void seed_particles(void)
  * scale and an opacity rather than as a per-object style write. */
 static lv_opa_t s_motes_opa = LV_OPA_70;
 static float    s_motes_breath_scale = 1.0f;
+/* Layer C drives the mote diameter: 白露 thins the light, 谷雨 makes it heavy
+ * with water. Applied at draw time so the integration keeps its own scale. */
+static float    s_motes_size_scale = 1.0f;
 /* Mote ink follows the palette: near-white on a dark field, dark ink on a
  * light one (a white mote on late autumn's pale slate is literally invisible,
  * which is half of why the page read as washed out). */
@@ -231,12 +320,14 @@ static void field_draw_event_cb(lv_event_t *e)
         const float rr = p->radius * s_motes_breath_scale;
         const float cx = (float)SCREEN_CENTER_PX + rr * cosf(p->theta);
         const float cy = (float)SCREEN_CENTER_PX + rr * sinf(p->theta);
+        const float sz = (float)p->size * s_motes_size_scale;
+        const float half = sz > 1.0f ? sz / 2.0f : 0.5f;
         /* Absolute panel coordinates: layers in a draw event are screen-space. */
         lv_area_t a = {
-            .x1 = (lv_coord_t)lroundf(cx - (float)p->size / 2.0f),
-            .y1 = (lv_coord_t)lroundf(cy - (float)p->size / 2.0f),
-            .x2 = (lv_coord_t)lroundf(cx + (float)p->size / 2.0f),
-            .y2 = (lv_coord_t)lroundf(cy + (float)p->size / 2.0f),
+            .x1 = (lv_coord_t)lroundf(cx - half),
+            .y1 = (lv_coord_t)lroundf(cy - half),
+            .x2 = (lv_coord_t)lroundf(cx + half),
+            .y2 = (lv_coord_t)lroundf(cy + half),
         };
         lv_draw_rect(layer, &dsc, &a);
     }
@@ -674,6 +765,87 @@ static void hint_tick(uint32_t now_ms)
     lv_obj_set_style_opa(s_nature.hint, opa, 0);
 }
 
+/* Layer C scheduler: when the next event fires, and what happens when it ends.
+ *
+ * It rides the world's own 50 ms tick, so an event can only happen while the
+ * page is on screen - an off-screen world is a paused one, and a paused world
+ * discovers nothing.
+ *
+ * "被偶然发现" is load-bearing, not decoration: the end of an event is one of
+ * the Layer D triggers SS6.2 names, so the hou name surfaces here. The hint's
+ * own cooldown is what stops that from becoming the information panel the
+ * manual rejects. */
+static void micro_event_tick(uint32_t now_ms)
+{
+    if (!s_nature.season_valid) {
+        return;
+    }
+
+    if (s_nature.evt_start_ms != 0) {
+        if (now_ms - s_nature.evt_start_ms < s_nature.evt_duration_ms) {
+            return;
+        }
+        /* 回到自然状态. The profile is dropped whole: there is no settling state
+         * of its own, because the resting field *is* the target. */
+        s_nature.evt_start_ms = 0;
+        s_nature.evt_next_ms = now_ms + micro_event_gap();
+        if (s_nature.evt_hint_armed) {
+            s_nature.evt_hint_armed = false;
+            (void)hint_show_locked(now_ms);
+        }
+        return;
+    }
+
+    if (s_nature.evt_next_ms == 0) {
+        /* First tick on the page: wait a gap rather than firing the instant it
+         * opens, which would read as an intro animation. */
+        s_nature.evt_next_ms = now_ms + micro_event_gap();
+        return;
+    }
+    if (now_ms < s_nature.evt_next_ms) {
+        return;
+    }
+
+    const nest_season_event_t ev = s_nature.season.event;
+    if (!micro_event_supported(ev)) {
+        /* A spring or summer hou has nothing to play yet. Re-arm instead of
+         * pinning the scheduler to a class that will never start. */
+        s_nature.evt_next_ms = now_ms + micro_event_gap();
+        return;
+    }
+
+    s_nature.evt_type = ev;
+    s_nature.evt_start_ms = now_ms ? now_ms : 1u;
+    s_nature.evt_duration_ms = MICRO_EVENT_DURATION_MS;
+    s_nature.evt_hint_armed = true;
+    ESP_LOGI(TAG, "micro event: %s (%d ms)", nest_season_event_name(ev), MICRO_EVENT_DURATION_MS);
+}
+
+/* Shape of a running event. `mag` is 0..1 - how far the field has departed.
+ * `radial_unit` is the signed shape the radial push rides; it differs from
+ * `mag` only for CYCLE, where the motes travel in and then back out while the
+ * density and the weight stay lifted for the whole of it. */
+static void micro_event_envelope(uint32_t elapsed, uint32_t duration, micro_env_t env,
+                                 float *mag, float *radial_unit)
+{
+    const float p = (float)elapsed / (float)duration;
+    float m;
+    if (p < 0.28f) {
+        m = p / 0.28f;
+    } else if (p < 0.68f) {
+        m = 1.0f;
+    } else {
+        m = (1.0f - p) / 0.32f;
+    }
+    if (m < 0.0f) {
+        m = 0.0f;
+    } else if (m > 1.0f) {
+        m = 1.0f;
+    }
+    *mag = m;
+    *radial_unit = (env == MICRO_ENV_CYCLE) ? sinf(2.0f * (float)M_PI * p) : m;
+}
+
 static uint8_t s_last_bg_r;
 static uint8_t s_last_bg_g;
 static uint8_t s_last_bg_b;
@@ -699,6 +871,7 @@ static void nature_timer_cb(lv_timer_t *timer)
     /* Runs before the season_valid bail-out below: an envelope that is already
      * on screen must be able to finish even if a later season read fails. */
     hint_tick(now_ms);
+    micro_event_tick(now_ms);
     if (!s_nature.season_valid) {
         return;
     }
@@ -754,11 +927,40 @@ static void nature_timer_cb(lv_timer_t *timer)
         visible = PARTICLE_MAX;
     }
 
+    /* Layer C: a running event biases the field's behaviour for the length of
+     * its envelope. Every term is an offset or a multiplier on the resting
+     * value, never a replacement, so the field returns to exactly what it was
+     * - which is the whole of "回到自然状态". */
+    float evt_radial = 0.0f;
+    float evt_drift_scale = 1.0f;
+    int   evt_mote_delta = 0;
+    int   evt_opa_delta = 0;
+    float evt_size_scale = 1.0f;
+    if (s_nature.evt_start_ms != 0) {
+        const uint32_t elapsed = now_ms - s_nature.evt_start_ms;
+        if (elapsed < s_nature.evt_duration_ms) {
+            const micro_event_profile_t *pr = &k_micro_event[s_nature.evt_type];
+            float mag = 0.0f;
+            float unit = 0.0f;
+            micro_event_envelope(elapsed, s_nature.evt_duration_ms, pr->env, &mag, &unit);
+            evt_radial = (float)pr->radial * unit;
+            evt_drift_scale = 1.0f + (pr->drift_scale - 1.0f) * mag;
+            evt_mote_delta = (int)((float)pr->mote_delta * mag);
+            evt_opa_delta  = (int)((float)pr->opa_delta * mag);
+            evt_size_scale = 1.0f + (pr->size_scale - 1.0f) * mag;
+        }
+    }
+
     const int8_t flow = field_flow_direction(s);
     const float radial_speed = (6.0f + (float)s->activity * 26.0f / 255.0f)
                              * (1.0f + disturb_boost * 3.0f);
-    const float drift = (0.05f + (float)s->activity * 0.20f / 255.0f) * (1.0f + disturb_boost * 4.0f);
+    const float drift = (0.05f + (float)s->activity * 0.20f / 255.0f)
+                      * (1.0f + disturb_boost * 4.0f) * evt_drift_scale;
     const float dt_s = (float)dt_ms / 1000.0f;
+    /* The event's push is added to the season's rather than blended into it:
+     * the seasonal flow is a slow fact about the time of year, the event is a
+     * brief departure on top of it, and the two must stay separable. */
+    const float flow_total = (float)flow + evt_radial;
     /* Quantised to 16 steps so a 3-7 s breath reads as a swell rather than
      * shimmering one unit at a time. */
     const lv_opa_t mote_opa = (lv_opa_t)((70u + (uint16_t)(breath * 130.0f)) & ~7u);
@@ -769,7 +971,7 @@ static void nature_timer_cb(lv_timer_t *timer)
     for (int i = 0; i < PARTICLE_MAX; ++i) {
         nature_particle_t *p = &s_nature.state[i];
         p->theta += drift * dt_s;
-        p->radius += (float)flow / 127.0f * radial_speed * dt_s;
+        p->radius += flow_total / 127.0f * radial_speed * dt_s;
 
         /* Recycle at the far edge in whichever direction the season pushes. */
         if (p->radius > FIELD_R_MAX_PX) {
@@ -779,11 +981,27 @@ static void nature_timer_cb(lv_timer_t *timer)
         }
     }
 
-    s_nature.motes_visible = visible;
-    s_motes_opa = mote_opa;
+    /* 霜降 takes motes away and 谷雨 adds them, but never down to nothing: an
+     * empty field stops breathing, and this page is defined by its breath. */
+    int vis = (int)visible + evt_mote_delta;
+    if (vis < 4) {
+        vis = 4;
+    } else if (vis > PARTICLE_MAX) {
+        vis = PARTICLE_MAX;
+    }
+    s_nature.motes_visible = (uint16_t)vis;
+
+    int opa = (int)mote_opa + evt_opa_delta;
+    if (opa < 24) {
+        opa = 24;
+    } else if (opa > 255) {
+        opa = 255;
+    }
+    s_motes_opa = (lv_opa_t)opa;
     /* Radial breathing: the field swells and settles once per breath. Applied
      * at draw time, so the drift integration above keeps its own scale. */
     s_motes_breath_scale = 0.88f + 0.12f * breath;
+    s_motes_size_scale = evt_size_scale;
     if (s_nature.motes) {
         lv_obj_invalidate(s_nature.motes);
     }
@@ -936,6 +1154,12 @@ void nest_world_nature_exit(void)
      * the cooldown timestamp is deliberately kept so a swipe away and back does
      * not become a way to farm extra Attention triggers. */
     hint_hide_locked();
+    /* A micro event belongs to the time spent looking at the field. Swiping
+     * away and back cancels it and re-arms the scheduler from scratch, so the
+     * page cannot be used to fast-forward to one. */
+    s_nature.evt_start_ms = 0;
+    s_nature.evt_next_ms = 0;
+    s_nature.evt_hint_armed = false;
     if (s_nature.timer) {
         lv_timer_pause(s_nature.timer);
     }
