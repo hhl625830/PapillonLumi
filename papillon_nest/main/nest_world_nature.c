@@ -70,20 +70,23 @@
  * dark ink on a light field, light ink on a dark one. The class only crosses a
  * few times a year, so the full-dial restyle it triggers is rare.
  *
- * Hierarchy inside the ring is temporal, not decorative: names already passed
- * fade to grey, the term coming next reads at full strength, the ones still
- * ahead sit at a normal weight, and the current term keeps the season's own
- * contrast colour (SS6.7 - no four-season palette, hue preserved, contrast
- * forced). The ring is a calendar, so a name's weight says when it is, not
- * how important it is.
+ * Each name is inked in the colour of the term it names - 小寒 cold, 大暑 warm,
+ * every hue straight from that term's own anchor parameters. The ring is a
+ * year of weather, and a single grey legend could not say that. (SS6.7 is
+ * still honoured: this is the temperature ramp per term, not a four-season
+ * palette - nothing here is "spring green / autumn yellow".)
  *
- * The term coming next is separated by ink weight alone - the palette's
- * strongest colour, nothing else. Plates were tried and removed: a filled
- * chip behind one name read as a button trapped in a ring of text, and the
- * guide circle plus progress arc before it pulled the eye to the ring instead
- * of to the term. Colour is the only channel left, so it has to carry the
- * whole distinction: passed = grey, ahead = normal, next = strongest, current
- * = the season's own contrast colour.
+ * Hue says which term; weight says when. A term's colour is pushed away from
+ * the field before it is drawn - the ramp legitimately produces pale slates
+ * and dark slates, neither legible on the field that produced it - and how
+ * far, is what the temporal state decides: drained toward grey for terms
+ * already gone, full strength for what is ahead, driven to the far end for
+ * what comes next, one step short of that for the term you are in.
+ *
+ * Plates were tried and removed: a filled chip behind one name read as a
+ * button trapped in a ring of text, and the guide circle plus progress arc
+ * before it pulled the eye to the ring instead of to the term. Colour carries
+ * the whole distinction.
  *
  * The same applies to the next-term readout under the centre: two bare labels,
  * no backing pill. The adaptive palette is what makes that safe - the plate
@@ -104,8 +107,7 @@
 #define TERM_READOUT_TOP_Y     199   /* centre + 30 - 11: the old box top */
 
 typedef struct {
-    uint32_t past;      /* terms already gone this year */
-    uint32_t future;    /* terms still ahead */
+    uint32_t past;      /* grey that passed terms are drained toward */
     uint32_t strong;    /* the next term, and the readout under the centre */
     uint32_t hint;      /* Layer D hint text */
     uint8_t  mote_r;
@@ -117,15 +119,13 @@ typedef struct {
  * -autumn field white disappears, and what the screen needs is a weight, not a
  * colour value.
  *
- * The three greys are spaced to read as three distinct weights even through a
- * bright camera exposure, which flattens everything: past is a true recessive
- * grey, future is one full step darker, and only next/current sit at the
- * extremes. When past and future sit too close the whole ring reads as one
- * even noise band - measured on the board, that was exactly the on-photo
- * impression of the first light-class values. */
+ * Ring names do not use these greys as their colour - each name wears its own
+ * term's colour (see nest_season_term_field_rgb). `past` is what a term that
+ * has already gone is drained toward: its hue survives in part, its weight
+ * does not. `strong` is the fixed ink for the readout under the centre, which
+ * has no term of its own to borrow a hue from. */
 static const dial_palette_t k_pal_dark = {
     .past      = 0x5E6776,
-    .future    = 0xA6B1C2,
     .strong    = 0xFFFFFF,
     .hint      = 0xDCE4F0,
     .mote_r    = 240, .mote_g = 244, .mote_b = 250,
@@ -133,7 +133,6 @@ static const dial_palette_t k_pal_dark = {
 
 static const dial_palette_t k_pal_light = {
     .past      = 0x79828F,
-    .future    = 0x3A4351,
     .strong    = 0x11161F,
     .hint      = 0x2A3342,
     .mote_r    = 58,  .mote_g = 68,  .mote_b = 84,
@@ -243,13 +242,41 @@ static void field_draw_event_cb(lv_event_t *e)
     }
 }
 
-/* The season's own colour, forced into contrast against the current field.
+/* How far a name is pushed away from the field it sits on, as the largest
+ * channel of its own colour. Hue stays the term's; the temporal state only
+ * decides the ink weight, so "already gone" can be drained toward grey while
+ * "coming next" is driven to the far end.
  *
- * nest_season_field_rgb() is a colour *temperature* ramp, so a still, cold
- * season legitimately comes out as a dark slate - correct as a backdrop, unread-
- * able as text. On a dark field the largest channel is scaled up (hue kept), on
- * a light field it is scaled down to deep ink - the same hue, but legible. */
-static uint32_t term_contrast_color(uint8_t r, uint8_t g, uint8_t b, bool light_bg)
+ * Two things pull against each other here: a name pushed all the way to the
+ * field's opposite is the most legible and the least colourful - at max 30 the
+ * cool blue of 小寒 and the amber of 小暑 are both just dark. The light-class
+ * values therefore stop short of maximum contrast, which is still a ~100 step
+ * against a ~190 field. */
+#define INK_FUTURE_LIGHT    92
+#define INK_FUTURE_DARK     196
+#define INK_CURRENT_LIGHT   64
+#define INK_CURRENT_DARK    222
+#define INK_NEXT_LIGHT      38
+#define INK_NEXT_DARK       244
+
+/* Blend in permille: 0 = keep `a`, 1000 = replace with `b`. */
+static uint32_t mix_rgb(uint32_t a, uint32_t b, uint32_t permille)
+{
+    if (permille > 1000u) {
+        permille = 1000u;
+    }
+    const uint32_t keep = 1000u - permille;
+    const uint32_t r = ((a >> 16 & 0xFFu) * keep + (b >> 16 & 0xFFu) * permille) / 1000u;
+    const uint32_t g = ((a >> 8 & 0xFFu) * keep + (b >> 8 & 0xFFu) * permille) / 1000u;
+    const uint32_t bl = ((a & 0xFFu) * keep + (b & 0xFFu) * permille) / 1000u;
+    return (r << 16) | (g << 8) | bl;
+}
+
+/* Scales a colour so its largest channel is `target`, hue preserved. The ramp
+ * legitimately produces pale slates (秋分) and dark slates (小寒), and neither
+ * is legible as text on the very field that produced it - so every name gets
+ * pushed toward the opposite end before it is drawn. */
+static uint32_t term_scaled_color(uint8_t r, uint8_t g, uint8_t b, uint8_t target)
 {
     uint8_t mx = r;
     if (g > mx) {
@@ -258,17 +285,22 @@ static uint32_t term_contrast_color(uint8_t r, uint8_t g, uint8_t b, bool light_
     if (b > mx) {
         mx = b;
     }
-    const uint8_t target = light_bg ? 56 : 208;
-    if (mx > 0 && (light_bg ? mx > target : mx < target)) {
-        const float k = (float)target / (float)mx;
-        uint16_t nr = (uint16_t)((float)r * k);
-        uint16_t ng = (uint16_t)((float)g * k);
-        uint16_t nb = (uint16_t)((float)b * k);
-        r = (uint8_t)(nr > 255 ? 255 : nr);
-        g = (uint8_t)(ng > 255 ? 255 : ng);
-        b = (uint8_t)(nb > 255 ? 255 : nb);
+    if (mx == 0) {
+        return 0;
     }
+    const float k = (float)target / (float)mx;
+    uint16_t nr = (uint16_t)((float)r * k);
+    uint16_t ng = (uint16_t)((float)g * k);
+    uint16_t nb = (uint16_t)((float)b * k);
+    r = (uint8_t)(nr > 255 ? 255 : nr);
+    g = (uint8_t)(ng > 255 ? 255 : ng);
+    b = (uint8_t)(nb > 255 ? 255 : nb);
     return (uint32_t)((uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b);
+}
+
+static uint32_t term_contrast_color(uint8_t r, uint8_t g, uint8_t b, bool light_bg)
+{
+    return term_scaled_color(r, g, b, light_bg ? INK_FUTURE_LIGHT : INK_FUTURE_DARK);
 }
 
 /* Re-styles the whole dial from the current season and palette: ring names
@@ -295,19 +327,36 @@ static void term_dial_refresh_locked(void)
         if (!lab) {
             continue;
         }
+        /* Every name wears the colour of the term it names - 小寒 cold, 大暑
+         * warm - so the ring reads as a year of weather rather than as one
+         * grey legend. The temporal state then decides only how much ink that
+         * colour gets: drained toward grey once a term is behind you, full for
+         * what is ahead, driven to the far end for what comes next. */
+        uint8_t tr = 0;
+        uint8_t tg = 0;
+        uint8_t tb = 0;
+        nest_season_term_field_rgb(i, &tr, &tg, &tb);
+
         uint32_t c;
         if (i == s->term_index) {
-            c = cur;                 /* where the year is now */
+            c = term_scaled_color(tr, tg, tb,
+                                  s_palette_light ? INK_CURRENT_LIGHT : INK_CURRENT_DARK);
         } else if (i == s->next_term_index) {
-            c = pal->strong;         /* what is coming - heaviest ink, no plate */
+            c = term_scaled_color(tr, tg, tb,
+                                  s_palette_light ? INK_NEXT_LIGHT : INK_NEXT_DARK);
         } else if (i < s->term_index) {
             /* The ring runs 小寒 (January) to 冬至, so inside one calendar
              * year "already happened" is simply a lower index. At 冬至 the
              * next term is 小寒 of next year, which the branch above has
-             * already claimed. */
-            c = pal->past;
+             * already claimed.
+             * Drained, not deleted: enough of the term's own colour survives
+             * to tell 立春 from 立秋, too little to compete with the future. */
+            c = mix_rgb(term_scaled_color(tr, tg, tb,
+                                          s_palette_light ? INK_FUTURE_LIGHT : INK_FUTURE_DARK),
+                        pal->past, 600);
         } else {
-            c = pal->future;
+            c = term_scaled_color(tr, tg, tb,
+                                  s_palette_light ? INK_FUTURE_LIGHT : INK_FUTURE_DARK);
         }
         lv_obj_set_style_text_color(lab, lv_color_hex(c), 0);
         lv_obj_set_style_text_opa(lab, LV_OPA_COVER, 0);

@@ -274,6 +274,20 @@ void nest_season_field_rgb(uint8_t warmth, uint8_t clarity, uint8_t moisture,
     *b = (uint8_t)(bb < 0 ? 0 : (bb > 255 ? 255 : bb));
 }
 
+void nest_season_term_field_rgb(int term_index, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    if (!r || !g || !b) {
+        return;
+    }
+    if (term_index < 0) {
+        term_index = 0;
+    } else if (term_index >= NEST_SEASON_TERM_COUNT) {
+        term_index = NEST_SEASON_TERM_COUNT - 1;
+    }
+    const uint8_t *anchor = k_nest_season_anchor[term_index];
+    nest_season_field_rgb(anchor[0], anchor[1], anchor[2], r, g, b);
+}
+
 uint16_t nest_season_breath_period_ms(uint8_t stillness)
 {
     /* 3000 ms at full activity .. 7080 ms at full stillness. The world breathes

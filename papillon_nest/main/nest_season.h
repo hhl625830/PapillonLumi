@@ -96,6 +96,16 @@ uint16_t nest_season_breath_period_ms(uint8_t stillness);
 void nest_season_field_rgb(uint8_t warmth, uint8_t clarity, uint8_t moisture,
                            uint8_t *r, uint8_t *g, uint8_t *b);
 
+/* The colour one single term "owns": its own anchor parameters run through the
+ * same ramp as the live state, so a name can be tinted with the season it
+ * belongs to instead of with a generic palette.
+ *
+ * This is still the temperature ramp - a term's colour is the field colour of
+ * that term, not a themed hue - so it says "how warm the world is around
+ * 大暑", never "summer is red". Out-of-range indices clamp. None of the three
+ * pointers may be NULL. */
+void nest_season_term_field_rgb(int term_index, uint8_t *r, uint8_t *g, uint8_t *b);
+
 /* UTC instant at which `term` starts in `year`. Used by the host test to check
  * the generated table against published dates, and by diagnostics. */
 time_t nest_season_term_start_utc(int year, int term);

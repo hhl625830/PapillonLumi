@@ -327,8 +327,49 @@ static void test_table_matches_series(void)
           (long long)(fwd_expected / day));
 }
 
+/* A term's own colour must follow the temperature ramp, not a theme: midwinter
+ * has to come out cooler than midsummer, and every index has to be safe. */
+static void test_term_field_rgb(void)
+{
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+
+    nest_season_term_field_rgb(1, &r, &g, &b);   /* 大寒: warmth 8 */
+    CHECK(r < b, "大寒 should read cool, got #%02X%02X%02X", r, g, b);
+
+    nest_season_term_field_rgb(13, &r, &g, &b);  /* 大暑: warmth 248 */
+    CHECK(r > b, "大暑 should read warm, got #%02X%02X%02X", r, g, b);
+
+    /* Warms up from 小寒(16) to 大暑(248) overall, so the red-blue spread has
+     * to climb across that span. Step by step it can dip: clarity lifts every
+     * channel toward pale and moves independently of warmth, which is why
+     * 大寒 (-79) is a shade cooler than 小寒 (-71) despite being the colder
+     * term. The tolerance covers that, not a guessed fudge. */
+    int prev_spread = -1000;
+    for (int i = 0; i <= 13; ++i) {
+        nest_season_term_field_rgb(i, &r, &g, &b);
+        const int spread = (int)r - (int)b;
+        CHECK(spread >= prev_spread - 12, "warmth not monotone at term %d (%d after %d)",
+              i, spread, prev_spread);
+        prev_spread = spread;
+    }
+    CHECK(prev_spread > 0, "大暑 should end up warm overall, spread %d", prev_spread);
+
+    /* Out-of-range indices clamp instead of reading past the table. Clamped
+     * ends must equal the ends themselves. */
+    uint8_t r0, g0, b0, r23, g23, b23, rx, gx, bx;
+    nest_season_term_field_rgb(0, &r0, &g0, &b0);
+    nest_season_term_field_rgb(-5, &rx, &gx, &bx);
+    CHECK(rx == r0 && gx == g0 && bx == b0, "negative index did not clamp to 0");
+    nest_season_term_field_rgb(23, &r23, &g23, &b23);
+    nest_season_term_field_rgb(99, &rx, &gx, &bx);
+    CHECK(rx == r23 && gx == g23 && bx == b23, "high index did not clamp to 23");
+}
+
 int main(void)
 {
+    test_term_field_rgb();
     test_published_dates();
     test_year_boundary();
     test_continuity();
