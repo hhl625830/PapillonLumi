@@ -27,8 +27,10 @@
 | 模拟 3.3V 降压 | **MP1605GTF-Z** (U13) | 同参数，输出 **A3V3**（供音频/模拟电路） |
 | 电池管理 | Q1/Q2 DMP2066LSN | P-MOSFET 电源开关，`BAT_OUT`，SW1（拨动）总开关 |
 | 电池电压检测 | R2 200K / R11 100K | 分压 → `BAT_ADC`（量程适配 GPIO8 ADC 输入） |
-| 模拟 MEMS 麦克风 | **U7 / U11** | 4 脚封装 `VDD / GND / GND / OUT`；由 U12(ES7210) pin24 `MICBIAS12` 偏置供电。U11 → MIC1，U7 → MIC2 |
-| ⚠️ 旧记载更正 | — | 本表原记「麦克风偏置 LDO U7/U11，产生 `ADC_MICBIAS12`」，**有误**：`ADC_MICBIAS12` net 的成员为 `U12.pin24`(MICBIAS12, 偏置源) + `U7.pin1` + `U11.pin1`，即 U7/U11 是**受偏置方**而非产生方。证据与推论见 `docs/PLAN/STEP05_rhythm_chain_2026-10-03.md` §2.1 |
+| 模拟 MEMS 麦克风（表贴） | **U7 / U11** | ✅ **已确认（元件本体标注实证）**。4 脚 `1=VDD / 2=GND / 3=GND / 4=OUT`，由 U12(ES7210) pin24 `MICBIAS12`(2.87V) 偏置供电。U11 → MIC1，U7 → MIC2。证据与三条判据见 `docs/PLAN/STEP05_rhythm_chain_2026-10-03.md` §11.6 |
+| ⚠️ 旧记载更正 | — | 本表原记「麦克风偏置 LDO U7/U11，产生 `ADC_MICBIAS12`」，**有误**：`ADC_MICBIAS12` net 的成员为 `U12.pin24`(MICBIAS12, 偏置源) + `U7.pin1` + `U11.pin1`，即 U7/U11 是**受偏置方**而非产生方。证据见 `docs/PLAN/STEP05_rhythm_chain_2026-10-03.md` §2.1 / §11.6 |
+| ⚠️ 位号随硬件版本变 | — | **V1 板的 U7 是 `PCM5101APWR`（I2S DAC），且 V1 无 U11、无 `MICBIAS12`。** 上表结论只对 **V2** 成立（本项目 `nest_audio.c:4` 注明 V2）。跨版本引用位号必先确认版本 |
+| ⚠️ 两项仍未确认 | — | ① 原理图**未标注 U7/U11 的型号**（U13/U9/U12 等带型号的都标了，这两个没标）② **实物是否贴装**——原理图有此位号 ≠ 板上焊了，仍需目视或万用表量 `U7/U11 pin4(OUT)` ↔ `U12 MIC1P/N(16/15)`、`MIC2P/N(19/20)` 导通 |
 | 充电/状态 LED | LED1（绿）/ LED2（红） | 贴片 0602 侧发光 |
 
 ---
