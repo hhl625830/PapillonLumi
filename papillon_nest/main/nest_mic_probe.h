@@ -27,13 +27,24 @@
  * A permanent L0 -> L2 edge would be a layering defect; this is a scaffolding
  * edge with an expiry date, and it is called out here so nobody copies it.
  *
+ * Step 0 is a report, not a gate
+ * -----------------------------
+ * The first field run stopped the probe at Step 0 with "I2C MAIN bus dead",
+ * because the playback codec at 0x18 did not ACK. The bus was not dead: the
+ * PCF85063 at 0x51 reads and writes on that same bus every boot. One silent
+ * device is not evidence about a bus, and gating on it meant the full scan -
+ * the only step that can answer whether the ES7210 is present - never ran.
+ * 0x18 is now logged as a diagnostic finding (and it is a real one: the
+ * playback codec is not answering, which is a MUSIC-side defect) while the
+ * scan carries the actual connectivity verdict. See step0_report_es8311().
+ *
  * What it does NOT do, deliberately
  * ---------------------------------
  * T01 only READS the ES7210 over I2C. It writes no codec register at all -
- * no reset, no clock, no MICBIAS, no gain. So the expected first-run result
- * is "ES7210 ACKs, registers read back, I2S RX returns all zeros", and that
- * is a *result*, not a bug: the register sequence belongs to T02's
- * nest_es7210.c. See the NO-GO-B wording in nest_mic_probe.c.
+ * no reset, no clock, no MICBIAS, no gain. So the expected result once the
+ * ES7210 does answer is "registers read back, I2S RX returns all zeros", and
+ * that is reported as NO-GO-B pointing at T02 - not a bug to work around.
+ * See the NO-GO-B wording in nest_mic_probe.c.
  *
  * Loopback, and why the channel is throwaway
  * ------------------------------------------
