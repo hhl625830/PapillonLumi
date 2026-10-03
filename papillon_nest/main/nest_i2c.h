@@ -81,6 +81,29 @@ esp_err_t nest_i2c_write_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t re
 esp_err_t nest_i2c_read_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t reg_addr,
                             uint8_t *data, size_t data_len);
 
+/*
+ * Ask whether an address answers, without transferring data and without
+ * creating a device handle.
+ *
+ * The `_7bit` suffix is load-bearing. Every device in this project is
+ * registered with `I2C_ADDR_BIT_LEN_7` (see nest_i2c.c's dev_config), so
+ * `addr_7bit` is the 7-bit form. Datasheets and vendor components often quote
+ * the 8-bit form instead - `espressif/es7210` hard-codes
+ * `ES7210_CODEC_DEFAULT_ADDR = 0x80` for a chip whose 7-bit address is 0x40.
+ * If a manual hands you 0x80, pass `0x80 >> 1` = 0x40 here; passing 0x80
+ * outright probes an address that cannot exist.
+ *
+ * This exists for the STEP 05 T01 bus scan, which needs to touch 112
+ * addresses. Doing that with nest_i2c_read_reg() would add and remove a device
+ * around every transfer at the bus timeout, turning a two-second scan into
+ * minutes. This call adds nothing to the bus, so it stays cheap.
+ *
+ * `timeout_ms` bounds a wedged bus. A NACK returns long before it; the
+ * timeout is what a stuck SDA costs. Pass the bus's own budget for a
+ * one-off check, something short for a scan.
+ */
+esp_err_t nest_i2c_probe(nest_i2c_bus_t bus, uint8_t addr_7bit, int timeout_ms);
+
 #ifdef __cplusplus
 }
 #endif

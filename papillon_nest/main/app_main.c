@@ -23,7 +23,9 @@
 #include "nest_audio.h"
 #include "nest_audio_source.h"
 #include "nest_i2c.h"
+#include "nest_mic_probe.h"
 #include "nest_time.h"
+#include "sdkconfig.h"
 #include "nest_touch.h"
 #include "nest_ui.h"
 #include "nest_wifi.h"
@@ -493,6 +495,25 @@ void app_main(void)
     /* I2C first: the LCD, RTC, codec and touch controller all hang off buses
      * owned by nest_i2c, so it must exist before any of them initialise. */
     ESP_ERROR_CHECK(nest_i2c_init());
+
+#if defined(CONFIG_PAPILLON_NEST_MIC_PROBE) && CONFIG_PAPILLON_NEST_MIC_PROBE
+    /* STEP 05 T01 hardware probe. Placed here, between nest_i2c_init() and
+     * nest_audio_init(), and that position is the point rather than an
+     * accident:
+     *   - the buses exist, so Step 0/1 can ask the ES7210 anything at all;
+     *   - no TX channel exists yet. The probe listens on IO47 and drives no
+     *     DOUT, so playback cannot loop back into its own input and pose as a
+     *     working microphone (docs/PLAN/STEP05_rhythm_chain_2026-10-03.md
+     *     SS4.3). It deletes its channel before returning, so the TX channel
+     *     nest_audio_init() later creates finds the GPIO matrix free.
+     * The probe is a pure diagnostic - it adds no product behaviour, and
+     * setting CONFIG_PAPILLON_NEST_MIC_PROBE=n removes both this call and the
+     * module without deleting a line. */
+    log_heap("before_mic_probe");
+    nest_mic_probe_run();
+    log_heap("after_mic_probe");
+#endif
+
     ESP_ERROR_CHECK(nest_lcd_init());
     nest_ui_init();
     /* Page manager adopts whatever world nest_ui came up on, then owns every

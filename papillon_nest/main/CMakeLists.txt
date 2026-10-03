@@ -37,6 +37,17 @@ idf_component_register(
         # dropped by the linker, so this costs no flash until batch 2 wires the
         # I2S RX callback in. Host test: scripts/test_nest_beat.c
         "nest_beat.c"
+        # STEP 05 T01. One-shot hardware probe: I2C scan -> ES7210 registers
+        # (read-only) -> MIC_SD level -> I2S RX -> nest_beat, ending in one
+        # GO / NO-GO line on the serial log. Diagnostic only, no product
+        # behaviour. The two Kconfig options matter here:
+        #   CONFIG_PAPILLON_NEST_MIC_PROBE=n makes this file an empty
+        # translation unit (the whole body is behind that #if, including the
+        #   run() definition), and app_main.c's call site is behind the same
+        #   condition - so disabling it needs no edit and no deletion.
+        #   If you ever want it gone from the build entirely, deleting this
+        #   line is equivalent and safe.
+        "nest_mic_probe.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES
         bt

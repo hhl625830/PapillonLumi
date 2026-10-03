@@ -183,3 +183,14 @@ esp_err_t nest_i2c_read_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t reg
     }
     return ret;
 }
+
+esp_err_t nest_i2c_probe(nest_i2c_bus_t bus, uint8_t addr_7bit, int timeout_ms)
+{
+    i2c_master_bus_handle_t handle = bus_handle(bus);
+    if (handle == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* No device is registered: i2c_master_probe() addresses the bus directly,
+     * which is the whole point - a scan cannot afford add/rm per address. */
+    return i2c_master_probe(handle, addr_7bit, timeout_ms);
+}
