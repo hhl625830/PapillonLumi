@@ -22,9 +22,11 @@ extern "C" {
  * route through it too.
  *
  * The board has two buses and they are not interchangeable:
- *   NEST_I2C_BUS_MAIN  - I2C_NUM_0, SDA GPIO11 / SCL GPIO10, 400 kHz
+ *   NEST_I2C_BUS_MAIN  - I2C_NUM_0, SDA GPIO11 / SCL GPIO10
  *                        TCA9554 expander (0x20), PCF85063 RTC (0x51),
- *                        ES8311 codec (0x18)
+ *                        ES8311 codec (0x18), ES7210 ADC (0x40, STEP 05)
+ *                        Rate is CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ
+ *                        (100 kHz, matching the vendor reference example).
  *   NEST_I2C_BUS_TOUCH - I2C_NUM_1, SDA GPIO1 / SCL GPIO3, 400 kHz
  *                        CST816 touch controller (0x15) only
  *
@@ -54,6 +56,17 @@ typedef enum {
 esp_err_t nest_i2c_init(void);
 
 /*
+ * The rate the given bus runs its device transactions at (MAIN follows
+ * CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ, TOUCH is fixed at 400 kHz).
+ *
+ * Adding a device with an explicit speed is still allowed, but a caller that
+ * does not have a reason to differ should pass this instead of hard-coding a
+ * number: a second copy of "400000" is how a bus ends up running two devices
+ * at two rates while everyone believes it runs one.
+ */
+uint32_t nest_i2c_bus_speed_hz(nest_i2c_bus_t bus);
+
+/*
  * Register a device and keep the handle.
  *
  * For anything doing more than an occasional register access the handle should
@@ -61,7 +74,8 @@ esp_err_t nest_i2c_init(void);
  * around every transaction is what the old nest_lcd_i2c_*_reg() helpers did,
  * and the touch controller at an 8 ms poll period pays that on every sample.
  *
- * `speed_hz` is per device (the bus is 400 kHz; keep devices at or below it).
+ * `speed_hz` is per device - keep it at or below the bus rate
+ * (nest_i2c_bus_speed_hz() unless you have a reason to differ).
  */
 esp_err_t nest_i2c_add_device(nest_i2c_bus_t bus, uint8_t device_addr, uint32_t speed_hz,
                               i2c_master_dev_handle_t *out_handle);

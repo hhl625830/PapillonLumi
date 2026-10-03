@@ -464,6 +464,15 @@ static bool step1_scan(scan_result_t *out, char *line, size_t line_size)
     ESP_LOGI(TAG, "scan: %d device address(es) ACKed (reserved 0x%02X/0x%02X excluded); "
                   "0x18=ES8311 0x20=TCA9554 0x51=PCF85063 are the project's known residents",
              r.acks, NEST_MIC_PROBE_RESERVED_LOW, NEST_MIC_PROBE_RESERVED_HIGH);
+    /* Stated on every run because it is counter-intuitive and it already cost
+     * one wrong hypothesis. The scan does NOT run at whatever
+     * CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ says: i2c_master_probe() sets bus
+     * timing to 100 kHz itself (IDF v6.0.2
+     * components/esp_driver_i2c/i2c_master.c:1385). So "the ES7210 does not ACK
+     * because the project runs the bus at 400 kHz" cannot be true - the scan
+     * has always been 100 kHz, the same rate the vendor's own example uses. */
+    ESP_LOGI(TAG, "scan ran at 100 kHz regardless of Kconfig: i2c_master_probe() hard-codes "
+                  "SCL timing (IDF v6.0.2 i2c_master.c:1385)");
 
     if (r.acks == 0) {
         ESP_LOGE(TAG, "NO-GO-0: NO device ACKed anywhere on I2C MAIN (0x%02X..0x%02X) - the bus "

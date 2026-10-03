@@ -44,7 +44,6 @@
 #define NEST_LCD_PIN_CS GPIO_NUM_21
 #define NEST_LCD_PIN_BACKLIGHT GPIO_NUM_5
 
-#define NEST_I2C_FREQ_HZ 400000
 #define NEST_TCA9554_ADDR 0x20
 #define NEST_TCA9554_INPUT_REG 0x00
 #define NEST_TCA9554_OUTPUT_REG 0x01
@@ -316,8 +315,8 @@ static esp_err_t init_i2c_and_expander(void)
      * three devices on it (TCA9554 / PCF85063 / ES8311). */
     ESP_RETURN_ON_ERROR(nest_i2c_init(), TAG, "shared I2C bus unavailable");
 
-    ESP_RETURN_ON_ERROR(nest_i2c_add_device(NEST_I2C_BUS_MAIN, NEST_TCA9554_ADDR, NEST_I2C_FREQ_HZ,
-                                           &s_tca9554),
+    ESP_RETURN_ON_ERROR(nest_i2c_add_device(NEST_I2C_BUS_MAIN, NEST_TCA9554_ADDR,
+                                           nest_i2c_bus_speed_hz(NEST_I2C_BUS_MAIN), &s_tca9554),
                         TAG, "add TCA9554 failed");
     ESP_RETURN_ON_ERROR(tca9554_write_reg(NEST_TCA9554_CONFIG_REG, 0x00), TAG, "configure TCA9554 failed");
     return ESP_OK;

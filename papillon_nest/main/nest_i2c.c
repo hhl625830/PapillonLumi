@@ -16,8 +16,24 @@ static const char *TAG = "nest_i2c";
 #define NEST_I2C_TOUCH_PORT   I2C_NUM_1
 #define NEST_I2C_TOUCH_SDA    GPIO_NUM_1
 #define NEST_I2C_TOUCH_SCL    GPIO_NUM_3
-#define NEST_I2C_FREQ_HZ      400000
-#define NEST_I2C_GLITCH_CNT   7
+/* The two buses do not run at the same speed, and that is deliberate.
+ *
+ * MAIN carries only configuration traffic (expander, RTC, codecs) - a few
+ * bytes now and then - so 100 kHz costs nothing and buys margin on a bus whose
+ * only pull-ups are the ESP32's internal ~45 k ones. 100 kHz is also what the
+ * vendor's own ESP32-S3-Touch-LCD-1.85C example uses
+ * (Arduino/examples/08_esp_sr/08_esp_sr.ino:99, `Wire.begin(SDA, SCL)` with no
+ * clock argument), and that example drives the ES7210 on this board.
+ *
+ * TOUCH is polled every 8 ms while a finger is down, so it keeps 400 kHz: at
+ * 100 kHz one CST816 read would eat a meaningful slice of the poll period.
+ *
+ * ⚠ Neither value reaches the bus scan. i2c_master_probe() hard-codes 100 kHz
+ * (IDF v6.0.2 components/esp_driver_i2c/i2c_master.c:1385), so a scan is
+ * always 100 kHz whatever these are set to - see Kconfig help. */
+#define NEST_I2C_MAIN_FREQ_HZ   (CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ * 1000)
+#define NEST_I2C_TOUCH_FREQ_HZ  400000
+#define NEST_I2C_GLITCH_CNT     7
 
 /* Bounds for a single transfer, per bus.
  *
@@ -55,6 +71,11 @@ static int bus_timeout_ms(nest_i2c_bus_t bus)
     return bus == NEST_I2C_BUS_TOUCH ? NEST_I2C_TOUCH_TIMEOUT_MS : NEST_I2C_MAIN_TIMEOUT_MS;
 }
 
+static uint32_t bus_speed_hz(nest_i2c_bus_t bus)
+{
+    return bus == NEST_I2C_BUS_TOUCH ? NEST_I2C_TOUCH_FREQ_HZ : NEST_I2C_MAIN_FREQ_HZ;
+}
+
 static const char *bus_name(nest_i2c_bus_t bus)
 {
     return bus == NEST_I2C_BUS_TOUCH ? "TOUCH" : "MAIN";
@@ -83,9 +104,9 @@ esp_err_t nest_i2c_init(void)
     }
 
     s_ready = true;
-    ESP_LOGI(TAG, "I2C ready: MAIN(SDA %d/SCL %d) TOUCH(SDA %d/SCL %d) @%d Hz",
-             NEST_I2C_MAIN_SDA, NEST_I2C_MAIN_SCL, NEST_I2C_TOUCH_SDA, NEST_I2C_TOUCH_SCL,
-             NEST_I2C_FREQ_HZ);
+    ESP_LOGI(TAG, "I2C ready: MAIN(SDA %d/SCL %d)@%u Hz TOUCH(SDA %d/SCL %d)@%u Hz",
+             NEST_I2C_MAIN_SDA, NEST_I2C_MAIN_SCL, (unsigned)NEST_I2C_MAIN_FREQ_HZ,
+             NEST_I2C_TOUCH_SDA, NEST_I2C_TOUCH_SCL, (unsigned)NEST_I2C_TOUCH_FREQ_HZ);
     return ESP_OK;
 }
 
@@ -95,6 +116,11 @@ static i2c_master_bus_handle_t bus_handle(nest_i2c_bus_t bus)
         return NULL;
     }
     return s_bus[bus];
+}
+
+uint32_t nest_i2c_bus_speed_hz(nest_i2c_bus_t bus)
+{
+    return bus_speed_hz(bus);
 }
 
 esp_err_t nest_i2c_add_device(nest_i2c_bus_t bus, uint8_t device_addr, uint32_t speed_hz,
@@ -134,7 +160,7 @@ esp_err_t nest_i2c_write_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t re
     i2c_device_config_t dev_config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = device_addr,
-        .scl_speed_hz = NEST_I2C_FREQ_HZ,
+        .scl_speed_hz = bus_speed_hz(bus),
     };
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(handle, &dev_config, &device), TAG,
                         "add I2C device failed");
@@ -169,7 +195,7 @@ esp_err_t nest_i2c_read_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t reg
     i2c_device_config_t dev_config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = device_addr,
-        .scl_speed_hz = NEST_I2C_FREQ_HZ,
+        .scl_speed_hz = bus_speed_hz(bus),
     };
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(handle, &dev_config, &device), TAG,
                         "add I2C device failed");

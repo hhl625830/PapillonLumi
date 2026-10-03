@@ -37,6 +37,15 @@ idf_component_register(
         # dropped by the linker, so this costs no flash until batch 2 wires the
         # I2S RX callback in. Host test: scripts/test_nest_beat.c
         "nest_beat.c"
+        # STEP 05 T03. Synthetic PCM injection source. Same deal as nest_beat:
+        # pure C, no ESP-IDF, so it compiles here to prove the target toolchain
+        # accepts it and not only the host. Nothing calls it yet - T03's
+        # nest_beat_capture is what will - but unlike nest_beat this one is not
+        # waiting on H1: PRD SS7.6 names it a first-class citizen, the channel
+        # through which A3-2 / A3-3 are still verified when the microphone is
+        # absent. Dropped by the linker until then, so it costs no flash.
+        # Host test: scripts/test_nest_beat_synth.c
+        "nest_beat_synth.c"
         # STEP 05 T01. One-shot hardware probe: I2C scan -> ES7210 registers
         # (read-only) -> MIC_SD level -> I2S RX -> nest_beat, ending in one
         # GO / NO-GO line on the serial log. Diagnostic only, no product

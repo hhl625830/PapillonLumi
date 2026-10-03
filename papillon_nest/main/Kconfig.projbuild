@@ -21,6 +21,38 @@ menu "Papillon Nest Configuration"
     # 已于 T15 删除。把它们加回来只会诱导人把 Wi-Fi 密码填进会被跟踪的文件，
     # 并且填了也不生效——真正的读取点是 PAPILLON_WIFI_* 宏。
 
+    choice PAPILLON_NEST_I2C_MAIN_FREQ
+        prompt "I2C MAIN bus SCL frequency"
+        default PAPILLON_NEST_I2C_MAIN_FREQ_100K
+        help
+          I2C MAIN（SDA=IO11 / SCL=IO10）承载 TCA9554、PCF85063、ES8311、
+          ES7210 的全部寄存器流量。I2C TOUCH 不受此项影响——它每 8 ms
+          轮询 CST816，固定留在 400 kHz。
+
+          100 kHz 是厂商自己的 ESP32-S3-Touch-LCD-1.85C Arduino 例程
+          （docs/ESP32-S3-Touch-LCD-1.85C-main/Arduino/examples/08_esp_sr
+          /08_esp_sr.ino:99 `Wire.begin(SDA, SCL)`，无第三参 → 默认
+          100 kHz）所用的速率，而那份例程在同一块板上能驱动 ES7210。
+
+          ⚠ 注意：这一项**不影响**探针的总线扫描。IDF v6.0.2 的
+          `i2c_master_probe()` 把 SCL 时序写死为 100 kHz
+          （components/esp_driver_i2c/i2c_master.c:1385
+          `i2c_hal_set_bus_timing(hal, 100000, ...)`），与总线/设备配置无关。
+          所以"扫描跑在 400 kHz 所以 ES7210 不应答"这个假设**从未成立**——
+          之前那次全总线扫描本来就是 100 kHz。此项只改变寄存器读写事务。
+
+    config PAPILLON_NEST_I2C_MAIN_FREQ_100K
+        bool "100 kHz (matches the vendor reference example)"
+
+    config PAPILLON_NEST_I2C_MAIN_FREQ_400K
+        bool "400 kHz (previous project default)"
+    endchoice
+
+    config PAPILLON_NEST_I2C_MAIN_FREQ_KHZ
+        int
+        default 100 if PAPILLON_NEST_I2C_MAIN_FREQ_100K
+        default 400 if PAPILLON_NEST_I2C_MAIN_FREQ_400K
+
     config PAPILLON_NEST_MIC_PROBE
         bool "Run the one-shot microphone hardware probe at boot (STEP 05 T01)"
         default y
