@@ -111,10 +111,31 @@ static const char *TAG = "mic_probe";
  * returns on the address ACK/NACK, so the timeout only matters on a wedged
  * bus - 20 ms bounds the worst case at ~2.2 s for the whole scan. */
 #define NEST_MIC_PROBE_I2C_TIMEOUT_MS 20
-#define NEST_MIC_PROBE_SCAN_FIRST     0x08
-#define NEST_MIC_PROBE_SCAN_LAST      0x77
-/* "  0xNN ACK  " per address, plus terminator, for the 112 addresses scanned. */
-#define NEST_MIC_PROBE_SCAN_LINE_MAX 1408
+/* The full 7-bit range, not the 0x08..0x77 the original plan used. That range
+ * misses 0x00-0x07, where several ADC/sensor parts live, and 0x78-0x7F - so a
+ * scan of it cannot support the sentence "this bus has three devices on it".
+ * Now that the range is complete, that sentence is one this code is entitled
+ * to make. */
+#define NEST_MIC_PROBE_SCAN_FIRST     0x00
+#define NEST_MIC_PROBE_SCAN_LAST      0x7F
+/* "  0xNN ACK  " per address, plus terminator, for the 128 addresses scanned. */
+#define NEST_MIC_PROBE_SCAN_LINE_MAX 1536
+
+/* Addresses that answer by definition and therefore prove nothing:
+ *   0x00 - general call, every device ACKs its own address byte
+ *   0x7F - reserved, seen on partial-address implementations
+ * A hit here is reported as "reserved", never counted as a device. */
+#define NEST_MIC_PROBE_RESERVED_LOW  0x00
+#define NEST_MIC_PROBE_RESERVED_HIGH 0x7F
+
+/* Unknown-address follow-up (added after the first field run turned up 0x6B,
+ * an address no project document accounts for). Read-only, and deliberately
+ * dumb: dump a register range rather than guess what the part is. */
+#define NEST_MIC_PROBE_UNKNOWN_ADDR      0x6B
+#define NEST_MIC_PROBE_NEIGHBOUR_FIRST   0x68
+#define NEST_MIC_PROBE_NEIGHBOUR_LAST    0x6E
+#define NEST_MIC_PROBE_DUMP_REG_FIRST    0x00
+#define NEST_MIC_PROBE_DUMP_REG_LAST     0x10
 
 /* Step 3/4/5 shape. */
 #define NEST_MIC_PROBE_SD_MEASURE_MS   300
@@ -296,54 +317,98 @@ static size_t probe_collect(i2s_chan_handle_t rx, probe_work_t *work, size_t fra
 }
 
 /* --------------------------------------------------------------------------
- * Step 0 - is the shared I2C bus alive?
+ * Step 0 - is the ES8311 there? (a report, NOT a gate)
  *
- * The cheapest question with the highest information value: everything after
- * this point, including the ES7210 register configuration T02 will do, runs
- * over I2C. No ACK here means none of the rest means anything, so this is a
- * hard stop rather than a warning.
+ * This used to be a hard stop, and that was wrong. It asked "does 0x18 ACK?"
+ * and concluded "the bus is dead" if not - but one silent device says nothing
+ * about the bus. Measured on the real board: 0x18 does not answer, while the
+ * PCF85063 at 0x51 on the very same bus reads and writes fine (nest_rtc.c
+ * restores the time from it every boot). The bus was alive the whole time; the
+ * playback codec was not answering on it.
+ *
+ * That mistake was expensive rather than cosmetic: gating here meant the full
+ * bus scan never ran, and the scan is the only step that can answer the
+ * question this whole probe exists to ask - "is the ES7210 on this bus?".
+ * The gate was standing in front of the only evidence.
+ *
+ * So 0x18 is now reported and nothing more. The bus's own connectivity verdict
+ * comes from Step 1, which has the evidence to support it: an address either
+ * answers or does not, across the whole range, with no single device's silence
+ * standing in for the whole bus.
  * -------------------------------------------------------------------------- */
-static bool step0_i2c_alive(void)
+static void step0_report_es8311(void)
 {
-    /* ES8311, the playback codec. Its address is the one number in this
-     * project confirmed from two independent directions (README hardware
-     * analysis and the vendor interface document), which is what makes it a
-     * usable canary. 7-bit, as nest_i2c always is. */
+    /* ES8311, the playback codec, 7-bit as nest_i2c always is. */
     const uint8_t es8311_addr_7bit = 0x18;
 
     const esp_err_t err =
         nest_i2c_probe(NEST_I2C_BUS_MAIN, es8311_addr_7bit, NEST_MIC_PROBE_I2C_TIMEOUT_MS);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "NO-GO-0: ES8311 0x%02X NACK (%s) - I2C MAIN bus dead, stop here",
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Step0: ES8311 0x%02X ACK", es8311_addr_7bit);
+    } else {
+        /* Diagnostic only. Whether the bus itself is alive is decided in
+         * Step 1, and if it is, this becomes a MUSIC-side finding. */
+        ESP_LOGI(TAG, "Step0: ES8311 0x%02X did not ACK (%s) - noted, continuing; this is a "
+                      "playback-codec question, not yet a verdict about the bus or the mic",
                  es8311_addr_7bit, esp_err_to_name(err));
-        ESP_LOGE(TAG, "         SDA=GPIO11 SCL=GPIO10 with internal pullups; check wiring "
-                      "before believing anything else this probe could say");
+    }
+}
+
+/* What Step 1 learned, so the verdict can tell "the bus is dead" apart from
+ * "the bus is fine, the ES7210 simply is not on it". Those are different
+ * failures with different owners, and collapsing them into one MIC_ABSENT
+ * line is what made the first field run unreadable.
+ *
+ * The bitmap is what lets a second scan be compared against the first rather
+ * than eyeballed. A single ACK can be a floating line, a marginal pull-up, or
+ * a device that answers only under some timing; two identical scans are the
+ * difference between "there is a part at 0x6B" and "something occasionally
+ * twitches". */
+typedef struct {
+    int      acks;       /* how many addresses answered, reserved ones excluded */
+    uint8_t  seen[16];   /* one bit per 7-bit address, 0x00..0x7F */
+    bool     es8311_acked;
+    bool     es7210_acked;
+    uint8_t  es7210_addr; /* valid only when es7210_acked */
+    uint8_t  unknown[NEST_MIC_PROBE_NEIGHBOUR_LAST - NEST_MIC_PROBE_NEIGHBOUR_FIRST + 1];
+    uint8_t  unknown_count;
+} scan_result_t;
+
+static bool scan_bit(const scan_result_t *r, uint8_t addr_7bit)
+{
+    if (addr_7bit >= NEST_MIC_PROBE_SCAN_LAST + 1u) {
         return false;
     }
-    ESP_LOGI(TAG, "Step0: ES8311 0x%02X ACK - I2C MAIN bus is alive", es8311_addr_7bit);
-    return true;
+    return (r->seen[addr_7bit >> 3] & (uint8_t)(1u << (addr_7bit & 7u))) != 0;
 }
 
 /* --------------------------------------------------------------------------
- * Step 1 - full bus scan
+ * Step 1 - full bus scan, and the real connectivity gate
  *
- * 7-bit 0x08..0x77 on MAIN. Deliberately a scan and not a single probe at the
- * address we hope for: the ES7210 address is the single most contested fact in
- * this plan (third-party sources say 0x40, the espressif/es7210 component
- * hard-codes 0x80, and 0x80 is the 8-bit form of 0x40 - see SS0.2 C3). A scan
- * settles it by observation instead of by argument, and it also turns up
- * anything else squatting near the codec.
+ * The whole 7-bit range 0x00..0x7F on MAIN. Deliberately a scan and not a
+ * single probe at the address we hope for: the ES7210 address is the single
+ * most contested fact in this plan (third-party sources say 0x40, the
+ * espressif/es7210 component hard-codes 0x80, and 0x80 is the 8-bit form of
+ * 0x40 - see SS0.2 C3). A scan settles it by observation instead of by
+ * argument, and it also turns up anything else squatting near the codec.
+ *
+ * Also records every address in 0x68..0x6E, because 0x6B answered on the first
+ * field run and no document in the project accounts for it. Those hits go into
+ * `unknown` and are reported as unclassified, with no guess attached.
+ *
+ * Returns false only when the entire range is silent, which is the one result
+ * that genuinely means "no I2C".
  * -------------------------------------------------------------------------- */
-static bool step1_scan(uint8_t *out_es7210_addr_7bit, char *line, size_t line_size)
+static bool step1_scan(scan_result_t *out, char *line, size_t line_size)
 {
     static const uint8_t k_es7210_candidates[] = {0x40, 0x41};
+    static const uint8_t k_es8311_addr_7bit = 0x18;
 
     size_t used = 0;
-    int acks = 0;
-    bool found = false;
-    uint8_t found_addr = 0;
+    scan_result_t r;
+    memset(&r, 0, sizeof(r));
 
-    if (line == NULL || line_size == 0) {
+    if (line == NULL || line_size == 0 || out == NULL) {
         return false;
     }
     line[0] = '\0';
@@ -354,7 +419,20 @@ static bool step1_scan(uint8_t *out_es7210_addr_7bit, char *line, size_t line_si
         if (err != ESP_OK) {
             continue;
         }
-        acks++;
+        r.seen[(uint8_t)addr >> 3] |= (uint8_t)(1u << ((uint8_t)addr & 7u));
+
+        /* 0x00 and 0x7F answer by definition; counting them would make the
+         * "N devices" figure wrong and hide real parts. */
+        if ((uint8_t)addr == NEST_MIC_PROBE_RESERVED_LOW ||
+            (uint8_t)addr == NEST_MIC_PROBE_RESERVED_HIGH) {
+            const int w = snprintf(line + used, line_size - used, "0x%02X(reserved)  ", addr);
+            if (w < 0 || (size_t)w >= line_size - used) {
+                break;
+            }
+            used += (size_t)w;
+            continue;
+        }
+        r.acks++;
         const int written = snprintf(line + used, line_size - used, "0x%02X ACK  ", addr);
         if (written < 0 || (size_t)written >= line_size - used) {
             ESP_LOGW(TAG, "scan line truncated at 0x%02X; addresses above are not listed",
@@ -362,29 +440,241 @@ static bool step1_scan(uint8_t *out_es7210_addr_7bit, char *line, size_t line_si
             break;
         }
         used += (size_t)written;
+        if ((uint8_t)addr == k_es8311_addr_7bit) {
+            r.es8311_acked = true;
+        }
         for (size_t i = 0; i < sizeof(k_es7210_candidates) / sizeof(k_es7210_candidates[0]); ++i) {
-            if (k_es7210_candidates[i] == (uint8_t)addr && !found) {
-                found = true;
-                found_addr = (uint8_t)addr;
+            if (k_es7210_candidates[i] == (uint8_t)addr && !r.es7210_acked) {
+                r.es7210_acked = true;
+                r.es7210_addr = (uint8_t)addr;
+            }
+        }
+        if ((uint8_t)addr >= NEST_MIC_PROBE_NEIGHBOUR_FIRST &&
+            (uint8_t)addr <= NEST_MIC_PROBE_NEIGHBOUR_LAST) {
+            const size_t slot = sizeof(r.unknown) / sizeof(r.unknown[0]);
+            if (r.unknown_count < slot) {
+                r.unknown[r.unknown_count++] = (uint8_t)addr;
             }
         }
     }
 
-    ESP_LOGI(TAG, "I2C MAIN scan 0x%02X-0x%02X (7-bit): %s", NEST_MIC_PROBE_SCAN_FIRST,
-             NEST_MIC_PROBE_SCAN_LAST, acks > 0 ? line : "(no ACK at any address)");
-    ESP_LOGI(TAG, "scan: %d address(es) ACKed; 0x18=ES8311 0x20=TCA9554 0x51=PCF85063 "
-                  "are the project's known residents",
-             acks);
+    ESP_LOGI(TAG, "I2C MAIN scan 0x%02X-0x%02X (7-bit, complete range): %s",
+             NEST_MIC_PROBE_SCAN_FIRST, NEST_MIC_PROBE_SCAN_LAST,
+             r.acks > 0 ? line : "(no ACK at any address)");
+    ESP_LOGI(TAG, "scan: %d device address(es) ACKed (reserved 0x%02X/0x%02X excluded); "
+                  "0x18=ES8311 0x20=TCA9554 0x51=PCF85063 are the project's known residents",
+             r.acks, NEST_MIC_PROBE_RESERVED_LOW, NEST_MIC_PROBE_RESERVED_HIGH);
 
-    if (!found) {
-        ESP_LOGE(TAG, "NO-GO-A: ES7210 not found on I2C (tried 0x40/0x41 7-bit) - stop");
-        ESP_LOGE(TAG, "         no write in this probe can change that; it is a hardware "
-                      "answer (not fitted / CE pin pulled differently / different part)");
+    if (r.acks == 0) {
+        ESP_LOGE(TAG, "NO-GO-0: NO device ACKed anywhere on I2C MAIN (0x%02X..0x%02X) - the bus "
+                      "itself is dead",
+                 NEST_MIC_PROBE_SCAN_FIRST, NEST_MIC_PROBE_SCAN_LAST);
+        ESP_LOGE(TAG, "         nothing on this bus can be trusted, including any statement "
+                      "about the microphone");
+        ESP_LOGE(TAG, "         SDA=GPIO11 SCL=GPIO10 with internal pullups enabled - check "
+                      "wiring and pull-ups first");
+        *out = r;
         return false;
     }
-    ESP_LOGI(TAG, "ES7210 present at 0x%02X (7-bit)", found_addr);
-    *out_es7210_addr_7bit = found_addr;
+
+    if (!r.es8311_acked) {
+        /* Kept as one self-contained line on purpose: this is the evidence the
+         * MUSIC side needs, and it should be quotable without surrounding
+         * context. It is NOT a RHYTHM finding - the playback codec answering is
+         * a different subsystem's problem. */
+        ESP_LOGW(TAG, "0x%02X (ES8311 playback codec) did not ACK although %d other device(s) "
+                      "did - the bus is alive, ES8311 specifically is absent or misaddressed. "
+                      "This is a MUSIC-side finding, not a RHYTHM one.",
+                 k_es8311_addr_7bit, r.acks);
+    }
+    if (!r.es7210_acked) {
+        ESP_LOGE(TAG, "NO-GO-A: ES7210 not found on I2C (tried 0x40/0x41 7-bit) while %d other "
+                      "device(s) answered - the bus works, this part is not on it",
+                 r.acks);
+        ESP_LOGE(TAG, "         no write in this probe can change that; it is a hardware "
+                      "answer (not fitted / CE pin pulled differently / different part)");
+        *out = r;
+        return false;
+    }
+
+    ESP_LOGI(TAG, "ES7210 present at 0x%02X (7-bit)", r.es7210_addr);
+    *out = r;
     return true;
+}
+
+/* --------------------------------------------------------------------------
+ * Repeat the scan, then say whether the two agree.
+ *
+ * The point is not to sample more devices; it is to tell a real part from a
+ * line that twitches. 0x6B ACKed once, and one ACK is indistinguishable from a
+ * floating line with a weak pull-up, from a marginal clock stretch, or from a
+ * genuine device that was mid-conversion. Two identical scans is the cheapest
+ * evidence that separates those, and it is the minimum before any of this is
+ * allowed into a report as a fact.
+ *
+ * A mismatch is reported per address. That is the interesting case: it means
+ * something on the bus is not behaving like a well-behaved I2C device, and
+ * that is worth more than either answer alone.
+ * -------------------------------------------------------------------------- */
+static void rescan_and_compare(const scan_result_t *first, probe_work_t *work)
+{
+    /* Reuses the workspace line buffer rather than declaring one here. A second
+     * 1.5 KB array on the stack is what turned this into a boot loop once: the
+     * caller is app_main, whose stack is 3584 bytes (CONFIG_ESP_MAIN_TASK_STACK_SIZE),
+     * and blowing it resets the board before a single line of the second scan
+     * is printed. Anything large in this module lives in `work` for exactly
+     * this reason. */
+    scan_result_t second;
+    /* step1_scan() returns false for "no ES7210", not for "no devices", so its
+     * result says nothing about whether the bus answered. Only `second.acks`
+     * does - reporting the bool here claimed the second pass found nothing even
+     * when it had found exactly the same four devices, directly contradicting
+     * the IDENTICAL line printed after it. */
+    (void)step1_scan(&second, work->scan_line, sizeof(work->scan_line));
+    ESP_LOGI(TAG, "rescan: pass 2 saw %d device address(es) (pass 1 saw %d)", second.acks,
+             first->acks);
+
+    if (memcmp(first->seen, second.seen, sizeof(first->seen)) == 0) {
+        ESP_LOGI(TAG, "rescan: pass 1 and pass 2 are IDENTICAL across 0x%02X-0x%02X - every ACK "
+                      "is reproducible, not a one-off",
+                 NEST_MIC_PROBE_SCAN_FIRST, NEST_MIC_PROBE_SCAN_LAST);
+        return;
+    }
+
+    bool reported = false;
+    for (int addr = NEST_MIC_PROBE_SCAN_FIRST; addr <= NEST_MIC_PROBE_SCAN_LAST; ++addr) {
+        const bool a = scan_bit(first, (uint8_t)addr);
+        const bool b = scan_bit(&second, (uint8_t)addr);
+        if (a == b) {
+            continue;
+        }
+        reported = true;
+        ESP_LOGW(TAG, "rescan: 0x%02X is UNSTABLE - pass 1 %s, pass 2 %s. A device that only "
+                      "sometimes ACKs is not a device we can configure; treat it as absent.",
+                 addr, a ? "ACKed" : "did not ACK", b ? "ACKed" : "did not ACK");
+    }
+    if (!reported) {
+        ESP_LOGW(TAG, "rescan: results differ but no single address flipped - treating the "
+                      "device set as unstable overall");
+    }
+}
+
+/* --------------------------------------------------------------------------
+ * Register dump for an address nobody can name
+ *
+ * Read-only, and it deliberately does not interpret what comes back. The first
+ * field run found 0x6B answering with no project document accounting for it,
+ * and the temptation with an unexplained device is to pattern-match it
+ * against a datasheet and announce what it is. That inference is how this
+ * project already got one wrong (a flat-PDF-text match mistook a normal 4-pin
+ * part for something else entirely), so the register values are printed raw
+ * and the identity is left open.
+ *
+ * The one thing this does classify is whether the read is worth anything at
+ * all. All-0xFF means the device is holding SDA high or not driving it - the
+ * address ACKed but the data is not coming from a real register bank. All-0x00
+ * means the same in the other direction. Neither is a device identification,
+ * and both are called out so nobody later mistakes them for one.
+ * -------------------------------------------------------------------------- */
+static void dump_unknown_registers(uint8_t addr_7bit)
+{
+    ESP_LOGI(TAG, "identify 0x%02X: reading registers 0x%02X..0x%02X (read-only, unclassified)",
+             addr_7bit, NEST_MIC_PROBE_DUMP_REG_FIRST, NEST_MIC_PROBE_DUMP_REG_LAST);
+
+    int all_ff = 0;
+    int all_00 = 0;
+    int distinct = 0;
+    int readable = 0;
+    uint8_t prev = 0;
+    bool have_prev = false;
+
+    for (int reg = NEST_MIC_PROBE_DUMP_REG_FIRST; reg <= NEST_MIC_PROBE_DUMP_REG_LAST; ++reg) {
+        uint8_t v = 0;
+        const esp_err_t err =
+            nest_i2c_read_reg(NEST_I2C_BUS_MAIN, addr_7bit, (uint8_t)reg, &v, 1);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "  0x%02X: read failed (%s)", (uint8_t)reg, esp_err_to_name(err));
+            continue;
+        }
+        readable++;
+        all_ff += (v == 0xFF) ? 1 : 0;
+        all_00 += (v == 0x00) ? 1 : 0;
+        if (have_prev && v != prev) {
+            distinct++;
+        }
+        prev = v;
+        have_prev = true;
+        ESP_LOGI(TAG, "  0x%02X: 0x%02X", (uint8_t)reg, v);
+    }
+
+    const int span = NEST_MIC_PROBE_DUMP_REG_LAST - NEST_MIC_PROBE_DUMP_REG_FIRST + 1;
+    if (readable == 0) {
+        ESP_LOGW(TAG, "identify 0x%02X: the address ACKed but not one register read succeeded - "
+                      "the ACK is not backed by readable data, so this is very likely a "
+                      "phantom ACK rather than a device",
+                 addr_7bit);
+        return;
+    }
+    if (all_ff == readable) {
+        ESP_LOGW(TAG, "identify 0x%02X: every readable register is 0xFF - the data line is held "
+                      "high / not driven. NOT a valid device reading. The address ACK is real "
+                      "but the registers are not",
+                 addr_7bit);
+        return;
+    }
+    if (all_00 == readable) {
+        ESP_LOGW(TAG, "identify 0x%02X: every readable register is 0x00 - the bus reads as "
+                      "nothing present. NOT a valid device reading",
+                 addr_7bit);
+        return;
+    }
+    ESP_LOGI(TAG, "identify 0x%02X: %d/%d registers readable, %d distinct value change(s), "
+                  "%d x 0xFF, %d x 0x00 - the bank returns varied data, so a real register bank "
+                  "is behind this address. Its identity is NOT established by this probe",
+             addr_7bit, readable, span, distinct, all_ff, all_00);
+    ESP_LOGI(TAG, "identify 0x%02X: no datasheet in this project matches, and matching a "
+                  "flattened PDF netlist against a part number has already produced one wrong "
+                  "answer here - identify it by reading the CE/address pins, not from this log",
+             addr_7bit);
+}
+
+/* Walk 0x68..0x6E so a single part can be told from a contiguous block. A lone
+ * hit reads as one device; a run of hits usually means either a bank of
+ * identical parts or an address-range artefact, and those call for different
+ * follow-ups. */
+static void probe_neighbourhood(const scan_result_t *scan)
+{
+    ESP_LOGI(TAG, "neighbourhood 0x%02X-0x%02X:", NEST_MIC_PROBE_NEIGHBOUR_FIRST,
+             NEST_MIC_PROBE_NEIGHBOUR_LAST);
+    for (int addr = NEST_MIC_PROBE_NEIGHBOUR_FIRST; addr <= NEST_MIC_PROBE_NEIGHBOUR_LAST; ++addr) {
+        const bool in_scan = scan_bit(scan, (uint8_t)addr);
+        ESP_LOGI(TAG, "  0x%02X: %s", addr, in_scan ? "ACK" : "no ACK");
+    }
+    if (scan->unknown_count == 1) {
+        ESP_LOGI(TAG, "neighbourhood: exactly one address ACKed in this window (0x%02X) - "
+                      "consistent with a single device, not a bank",
+                 scan->unknown[0]);
+    } else if (scan->unknown_count > 1) {
+        ESP_LOGI(TAG, "neighbourhood: %d addresses ACKed in this window - either several parts "
+                      "or an addressing artefact; do not assume they are the same device",
+                 scan->unknown_count);
+    } else {
+        ESP_LOGI(TAG, "neighbourhood: nothing ACKed in this window");
+    }
+}
+
+/* The whole follow-up, run only when the scan turned up an address the project
+ * cannot account for. It is diagnostic-only and read-only, and it changes no
+ * verdict - it exists to hand MUSIC a line worth quoting. */
+static void investigate_unknown_addresses(const scan_result_t *scan)
+{
+    probe_neighbourhood(scan);
+    if (scan->unknown_count == 0) {
+        ESP_LOGI(TAG, "identify: nothing in 0x%02X-0x%02X to investigate",
+                 NEST_MIC_PROBE_NEIGHBOUR_FIRST, NEST_MIC_PROBE_NEIGHBOUR_LAST);
+        return;
+    }
+    dump_unknown_registers(NEST_MIC_PROBE_UNKNOWN_ADDR);
 }
 
 /* --------------------------------------------------------------------------
@@ -744,17 +1034,41 @@ void nest_mic_probe_run(void)
         return;
     }
 
-    uint8_t es7210_addr_7bit = 0;
-    if (!step0_i2c_alive()) {
-        ESP_LOGE(TAG, "VERDICT: MIC_ABSENT - no I2C, so the microphone was never asked");
+    scan_result_t scan;
+    memset(&scan, 0, sizeof(scan));
+    step0_report_es8311();
+    if (!step1_scan(&scan, work->scan_line, sizeof(work->scan_line))) {
+        /* Both of these used to be one line, and the first field run proved
+         * why that was a mistake: it printed "no I2C" about a bus that was
+         * demonstrably working. The two failures below have nothing in common
+         * except that neither one is about a microphone. */
+        if (scan.acks == 0) {
+            ESP_LOGE(TAG, "VERDICT: MIC_ABSENT(INCONCLUSIVE) - the I2C MAIN bus is dead "
+                          "(0 devices ACKed), so no statement about the microphone is possible");
+        } else {
+            ESP_LOGE(TAG, "VERDICT: MIC_ABSENT - the I2C MAIN bus is alive (%d device(s) ACKed) "
+                          "but no ES7210 answers at 0x40/0x41; this part is not on the bus",
+                     scan.acks);
+        }
+        /* The unresolved address is investigated even on the way out. The
+         * early return is about the microphone, and it is the wrong moment to
+         * skip the one clue that might explain the playback codec too.
+         *
+         * The repeat scan runs here rather than on the success path because
+         * this IS the interesting path: the ES7210 is missing, so the open
+         * question is what else is on the bus. When the ES7210 is found, the
+         * register reads in Step 2 are worth more than a second scan. */
+        rescan_and_compare(&scan, work);
+        investigate_unknown_addresses(&scan);
+        if (!scan.es8311_acked) {
+            ESP_LOGI(TAG, "note: the microphone verdict above and the playback-codec finding are "
+                          "SEPARATE problems. The microphones being soldered on does not imply "
+                          "the ADC chip is on the bus");
+        }
         heap_caps_free(work);
         return;
     }
-    if (!step1_scan(&es7210_addr_7bit, work->scan_line, sizeof(work->scan_line))) {
-        ESP_LOGE(TAG, "VERDICT: MIC_ABSENT - no ES7210 on the bus");
-        heap_caps_free(work);
-        return;
-    }
+    const uint8_t es7210_addr_7bit = scan.es7210_addr;
     step2_read_registers(es7210_addr_7bit);
 
     /* RX-only channel on whichever port is free. No TX handle is requested at

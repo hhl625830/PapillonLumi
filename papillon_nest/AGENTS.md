@@ -207,6 +207,11 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
 - 静态分配优先。**RTOS 任务启动后不再 malloc**；需要缓冲则在初始化期用
   `heap_caps_malloc` 一次性分配并持有。
 - 栈大小要算，不要猜；上线前用 `uxTaskGetStackHighWaterMark()` 校核。
+- ⛔ **`app_main()` 调用链上禁止任何 KB 级局部数组**（`CONFIG_ESP_MAIN_TASK_STACK_SIZE=3584`，
+  单位是**字节**）。2026-10-03 实测：`nest_mic_probe` 里一个 `char line[1536]` 的局部数组
+  就把板子打进重启循环，探针一段输出都打不出来。同一个文件里已经因为"要把 3.4 KB 工作区
+  挪上堆"而写过正确注释，转头又在同一文件里犯了同一个错 —— **凡超过几百字节的缓冲一律
+  `heap_caps_malloc`，在初始化期分配一次并持有。**
 - **禁止无超时阻塞**：不用 `portMAX_DELAY`，等锁/等队列一律给明确超时
   （现有代码统一 500ms）。卡死的任务往往表现为"没反应"，最难定位。
 - 所有 ESP-IDF API 返回值必须检查（`esp_err_t`）。
