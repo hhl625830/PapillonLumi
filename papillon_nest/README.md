@@ -27,7 +27,8 @@
 | 模拟 3.3V 降压 | **MP1605GTF-Z** (U13) | 同参数，输出 **A3V3**（供音频/模拟电路） |
 | 电池管理 | Q1/Q2 DMP2066LSN | P-MOSFET 电源开关，`BAT_OUT`，SW1（拨动）总开关 |
 | 电池电压检测 | R2 200K / R11 100K | 分压 → `BAT_ADC`（量程适配 GPIO8 ADC 输入） |
-| 麦克风偏置 LDO | U7 / U11 | 产生 `ADC_MICBIAS12`，供 MEMS 麦克风模拟域 |
+| 模拟 MEMS 麦克风 | **U7 / U11** | 4 脚封装 `VDD / GND / GND / OUT`；由 U12(ES7210) pin24 `MICBIAS12` 偏置供电。U11 → MIC1，U7 → MIC2 |
+| ⚠️ 旧记载更正 | — | 本表原记「麦克风偏置 LDO U7/U11，产生 `ADC_MICBIAS12`」，**有误**：`ADC_MICBIAS12` net 的成员为 `U12.pin24`(MICBIAS12, 偏置源) + `U7.pin1` + `U11.pin1`，即 U7/U11 是**受偏置方**而非产生方。证据与推论见 `docs/PLAN/STEP05_rhythm_chain_2026-10-03.md` §2.1 |
 | 充电/状态 LED | LED1（绿）/ LED2（红） | 贴片 0602 侧发光 |
 
 ---
