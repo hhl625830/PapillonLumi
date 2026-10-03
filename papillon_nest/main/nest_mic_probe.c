@@ -492,16 +492,24 @@ static bool step1_scan(scan_result_t *out, char *line, size_t line_size)
          * context. It is NOT a RHYTHM finding - the playback codec answering is
          * a different subsystem's problem. */
         ESP_LOGW(TAG, "0x%02X (ES8311 playback codec) did not ACK although %d other device(s) "
-                      "did - the bus is alive, ES8311 specifically is absent or misaddressed. "
+                      "did - the bus is alive, ES8311 specifically does not answer. Its address "
+                      "is not in doubt: CE is grounded, which the vendor header pins to 0x18. "
                       "This is a MUSIC-side finding, not a RHYTHM one.",
                  k_es8311_addr_7bit, r.acks);
     }
     if (!r.es7210_acked) {
-        ESP_LOGE(TAG, "NO-GO-A: ES7210 not found on I2C (tried 0x40/0x41 7-bit) while %d other "
-                      "device(s) answered - the bus works, this part is not on it",
+        ESP_LOGE(TAG, "NO-GO-A: ES7210 gave no probe ACK at 0x40/0x41 (7-bit) while %d other "
+                      "device(s) answered",
                  r.acks);
-        ESP_LOGE(TAG, "         no write in this probe can change that; it is a hardware "
-                      "answer (not fitted / CE pin pulled differently / different part)");
+        /* Deliberately does NOT say "not on this bus". The ES7210 is on IO11/IO10
+         * - the schematic net-label group and the vendor's own 08_esp_sr example
+         * agree (see STEP05_rhythm_chain SS11.7.1). "No ACK" is a measurement;
+         * "not fitted" is a conclusion, and the hardware survey of 2026-10-04
+         * (3.3 V on the supply pins, CDATA/CCLK continuity to IO11/IO10,
+         * AD0/AD1 grounded => 0x40) leaves that conclusion unsupported.
+         * Step 1b is what decides between them. */
+        ESP_LOGE(TAG, "         the bus works and the part IS on it - it does not answer. "
+                      "See Step 1b for a full-transaction read at the same address");
         *out = r;
         return false;
     }
@@ -509,6 +517,81 @@ static bool step1_scan(scan_result_t *out, char *line, size_t line_size)
     ESP_LOGI(TAG, "ES7210 present at 0x%02X (7-bit)", r.es7210_addr);
     *out = r;
     return true;
+}
+
+/* --------------------------------------------------------------------------
+ * Step 1b - ask the addresses the scan wrote off, with a FULL transaction
+ *
+ * Why this step exists, and why it was missing until 2026-10-04
+ * -------------------------------------------------------------
+ * nest_i2c_probe() -> i2c_master_probe() sends START + address + STOP and looks
+ * for nothing but an ACK bit. nest_i2c_read_reg() runs a whole transaction:
+ * address, register byte, repeated start, read. Those are two different
+ * questions, and a device that ignores the first can still answer the second -
+ * some parts only respond once they have seen a register byte.
+ *
+ * Until now the probe never asked the second question: step1_scan() returns
+ * false on "no ACK at 0x40", and everything downstream - including
+ * step2_read_registers() - lives on the success path. So the moment the scan
+ * said no, the one discriminator that could still tell "not fitted" from
+ * "does not answer a bare probe" was skipped.
+ *
+ * That stopped being academic on 2026-10-04, after the hardware was measured
+ * green one item at a time: A3V3 3.31 V, codec supply pins 3.3 V, CDATA/CCLK
+ * continuity to IO11/IO10, CE grounded => 0x18, AD0/AD1 grounded => 0x40, bus
+ * proven alive by 0x51, scan already at 100 kHz. Every configuration-layer
+ * explanation was gone and the parts still did not answer. What was left
+ * untested was the transaction shape, so this step tests it.
+ * -------------------------------------------------------------------------- */
+static void step1b_try_address(uint8_t addr_7bit, const char *name, const uint8_t *regs,
+                               size_t reg_count)
+{
+    bool any_ok = false;
+
+    for (size_t i = 0; i < reg_count; ++i) {
+        uint8_t v = 0;
+        const esp_err_t err = nest_i2c_read_reg(NEST_I2C_BUS_MAIN, addr_7bit, regs[i], &v, 1);
+        if (err == ESP_OK) {
+            any_ok = true;
+            ESP_LOGW(TAG, "  0x%02X %s reg 0x%02X = 0x%02X   <-- ANSWERED A FULL TRANSACTION "
+                          "AFTER GIVING NO PROBE ACK",
+                     addr_7bit, name, regs[i], v);
+        } else {
+            ESP_LOGI(TAG, "  0x%02X %s reg 0x%02X: %s", addr_7bit, name, regs[i],
+                     esp_err_to_name(err));
+        }
+    }
+
+    if (any_ok) {
+        ESP_LOGW(TAG, "  0x%02X %s: a full transaction WORKS. i2c_master_probe() (START+addr+STOP "
+                      "only) is the wrong test for this part - drive it through nest_i2c_read_reg() "
+                      "and treat the scan's silence as a probe limitation, not as an absent chip.",
+                 addr_7bit, name);
+    } else {
+        ESP_LOGI(TAG, "  0x%02X %s: no response to a full transaction either - electrically not "
+                      "talking on this bus",
+                 addr_7bit, name);
+    }
+}
+
+static void step1b_read_attempt(const scan_result_t *scan)
+{
+    static const uint8_t k_es8311_regs[] = {0x00, 0x01, 0xFD, 0xFE};
+    static const uint8_t k_es7210_regs[] = {0x00, 0x3D, 0x3E, 0x3F};
+
+    ESP_LOGI(TAG, "Step1b: full-transaction reads at the addresses the scan reported absent");
+    ESP_LOGI(TAG, "        (probe = START+addr+STOP; a register read is a different question)");
+
+    if (!scan->es8311_acked) {
+        step1b_try_address(0x18, "ES8311", k_es8311_regs,
+                           sizeof(k_es8311_regs) / sizeof(k_es8311_regs[0]));
+    }
+    if (!scan->es7210_acked) {
+        step1b_try_address(0x40, "ES7210", k_es7210_regs,
+                           sizeof(k_es7210_regs) / sizeof(k_es7210_regs[0]));
+        step1b_try_address(0x41, "ES7210 alt(AD0=1)", k_es7210_regs,
+                           sizeof(k_es7210_regs) / sizeof(k_es7210_regs[0]));
+    }
 }
 
 /* --------------------------------------------------------------------------
@@ -1067,6 +1150,11 @@ void nest_mic_probe_run(void)
          * this IS the interesting path: the ES7210 is missing, so the open
          * question is what else is on the bus. When the ES7210 is found, the
          * register reads in Step 2 are worth more than a second scan. */
+        /* Runs before the rescan on purpose: the scan already said "no ACK",
+         * and repeating it can only confirm that. A full register transaction
+         * is the one question the scan does not ask, so ask it first - if it
+         * answers, the rescan is no longer the interesting result. */
+        step1b_read_attempt(&scan);
         rescan_and_compare(&scan, work);
         investigate_unknown_addresses(&scan);
         if (!scan.es8311_acked) {
