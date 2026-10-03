@@ -41,6 +41,11 @@ papillon-wing.zip
 .assets_backup/
 assets_planet_backup/
 
+# Vendor reference package: 235 MB of Waveshare Arduino/ESP-IDF demos, kept
+# locally because we cite its pin defines (08_esp_sr.ino) and schematics.
+# Not committed - too large, and it is third-party code we do not maintain.
+papillon_nest/docs/ESP32-S3-Touch-LCD-1.85C-main/
+
 # Hardware vendor libraries and 3D/mechanical assets are archived outside Git.
 Hardware/Library/
 Hardware/PCB/3d/

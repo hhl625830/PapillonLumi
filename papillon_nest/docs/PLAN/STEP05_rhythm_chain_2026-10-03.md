@@ -1173,3 +1173,160 @@ graph TD
 - ❌ slot 0 假设 —— **未用真实交织波形验证**（T10 §5 已声明）
 - ❌ `nest_beat` 阈值在真实录音上的表现 —— 全部是合成信号初值
 - ❌ 方案 A / 方案 B 在真机上的电气行为（IO47 争用）—— 需逻辑分析仪确认
+
+---
+
+## 十一、2026-10-03 夜 · 厂商样例对齐与两项实测发现（增量）
+
+> 增量章节。来源三类：厂商同板型 Arduino 例程（一手代码）、正机原理图 PDF（文本层）、
+> IDF v6.0.2 源码。**凡未实测的一律标「待实测」。**
+
+### 11.1 ⭐ IO47 方向：官方样例与原理图网名相反，与本项目代码一致
+
+厂商包 `docs/ESP32-S3-Touch-LCD-1.85C-main/Arduino/examples/` 两份**用途相反**的例程，
+引脚定义**完全一致**：
+
+| 文件 | 行 | 定义 |
+|---|---|---|
+| `08_esp_sr/08_esp_sr.ino`（录音，ES7210） | `:12` | `#define I2S_PIN_DIN GPIO_NUM_39` |
+| 同上 | `:13` | `#define I2S_PIN_DOUT GPIO_NUM_47` |
+| `03_audio_out_no_tf/03_audio_out_no_tf.ino`（播放，ES8311） | `:10` | `#define I2S_DOUT_PIN GPIO_NUM_47` |
+| 同上 | `:11` | `#define I2S_DIN_PIN GPIO_NUM_39` |
+
+⇒ **IO47 = DOUT（播放，去 ES8311 CDATA）；IO39 = DIN（录音，来自 ES7210 SDOUT1）。**
+
+与项目现状对照：
+
+- ✅ 与 `main/nest_audio.c:33` `NEST_AUDIO_I2S_DOUT GPIO_NUM_47` 一致
+- ✅ 与 `main/nest_audio.c:39` `NEST_AUDIO_I2S_DIN GPIO_NUM_39` 一致
+- ❌ 与原理图网名 `NLI2S0DIN NLIO47` 相反
+- ❌ 与 `README.md:96`（把 IO47 标为"数据输入"）相反
+
+**⚠ 两条必须一起看的限定**
+
+1. **这是强证据，不是实测裁定。** 它证明"厂商自己的固件把 IO47 当 DOUT 用"，
+   不证明"原理图网名错了"。两者都可能是真的（比如网名沿用了 ESP32 侧命名）。
+   **A6-1（播一首歌听有没有声）才是裁定动作**，本节只是把证据摆平。
+2. **§7.1 文件变更总表里「T02：…删除 `.din=IO39` 的误配（`nest_audio.c:39`、`:416`）」
+   这条指令是错的，应予撤销。** IO39 正是官方例程的 DIN。
+   按原指令删掉，等于把录音数据线接到错误引脚上。
+
+**对 M-7（IO47 方向三方打架）的处置建议**：以官方例程为准，
+`README.md:96` 与原理图网名列为"待 A6-1 复验的反向证据"，不再作为开工阻塞。
+
+### 11.2 ⭐ `i2c_master_probe()` 把速率写死 100 kHz —— "400 kHz 假设"从未成立
+
+IDF v6.0.2（`IDF_PATH` 由 `../scripts/_idf_env.sh:43` 钉死）：
+
+```
+components/esp_driver_i2c/i2c_master.c:1385
+    i2c_hal_set_bus_timing(hal, 100000, bus_handle->base->clk_src, ...);
+//  I2C probe does not have i2c device module. So set the clock parameter independently
+```
+
+`nest_i2c_probe()`（`nest_i2c.c:187`）直接转调它，**不经过任何 device config**。
+⇒ **T01 那次全总线扫描（0x00–0x7F）本来就是跑在 100 kHz** —— 与官方例程
+`Wire.begin(SDA, SCL)` 的默认速率**完全相同**。
+
+**结论：`NEST_I2C_FREQ_HZ 400000` 不是 ES7210 不应答的原因。** 该假设（今天下午
+"最可能原因"排序第 1）**已证伪**，不必再排期验证。
+
+已落地（`e82de9f`）：
+- `CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ`，默认 **100 kHz**（对齐厂商例程）
+- **TOUCH 固定 400 kHz**（8 ms 轮询 CST816，降到 100 kHz 会吃掉轮询预算）
+- `nest_lcd.c:47` 那份重复的 `NEST_I2C_FREQ_HZ 400000` 已删除，改走
+  `nest_i2c_bus_speed_hz()` —— 它原本让 TCA9554 绕过总线速率设置
+- `nest_mic_probe.c` 每次扫描都打一行「scan ran at 100 kHz regardless of Kconfig」，
+  防止后来者重复这个假设
+
+⚠ 此项**只改寄存器事务速率**，不改变扫描速率（扫描恒 100 kHz）。
+所以它对"ES7210 不应答"这个问题的**判别力是零**，别把它当成修复。
+
+**ES7210 仍不应答，剩下未排除的假设（按可查性排序）**
+1. `CE` / 复位脚挂在 TCA9554 的 EXIO2–EXIO7 上，而全项目对 EXIO2–7 **零驱动**
+   （`nest_lcd.c` 只用了 `EXIO_TOUCH_RST=BIT(0)` 与 `EXIO_LCD_RST=BIT(1)`）。
+   若如此，"不应答"是**固件漏使能**而非"器件没贴" —— 两者处置完全不同。
+   ⇒ **第一步是查原理图确认 CE 脚接法，不是改代码。**
+2. 数字电源轨（VDDP/VDDD）上电时序 —— 2.87 V 偏置只证明模拟侧（VDDM/VDDA）活着
+3. 焊接/器件本身
+
+### 11.3 ⭐ PRD A3-4 的 0.230 基线是测试产物，不是算法性质
+
+PRD `STEP05_rhythm_prd_increment_2026-10-03.md` A3-4 写：
+「抖动 ±60 ms 输入：`confidence < 0.5`（宿主单测基线 0.230，`T10_beat_algorithm_2026-10-02.md:94`）」
+
+**该基线不可复现，原因在测试源本身。**
+
+`scripts/test_nest_beat.c:196-204`（`src_clicks`）先加抖动、再做块内范围检查：
+
+```c
+const int64_t at   = (int64_t)(k * c->period_samples) + jitter;
+const int64_t rel  = at - (int64_t)start;
+if (rel < 0 || rel >= (int64_t)frames) { continue; }   // ← 抖动出块的 click 被丢弃
+```
+
+抖动 ±960 samples、块长 160 samples ⇒ **绝大多数 click 被丢弃**。
+实测输出：`jitter: confidence 0.230, onsets 7`，而 12 s @120 BPM 应放 **24** 个 click。
+⇒ 那个"抖动序列"实际是**抽稀序列**（7/24），间隔被拉成大而不规则的 gap，
+CV 自然很高。**它不是 ±60 ms 抖动。**
+
+用不丢 click 的合成源重测（`nest_beat_synth`，抖动挂在理想栅格上不漂移）：
+
+| jitter | 实测间隔 sd | CV | confidence | bpm |
+|---|---|---|---|---|
+| ±0 ms | 0 ms | 0.000 | 0.986 | 120.0 |
+| ±30 ms | — | — | 0.954 | 118.8 |
+| ±60 ms | 44.9 ms | 0.090 | **0.922** | 116.5 |
+| ±120 ms | — | — | 0.840 | 116.5 |
+| ±240 ms | — | — | 0.765 | 92.3 |
+
+**为什么 < 0.5 不可能达到**：`nest_beat.c:326` 定义 `consistency = 1 - (sd / mean)`。
+CV 0.090 ⇒ 0.91，与实测吻合。要掉到 0.5 以下需要 **CV > 0.5**，
+即 500 ms 的拍子上 sd > 250 ms —— 那不是"±60 ms"，那是半拍的散架。
+
+⇒ **A3-4 的绝对阈值需要重切**，二选一：
+- **(a) 改判据（推荐）**：改成"±60 ms 的 confidence 必须显著低于节拍器"，
+  例如 `< steady − 0.05`；绝对值交给 ±240 ms 档（实测 0.765，仍 > 0.5，故阈值建议定 0.85）
+- **(b) 改公式**：把 `consistency` 换成 `1 − CV/k`（k≈0.2），让 ±60 ms 落在 0.5 附近。
+  ⚠ 这会同时压低所有场景的 confidence，**A3-2 的 ≥0.6 需一并复校**，不是单边改动
+
+**未动既有 63-check 基线**：`scripts/test_nest_beat.c` 是 A6-2 的门禁项，
+修它的抖动源会让它自己的 `< 0.5` 断言失败（0.230 → ~0.92），
+属**判据变更**而非 bug 修复，**须先拍板 (a)/(b)**。此处只登记，不擅自改。
+
+### 11.4 官方 ESP-SR 例程与本项目配置逐项对齐（供 T02 手写 ES7210 序列用）
+
+`08_esp_sr.ino:9-21` 与 `:74-92`：
+
+| 项 | 官方值 | 本项目目标 | 一致? |
+|---|---|---|---|
+| I2C SDA / SCL | IO11 / IO10 | 同 | ✅ |
+| `ES7210_I2C_ADDR` | `0x40` | 扫描 0x40–0x43 | ✅ |
+| `ES7210_SAMPLE_RATE` | `16000` | 16 kHz | ✅ |
+| `ES7210_MCLK_MULTIPLE` | `256` | MCLK = 256·fs | ✅ |
+| `ES7210_BIT_WIDTH` | `16B` | 16 bit | ✅ |
+| `ES7210_I2S_FORMAT` | `I2S_FMT_I2S`（Standard） | H2 选型 Standard | ✅ |
+| `ES7210_MIC_BIAS` | `2V87` | 实测偏置 2–3 V | ✅ |
+| `ES7210_MIC_GAIN` | `36DB` | 待定 | — |
+| `ES7210_ADC_VOLUME` | `40` | 待定 | — |
+| I2S slot | `STEREO` | T02 目标 2 slot 取 slot 0 | ✅ |
+| **I2C 速率** | **`Wire.begin(SDA,SCL)` 无第三参 ⇒ 100 kHz** | 现已切 100 kHz | ✅（本次对齐） |
+| I2S DIN / DOUT | **IO39 / IO47** | 同（见 §11.1） | ✅ |
+
+官方初始化序列关键两步（`docs/REF/es7210.cpp` 尾部，PRD/架构文档已引用）：
+`RESET_REG00 = 0x71` → `0x41`（Enable device）；`MIC12_POWER_REG4B` / `MIC34_POWER_REG4C` = `0x0F`。
+⚠ **不开 ALC**（会压掉能量动态，直接破坏 onset 检测）。
+
+### 11.5 本轮产物
+
+| 文件 | 内容 |
+|---|---|
+| `main/nest_beat_synth.c/.h`（新） | L2 合成注入源，纯 C 无 ESP-IDF，显式 xorshift32 |
+| `scripts/test_nest_beat_synth.c`（新） | **68 checks / 0 failures**：A3-2 / A3-3 / A3-3b / A3-4 排序 + 抖动扫描 / 双声道 slot-0（PRD U7）/ 复位后可重收敛 |
+| `main/Kconfig.projbuild` | `PAPILLON_NEST_I2C_MAIN_FREQ_KHZ`（默认 100） |
+| `main/nest_i2c.c/.h` | MAIN/TOUCH 速率分离 + `nest_i2c_bus_speed_hz()` |
+| `main/nest_lcd.c` | 删除重复的 `NEST_I2C_FREQ_HZ` |
+| `main/nest_mic_probe.c` | 扫描日志增补"IDF 写死 100 kHz"事实行 |
+
+**未做**：`nest_beat_capture`（T03 的另一半，需先解决 ES7210 通路）、
+T04/T05、README/AGENTS 回写（属 T05，等 A7 实测值）。
