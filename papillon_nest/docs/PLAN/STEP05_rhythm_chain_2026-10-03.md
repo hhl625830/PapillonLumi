@@ -152,6 +152,7 @@ flowchart TB
 
 ---
 
+
 ## 二、逐跳状态表
 
 状态图例：**✅ 已实现** ／ **🟡 部分** ／ **🔴 缺失** ／ **⚪ 不属于本次范围**
@@ -180,7 +181,6 @@ flowchart TB
 | 20 | HOLD 3 s 退出（§8.8）                   | L4+L3 | 🟡**部分**              | `app_main.c:264/294/298` → `hold_begin/hold_end/hold`；`app_main.c:701` `take_exit_request()` → 切 MUSIC；`nest_world_rhythm.c:650-661` release                               | 缺：**MIC OFF / Beat OFF 无代码**（MIC 从未 ON，`nest_beat_reset()` 零调用方）                                             |
 | 21 | TAP（§8.7）                           | L4+L3 | ✅ 已接线                 | `app_main.c:427` → `disturb()`；`nest_world_rhythm.c:585-596`                                                                                                               | 打断共振并重新聚焦，**不发设备命令**（符合 §8.7）                                                                                |
 | 22 | 页面 enter/exit                       | L3+L4 | ✅ 已接线                 | `nest_ui.c:982` `create()`、`:1680` `exit()`、`:1694` `enter()`                                                                                                              | 已接线，勿重复设计                                                                                                    |
-
 
 ### 2.1 🔴 MEMS 麦克风本体：**两说并存，都不采信为结论**
 
@@ -347,7 +347,6 @@ flowchart TB
 1. **先验（零成本，推荐先做）**：I2C 探测 **0x18（ES8311）**——见核验 **Step 0**。ES8311 都不应答，后面全是空谈，而且这一步**不需要 SD 卡、不需要逻辑分析仪**。
 2. **第二步（零额外硬件，需 SD 卡有音频文件）**：播一段 1 kHz 正弦 PCM，用**串口侧证**——播放时 `nest_audio_write()`（`:455-470`）若持续返回 `ESP_OK` 且 `bytes_written` 正常，说明 TX 通道活着；但这**不能证明 IO47 真的是 DOUT**（I2S 发送成功不等于 codec 收到）。要证明方向，仍需看波形。
 3. **裁定（需示波器/逻辑分析仪）**：看 **IO47 相对 IO48(BCK)** 有无同步数据跳变；同时听喇叭是否出声 → 一次就能区分 (a)/(b)/(c)/(d)。
-
 
 > **对本次排期的影响**：**Step 0 与 Step 1–2 现在就能跑，不需要等示波器**。  
 > 若 Step 1（I2C 扫 0x40/0x41）扫到 ES7210 但 Step 4 录音全零，且示波器证明 IO47 是 DOUT ⇒ 命中 (a) ⇒ **RHYTHM 需要硬件改板或飞线，属产品级决策**（交主理人）。
@@ -517,6 +516,7 @@ grep -H '^#include "nest_' *.c
 
 **推荐默认值：方案 A + 新增 Kconfig 项 `CONFIG_PAPILLON_NEST_MIC_PROBE`（默认 y）**。
 
+
 ### 5.3 五步核验（对应主理人的 5 个问题）
 
 ---
@@ -551,7 +551,6 @@ grep -H '^#include "nest_' *.c
   ```
 - **已知期望值**：0x18 ES8311、0x20 TCA9554、0x51 PCF85063（`nest_i2c.h:25-28`）。
 - **STOP 闸门**：0x40 / 0x41 都无 ACK → 打印 `ES7210 NOT FOUND — STOP`，**后续步骤全部跳过**（不要浪费用户时间看一堆零）。
-
 
 #### Step 3 — MIC_SD（IO39）有效电平（答 Q2）
 
@@ -753,7 +752,6 @@ sequenceDiagram
     end
 ```
 
-
 ### 6.2 HOLD 3 s 退出 → 释放资源
 
 ```mermaid
@@ -817,36 +815,36 @@ sequenceDiagram
 
 **新增（4 个模块 / 8 个文件）**
 
-| 文件 | 层 | 批次 | 职责 |
-|---|---|---|---|
-| `main/nest_mic_probe.c` / `.h` | L0 | **T01** | 一次性硬件核验：I2C 扫址 → ES7210 ID → MIC_SD → I2S RX → 统计量 → 打印 `MIC_PRESENT/ABSENT/INCONCLUSIVE` |
-| `main/nest_es7210.c` / `.h` | L0 | **T02** | ES7210 寄存器序列（手写，§4.4.1）。**只经 `nest_i2c` 访问** |
+| 文件                                | 层  | 批次      | 职责                                                                                                                    |
+| --------------------------------- | -- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| `main/nest_mic_probe.c` / `.h`    | L0 | **T01** | 一次性硬件核验：I2C 扫址 → ES7210 ID → MIC_SD → I2S RX → 统计量 → 打印 `MIC_PRESENT/ABSENT/INCONCLUSIVE`                             |
+| `main/nest_es7210.c` / `.h`       | L0 | **T02** | ES7210 寄存器序列（手写，§4.4.1）。**只经 `nest_i2c` 访问**                                                                          |
 | `main/nest_beat_capture.c` / `.h` | L2 | **T03** | 常驻采样任务：读 PCM → `nest_beat_push_pcm()` → `nest_beat_pop()` → `nest_world_rhythm_set_frame()`。**不得挂 `music_sync_task`** |
-| `main/nest_beat_synth.c` / `.h` | L2 | **T03** | **合成注入源（一等公民，非测试脚手架）**：生成可控 BPM 的合成 PCM，走与真实采集**完全相同**的下游路径 |
+| `main/nest_beat_synth.c` / `.h`   | L2 | **T03** | **合成注入源（一等公民，非测试脚手架）**：生成可控 BPM 的合成 PCM，走与真实采集**完全相同**的下游路径                                                           |
 
 **修改（8 个文件）**
 
-| 文件 | 批次 | 改动 |
-|---|---|---|
-| `main/nest_i2c.c` / `.h` | T01 | 加 `nest_i2c_probe()` 薄封装（保持 L0 单一 I2C 所有者，AGENTS §2.4） |
-| `main/nest_audio.c` / `.h` | T01 / T02 | T01：拆出"创建 RX 通道"的内部函数供探针复用（**不改现有 TX 行为**）；T02：正式创建 RX handle，补 `nest_audio_start_capture()/read()/stop_capture()` 三件套，`NEST_AUDIO_I2S_DIN` 改 IO47，删除 `.din=IO39` 的误配（`nest_audio.c:39`、`:416`） |
-| `main/nest_audio_source.h` / `.c` | T03 | 拆 `NEST_AUDIO_SOURCE_REQUEST` 的 `sizeof(char[1-2*...])` 编译期守卫（`:74-78`），开放 MIC 分支 |
-| `main/nest_effect.c` / `.h` | T04 | RHYTHM 分支按 `group_mode` 分流（B3）、进入宣告 burst（B4）、节流（A9） |
-| `main/nest_world_rhythm.c` / `.h` | T04 / T05 | T04：退出路径调 `nest_beat_reset()` + 停采样（B5）；T05：H4 参数实测列 |
-| `main/app_main.c` | T01 / T03 / T04 | T01：探针调用点 + `log_heap()`；T03：RHYTHM 页边缘 `request(MIC)`；T04：RHYTHM → 非 MUSIC 时 `request(OFF)` |
-| `main/CMakeLists.txt` | T01–T03 | SRCS 逐批 +1 |
-| `main/Kconfig.projbuild` | T01–T03 | 新增三个开关（见 §7.4 S10） |
+| 文件                                | 批次              | 改动                                                                                                                                                                                              |
+| --------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `main/nest_i2c.c` / `.h`          | T01             | 加 `nest_i2c_probe()` 薄封装（保持 L0 单一 I2C 所有者，AGENTS §2.4）                                                                                                                                          |
+| `main/nest_audio.c` / `.h`        | T01 / T02       | T01：拆出"创建 RX 通道"的内部函数供探针复用（**不改现有 TX 行为**）；T02：正式创建 RX handle，补 `nest_audio_start_capture()/read()/stop_capture()` 三件套，`NEST_AUDIO_I2S_DIN` 改 IO47，删除 `.din=IO39` 的误配（`nest_audio.c:39`、`:416`） |
+| `main/nest_audio_source.h` / `.c` | T03             | 拆 `NEST_AUDIO_SOURCE_REQUEST` 的 `sizeof(char[1-2*...])` 编译期守卫（`:74-78`），开放 MIC 分支                                                                                                               |
+| `main/nest_effect.c` / `.h`       | T04             | RHYTHM 分支按 `group_mode` 分流（B3）、进入宣告 burst（B4）、节流（A9）                                                                                                                                            |
+| `main/nest_world_rhythm.c` / `.h` | T04 / T05       | T04：退出路径调 `nest_beat_reset()` + 停采样（B5）；T05：H4 参数实测列                                                                                                                                            |
+| `main/app_main.c`                 | T01 / T03 / T04 | T01：探针调用点 + `log_heap()`；T03：RHYTHM 页边缘 `request(MIC)`；T04：RHYTHM → 非 MUSIC 时 `request(OFF)`                                                                                                    |
+| `main/CMakeLists.txt`             | T01–T03         | SRCS 逐批 +1                                                                                                                                                                                      |
+| `main/Kconfig.projbuild`          | T01–T03         | 新增三个开关（见 §7.4 S10）                                                                                                                                                                              |
 
 **明确不动（红线）**
 
-| 文件 / 位置 | 为什么不动 |
-|---|---|
-| `main/idf_component.yml` | **本批零新增第三方依赖**（Q12 已拍板手写 ES7210）。`dependencies.lock` 因此不会被污染（AGENTS §9） |
-| `main/nest_player.c` | 不得 include `nest_audio.h`（AGENTS §2.4） |
-| `PAPILLON_NEST_MAX_DEVICES` | Q10 已拍板 **不改**（default 3 / range 1 6 保持），登记为 A17 |
-| `main/nest_papillon_protocol.h` | Q11 已拍板 **不扩协议**；新增命令从 `0x17` 起取（U14）**但本次不加**，登记为 A18 |
-| `nest_world_rhythm.c:606-610` 的 HOLD 5 s | 手册 §8.8 明写"未进入 UI 参数冻结"，**刻意不实现，不要顺手补**（B7） |
-| `docs/FINAL/` 下任何 FROZEN 正文 | §20 版本纪律：定版手册不改。A7 的回写对象是 README / AGENTS / 新增 PLAN 文档 |
+| 文件 / 位置                                  | 为什么不动                                                                   |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| `main/idf_component.yml`                 | **本批零新增第三方依赖**（Q12 已拍板手写 ES7210）。`dependencies.lock` 因此不会被污染（AGENTS §9） |
+| `main/nest_player.c`                     | 不得 include `nest_audio.h`（AGENTS §2.4）                                  |
+| `PAPILLON_NEST_MAX_DEVICES`              | Q10 已拍板 **不改**（default 3 / range 1 6 保持），登记为 A17                        |
+| `main/nest_papillon_protocol.h`          | Q11 已拍板 **不扩协议**；新增命令从 `0x17` 起取（U14）**但本次不加**，登记为 A18                  |
+| `nest_world_rhythm.c:606-610` 的 HOLD 5 s | 手册 §8.8 明写"未进入 UI 参数冻结"，**刻意不实现，不要顺手补**（B7）                             |
+| `docs/FINAL/` 下任何 FROZEN 正文              | §20 版本纪律：定版手册不改。A7 的回写对象是 README / AGENTS / 新增 PLAN 文档                  |
 
 ### 7.2 任务分解（T01–T05）
 
@@ -857,6 +855,7 @@ sequenceDiagram
 **文件**：新增 `main/nest_mic_probe.c/.h`；修改 `main/nest_i2c.c/.h`、`main/nest_audio.c/.h`、`main/Kconfig.projbuild`、`main/CMakeLists.txt`、`main/app_main.c`
 
 **要点**
+
 - 形态 = **开机自跑 + Kconfig 开关** `PAPILLON_NEST_MIC_PROBE=y`（A1）。**不新增任何手势**（Q9：§8.8 已把 HOLD 3 s / 5 s 语义占满）
 - **Step 0 先做**：probe `0x18`（ES8311，`nest_audio.c:44`）验证 I2C 本身通不通 —— 零成本先验，不通则后面全跳过
 - Step 1 做**全总线扫描**，不是只 probe 猜的地址 —— 7-bit/8-bit 有陷阱（§0.2 C3）
@@ -880,6 +879,7 @@ sequenceDiagram
 **文件**：新增 `main/nest_es7210.c/.h`；修改 `main/nest_audio.c/.h`、`main/CMakeLists.txt`、`main/Kconfig.projbuild`
 
 **要点**
+
 - **手写**寄存器序列（§4.4.1，Q12 已拍板），沿用 ES8311 的"抄其表、摊平进模块"风格（`nest_audio.c:9`）
 - 目标工作点：**16 kHz / 16 bit / STEREO（2 slot）/ MCLK = 256·fs = 4.096 MHz**；`nest_beat_configure(16000, 2)` 取 slot 0（A7）
 - ⚠️ `MICBIAS`（`0x41/0x42`）**必须开** —— 没有偏置，模拟麦不会出声
@@ -904,6 +904,7 @@ sequenceDiagram
 **文件**：新增 `main/nest_beat_capture.c/.h`、`main/nest_beat_synth.c/.h`；修改 `main/nest_audio_source.h/.c`、`main/app_main.c`、`main/CMakeLists.txt`、`main/Kconfig.projbuild`
 
 **要点**
+
 - 新增**常驻**任务 `nest_beat_capture`：**prio 6 / core 0 / 栈 4 KB / 阻塞读驱动 / 超时 500 ms**（A8、A10）。**绝对不挂 `music_sync_task`** —— 挂在它上面会在切页时停摆，那是 T07 已修过的回归
 - 链路：`i2s_channel_read()` → `nest_beat_push_pcm()`（`nest_beat.h:160`）→ `nest_beat_pop()` → `nest_world_rhythm_set_frame()`（`nest_world_rhythm.c:630`）
 - 拆 `nest_audio_source.h:74-78` 的编译期守卫，开放 MIC；`app_main.c` 补 RHYTHM 页边缘请求（现状只有 MUSIC 的 SD 请求，`:688-689`）
@@ -926,6 +927,7 @@ sequenceDiagram
 **文件**：修改 `main/nest_effect.c/.h`、`main/nest_world_rhythm.c/.h`、`main/app_main.c`
 
 **要点**
+
 - **B3**：`nest_effect.c:134` 的就绪判据只认 ESP-NOW → 按 `response->group_mode` 分流：`SOLO`（≤1 只）→ `nest_radio_send_current_*`，`SWARM` → broadcast。现状 `group_mode`（`nest_world_rhythm.c:484-485`）**根本没被读**
 - **B4**：RHYTHM 首次进入时补一次 `MUSIC_MODE` burst（复用 `nest_effect.c:199`，**不新增命令字节**）。理由：蝴蝶约 2 s 一轮信道跳扫（`nest_espnow.c:17-24`），单帧 energy 大概率落在错误信道 → 真机上表现为"偶尔动一下"，最难排查
 - **B5**：退出路径调 `nest_beat_reset()`（`nest_beat.c:495`，现全仓零固件调用方）+ 停采样；**左右滑 / 点页点离开也要释放**（现状只有 HOLD 3 s 一条路走 `app_main.c:701`）
@@ -947,6 +949,7 @@ sequenceDiagram
 **文件**：修改 `main/nest_world_rhythm.c`、`README.md`、`AGENTS.md`、`docs/PLAN/STEP05_rhythm_chain_2026-10-03.md`、`docs/PLAN/STEP05_rhythm_prd_increment_2026-10-03.md`
 
 **要点**
+
 - 只有拿到 **T2 期**（真实麦克风 + 真实房间）数据后才能调 §7.5 共振动画；**T1 值必须经 T2 复校**，不许把 T1 值标成 T2 值（PM §7.6 纪律 2 / 3）
 - H4 参数**不就地冻结**（Q8），只写进 PRD §7 的"实测"列，标注是 T1 还是 T2
 - **A7-2**：`README.md:96`（IO47 标为"数据输入"）与 `nest_audio.c:34-39` 的 H1 注释必须同步修正 —— **这是 IO47 三方冲突的收口动作**
@@ -986,33 +989,32 @@ graph TD
 
 > 跨批次一律生效，工程师照此执行，不必到每个任务里重复推导。
 
-| # | 约定 | 出处 |
-|---|---|---|
-| **S1** | 所有 I2C 访问**只经 `nest_i2c`**（MAIN = `I2C_NUM_0`，SDA=IO11 / SCL=IO10，400 kHz，超时 1000 ms）。ES7210 驱动**不得**直接 include `driver/i2c.h` | AGENTS §2.4；`nest_i2c.c:12-13, 27` |
-| **S2** | 所有 I2S 超时 **500 ms**，**禁 `portMAX_DELAY`** | 项目统一约定 |
-| **S3** | RTOS 启动后**不 malloc**；缓冲区全部静态或一次性 `heap_caps_` 分配 | AGENTS |
-| **S4** | **串口是第一诊断面**。凡屏幕上看不出来的，串口必须可判定 | AGENTS §6 |
-| **S5** | 依赖**只向下**：L4 → L3 → L2 → L1 → L0；世界层不得碰传输层 | AGENTS §2 |
-| **S6** | BLE / ESP-NOW 回调内**不得调 LVGL** | AGENTS §2 |
-| **S7** | `nest_player.c` **不得** include `nest_audio.h` | AGENTS §2.4 |
-| **S8** | **音源所有权只在 `nest_audio_source`**；`AUDIO_SD` XOR `AUDIO_MIC` | §4.1 |
-| **S9** | 三个周期互不相等：音频分析 / UI 帧率 / radio 更新，只经快照或队列衔接 | §4.6 |
-| **S10** | 本批新增 Kconfig 共三项：`PAPILLON_NEST_MIC_PROBE`（默认 **y**）、`PAPILLON_NEST_MIC_SD_ACTIVE_LEVEL`（默认 **1 = active-high**，⚠️ **待实测**）、`PAPILLON_NEST_BEAT_SYNTH`（默认 **n**） | A1 / A3 / PM §7.6 |
-| **S11** | 新增命令字节**本次不加**；若将来要加，从 **`0x17`** 起取（`0x01`–`0x16` 已占，`0x1d/0x1e/0x1f` = MUSIC 系） | §4.8 / U14 |
-| **S12** | 分层红线自检（§4.7 四条禁令）**每批结束必跑**，要求零输出 | §4.7 |
-| **S13** | **只打统计量，不 dump 原始 PCM**；节拍摘要降频到 **1 Hz**；仅 `INCONCLUSIVE` + 编译期开关才允许 ≤ 512 样本 | Q6 |
-| **S14** | **第三方依赖零新增**。`main/idf_component.yml` 与 `dependencies.lock` 本批不动 | Q12 / AGENTS §9 |
-
+| #       | 约定                                                                                                                                                               | 出处                                 |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| **S1**  | 所有 I2C 访问**只经 `nest_i2c`**（MAIN = `I2C_NUM_0`，SDA=IO11 / SCL=IO10，400 kHz，超时 1000 ms）。ES7210 驱动**不得**直接 include `driver/i2c.h`                                   | AGENTS §2.4；`nest_i2c.c:12-13, 27` |
+| **S2**  | 所有 I2S 超时 **500 ms**，**禁 `portMAX_DELAY`**                                                                                                                       | 项目统一约定                             |
+| **S3**  | RTOS 启动后**不 malloc**；缓冲区全部静态或一次性 `heap_caps_` 分配                                                                                                                 | AGENTS                             |
+| **S4**  | **串口是第一诊断面**。凡屏幕上看不出来的，串口必须可判定                                                                                                                                   | AGENTS §6                          |
+| **S5**  | 依赖**只向下**：L4 → L3 → L2 → L1 → L0；世界层不得碰传输层                                                                                                                       | AGENTS §2                          |
+| **S6**  | BLE / ESP-NOW 回调内**不得调 LVGL**                                                                                                                                    | AGENTS §2                          |
+| **S7**  | `nest_player.c` **不得** include `nest_audio.h`                                                                                                                    | AGENTS §2.4                        |
+| **S8**  | **音源所有权只在 `nest_audio_source`**；`AUDIO_SD` XOR `AUDIO_MIC`                                                                                                       | §4.1                               |
+| **S9**  | 三个周期互不相等：音频分析 / UI 帧率 / radio 更新，只经快照或队列衔接                                                                                                                       | §4.6                               |
+| **S10** | 本批新增 Kconfig 共三项：`PAPILLON_NEST_MIC_PROBE`（默认 **y**）、`PAPILLON_NEST_MIC_SD_ACTIVE_LEVEL`（默认 **1 = active-high**，⚠️ **待实测**）、`PAPILLON_NEST_BEAT_SYNTH`（默认 **n**） | A1 / A3 / PM §7.6                  |
+| **S11** | 新增命令字节**本次不加**；若将来要加，从 **`0x17`** 起取（`0x01`–`0x16` 已占，`0x1d/0x1e/0x1f` = MUSIC 系）                                                                                | §4.8 / U14                         |
+| **S12** | 分层红线自检（§4.7 四条禁令）**每批结束必跑**，要求零输出                                                                                                                                | §4.7                               |
+| **S13** | **只打统计量，不 dump 原始 PCM**；节拍摘要降频到 **1 Hz**；仅 `INCONCLUSIVE` + 编译期开关才允许 ≤ 512 样本                                                                                    | Q6                                 |
+| **S14** | **第三方依赖零新增**。`main/idf_component.yml` 与 `dependencies.lock` 本批不动                                                                                                 | Q12 / AGENTS §9                    |
 
 ### 7.5 批次 ↔ PM 分期 ↔ 验收条目 对照
 
-| 批次 | PM 调参分期 | PM 验收分期 | 门禁项（不过即停 / 改道） | 观察项（不过只记录） |
-|---|---|---|---|---|
-| **T01** | — | **S0** | A1 全部、**A2-2** | A1 各子项数值美观度 |
-| **T02** | — | S1 → S2 | A1-2 / A1-3 / A1-4、**A6-1** | — |
-| **T03** | **T1**（合成注入） | **S1** | A3-2 / A3-3、A4-1 / A4-3、A6-2 | A3-4、A4-2 |
-| **T04** | — | S2 → S3 | A5-1 / A5-3 / A5-4 | A5-2 |
-| **T05** | **T2**（真实麦克风） | **S3** | A7 全部 | — |
+| 批次      | PM 调参分期       | PM 验收分期 | 门禁项（不过即停 / 改道）               | 观察项（不过只记录）  |
+| ------- | ------------- | ------- | ---------------------------- | ----------- |
+| **T01** | —             | **S0**  | A1 全部、**A2-2**               | A1 各子项数值美观度 |
+| **T02** | —             | S1 → S2 | A1-2 / A1-3 / A1-4、**A6-1**  | —           |
+| **T03** | **T1**（合成注入）  | **S1**  | A3-2 / A3-3、A4-1 / A4-3、A6-2 | A3-4、A4-2   |
+| **T04** | —             | S2 → S3 | A5-1 / A5-3 / A5-4           | A5-2        |
+| **T05** | **T2**（真实麦克风） | **S3**  | A7 全部                        | —           |
 
 **两处硬改道（PM §8.0，架构侧照此执行）**
 
@@ -1043,71 +1045,71 @@ graph TD
 
 > 项目铁律：待拍板问题必须附推荐默认值。
 
-| # | 事项 | 现状 | **推荐默认值** | 谁拍板 |
-|---|---|---|---|---|
-| **A1** | 核验模块的形态（开机自跑 / 进页才跑 / 串口命令） | 未定 | **开机自跑 + Kconfig 开关 `PAPILLON_NEST_MIC_PROBE=y`** | 主理人 |
-| **A2** | I2S 接线方案：分时半双工(A) / 真全双工(B) | §4.3 两案 | **A（分时半双工）** —— 契合 SD XOR MIC，规避 loopback 假阳性与电气争用 | 主理人 + 真机 |
-| **A3** | `MIC_SD`（IO39）有效电平 | **待确认** | **先试 active-high（=1 使能）**，做成宏 `NEST_MIC_SD_ACTIVE_LEVEL 1`，日志打印当前值 | 真机（核验 Step 3） |
-| **A4** | MEMS 麦克风本体是否贴装 | **待确认**（原理图无 `MK*` 位号，DesignSpec K-14） | 不做假设。**未贴装则 RHYTHM 无输入，需产品定降级方案**（如：RHYTHM 改为"仅连接管理 + 无律动"或硬件改板） | 真机（核验 Step 4） |
-| **A5** | ES7210 的 7-bit I2C 地址 | 三方资料一致指向 **0x40**（AD0=AD1=GND） | **全总线扫描确认**，不要只 probe 0x40 | 真机（核验 Step 1） |
-| **A6** | ES7210 初始化序列取值 | 寄存器地址有两处一致来源，**取值待确认** | 复用 `espressif/es7210` 组件的默认值；⚠️ 注意其地址是 **8-bit（0x80）** | 工程师 |
-| **A7** | ES7210 采样率 / slot 布局 | H2 已降级为选型 | **16 kHz / 16 bit / STEREO**（ES7210 标准 I2S 出 2 slot）；`nest_beat_configure(16000, 2)` 取 slot 0 | 架构师（已定） |
-| **A8** | 采样任务参数 | 新增 | **prio 6 / core 0 / 栈 4 KB / 阻塞读驱动 / 超时 500 ms** | 架构师（已定） |
-| **A9** | RHYTHM 的 Radio 更新率 | 现在无节流（40 ms 直发） | **`RHYTHM_MIN_SEND_INTERVAL_MS = 80`**，与 MUSIC 对齐，照抄 NATURE 节流写法 | 架构师（已定） |
-| **A10** | 采样任务挂哪 | T10 明令不得挂 `music_sync_task` | **新建 `nest_beat_capture` 常驻任务** | 架构师（已定） |
-| **A11** | 设备表容量 3 vs 9 蝶位 | 不匹配 | **本批不动**；`Kconfig range` 待 9 蝶联调时改到 9 | 主理人 |
-| **A12** | §8.5 编号 01–09 落地 | 未落地（AGENTS §8.3） | **本批不做**，属 H3 | 产品 |
-| **A13** | **U7 / U11 器件性质**（MEMS 麦 vs 偏置 LDO） | 两说并存，主理人已撤回其假说（`README.md:30` 反证） | **都不采信**。走电学判定（核验 Step 4/5），**不再抠原理图文本** | 真机 |
-| **A14** | **IO47 信号方向** | 三方材料打架：`README.md:96`=DIN / `AGENTS.md:133`=DOUT / 2026-10-02 MEMORY 已作废 | **措辞用「待实测」，不用「Fatal bug」**。先验做 Step 0（probe 0x18，零成本），裁定看 IO47 vs IO48 波形 | 真机 + 示波器 |
-| **A15** | SDMMC CMD/D0 引脚 | 主理人给 IO11/IO7；`README.md:196-197` 给 IO17/IO16 | **以 README/DesignSpec 的 IO17/IO16 为准**（有网标证据）；IO11 是 I2C SDA，不可能复用 | 主理人复核 |
-| **A16** | **ES7210 驱动：手写 vs 引入 `esp_codec_dev`**（PRD Q12） | PM 推荐默认"手写"但标注为架构判断 | ✅ **已拍板：手写**。理由与回退触发条件见 **§4.4.1** | **架构师（已定）** |
-| **A17** | `PAPILLON_NEST_MAX_DEVICES` 是否扩到 9 | PRD Q10 已拍板 **(a) 不改** | ✅ **STEP 05 不动**。第 4–9 slot 恒未连接**不是 bug**（符合 §5.2「0 = 空宇宙 / 等待生命」）。H3 的第 4–9 只加入流程**不排验收用例，只登记** | 产品（已定） |
-| **A18** | 是否为 `group_sync` / `breath` 做近似或占位 | PRD Q11 已拍板 **(a) 不扩协议** | ✅ **不做近似、不做占位**。只要求 `breath_period_ms` / `group_sync` 在 **Nest 侧被算出且串口可观测**（`nest_world_rhythm.c:500-508` 已在算），协议侧一律丢弃 | 产品（已定） |
+| #       | 事项                                              | 现状                                                                       | **推荐默认值**                                                                                                              | 谁拍板           |
+| ------- | ----------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | ------------- |
+| **A1**  | 核验模块的形态（开机自跑 / 进页才跑 / 串口命令）                     | 未定                                                                       | **开机自跑 + Kconfig 开关 `PAPILLON_NEST_MIC_PROBE=y`**                                                                      | 主理人           |
+| **A2**  | I2S 接线方案：分时半双工(A) / 真全双工(B)                     | §4.3 两案                                                                  | **A（分时半双工）** —— 契合 SD XOR MIC，规避 loopback 假阳性与电气争用                                                                     | 主理人 + 真机      |
+| **A3**  | `MIC_SD`（IO39）有效电平                              | **待确认**                                                                  | **先试 active-high（=1 使能）**，做成宏 `NEST_MIC_SD_ACTIVE_LEVEL 1`，日志打印当前值                                                     | 真机（核验 Step 3） |
+| **A4**  | MEMS 麦克风本体是否贴装                                  | **待确认**（原理图无 `MK*` 位号，DesignSpec K-14）                                   | 不做假设。**未贴装则 RHYTHM 无输入，需产品定降级方案**（如：RHYTHM 改为"仅连接管理 + 无律动"或硬件改板）                                                       | 真机（核验 Step 4） |
+| **A5**  | ES7210 的 7-bit I2C 地址                           | 三方资料一致指向 **0x40**（AD0=AD1=GND）                                           | **全总线扫描确认**，不要只 probe 0x40                                                                                             | 真机（核验 Step 1） |
+| **A6**  | ES7210 初始化序列取值                                  | 寄存器地址有两处一致来源，**取值待确认**                                                   | 复用 `espressif/es7210` 组件的默认值；⚠️ 注意其地址是 **8-bit（0x80）**                                                                 | 工程师           |
+| **A7**  | ES7210 采样率 / slot 布局                            | H2 已降级为选型                                                                | **16 kHz / 16 bit / STEREO**（ES7210 标准 I2S 出 2 slot）；`nest_beat_configure(16000, 2)` 取 slot 0                          | 架构师（已定）       |
+| **A8**  | 采样任务参数                                          | 新增                                                                       | **prio 6 / core 0 / 栈 4 KB / 阻塞读驱动 / 超时 500 ms**                                                                       | 架构师（已定）       |
+| **A9**  | RHYTHM 的 Radio 更新率                              | 现在无节流（40 ms 直发）                                                          | **`RHYTHM_MIN_SEND_INTERVAL_MS = 80`**，与 MUSIC 对齐，照抄 NATURE 节流写法                                                       | 架构师（已定）       |
+| **A10** | 采样任务挂哪                                          | T10 明令不得挂 `music_sync_task`                                              | **新建 `nest_beat_capture` 常驻任务**                                                                                        | 架构师（已定）       |
+| **A11** | 设备表容量 3 vs 9 蝶位                                 | 不匹配                                                                      | **本批不动**；`Kconfig range` 待 9 蝶联调时改到 9                                                                                  | 主理人           |
+| **A12** | §8.5 编号 01–09 落地                                | 未落地（AGENTS §8.3）                                                         | **本批不做**，属 H3                                                                                                          | 产品            |
+| **A13** | **U7 / U11 器件性质**（MEMS 麦 vs 偏置 LDO）             | 两说并存，主理人已撤回其假说（`README.md:30` 反证）                                        | **都不采信**。走电学判定（核验 Step 4/5），**不再抠原理图文本**                                                                               | 真机            |
+| **A14** | **IO47 信号方向**                                   | 三方材料打架：`README.md:96`=DIN / `AGENTS.md:133`=DOUT / 2026-10-02 MEMORY 已作废 | **措辞用「待实测」，不用「Fatal bug」**。先验做 Step 0（probe 0x18，零成本），裁定看 IO47 vs IO48 波形                                              | 真机 + 示波器      |
+| **A15** | SDMMC CMD/D0 引脚                                 | 主理人给 IO11/IO7；`README.md:196-197` 给 IO17/IO16                            | **以 README/DesignSpec 的 IO17/IO16 为准**（有网标证据）；IO11 是 I2C SDA，不可能复用                                                     | 主理人复核         |
+| **A16** | **ES7210 驱动：手写 vs 引入 `esp_codec_dev`**（PRD Q12） | PM 推荐默认"手写"但标注为架构判断                                                      | ✅ **已拍板：手写**。理由与回退触发条件见 **§4.4.1**                                                                                     | **架构师（已定）**   |
+| **A17** | `PAPILLON_NEST_MAX_DEVICES` 是否扩到 9              | PRD Q10 已拍板 **(a) 不改**                                                   | ✅ **STEP 05 不动**。第 4–9 slot 恒未连接**不是 bug**（符合 §5.2「0 = 空宇宙 / 等待生命」）。H3 的第 4–9 只加入流程**不排验收用例，只登记**                      | 产品（已定）        |
+| **A18** | 是否为 `group_sync` / `breath` 做近似或占位              | PRD Q11 已拍板 **(a) 不扩协议**                                                 | ✅ **不做近似、不做占位**。只要求 `breath_period_ms` / `group_sync` 在 **Nest 侧被算出且串口可观测**（`nest_world_rhythm.c:500-508` 已在算），协议侧一律丢弃 | 产品（已定）        |
 
 ### 风险登记
 
-| # | 风险 | 触发条件 | 缓解 |
-|---|---|---|---|
-| **R-1** | **Loopback 假阳性** —— RX 读到 ESP32 自己发的数据，串口上"看起来有信号" | `dout == din`（§4.3） | 代码里**显式断言** `dout != din`；核验 Step 4 的判定表把"DC 恒定值"直接归类为 NO-GO-C |
-| **R-2** | **IO47 电气争用** —— ES7210 与 ESP32 同时驱动同一 net | TX 未真正释放就 enable RX（`i2s_channel_disable` 不动 GPIO 矩阵，`i2s_common.c:1248-1276`） | 方案 A：MIC 时显式释放 IO47 输出；ES7210 断电时 SDOUT 应高阻（**待确认**其三态位） |
-| **R-3** | **在 LVGL 锁内调 Wi-Fi** —— `tick_cb` → `nest_effect` → `esp_now_send()` | 现状即如此：`nest_lcd.c:515-517` 在持 `s_lvgl_lock` 时跑 `lv_timer_handler()`，而 `nest_world_rhythm.c:463` 的 `push_response()` 就在里面 | ① 加 A9 节流降低频率；② 中期把响应下发移出 LVGL 上下文（专用 L2 任务或队列）；③ 与 `nest_ui.c:1676-1679` 的既有意图保持一致（那里刻意把 enter/exit 放在锁外） |
-| **R-4** | **内部 DRAM 不够** —— 新增约 10 KB（DMA 4 KB + 缓冲 2 KB + 栈 4 KB） | Wi-Fi assoc 后 internal ≈ 61 KB / max_blk ≈ 31 KB（`app_main.c:43-48`） | 在 `nest_mic_probe` 前后各打一次 `log_heap()`（`app_main.c:50-58` 现成）；若 max_blk 吃紧，先降 `dma_desc_num` 到 6 |
-| **R-5** | **参数未经真机调校** | `nest_beat` 所有阈值（0.20/0.002、0.55/0.18、1.6、1.35、0.05）都是合成信号初值（T10 §5） | 核验 Step 5 把 `nest_beat_stats_t` 全部打出来，**看图调参而不是猜**（T10 §5 明确这是设计意图） |
-| **R-6** | **H4 视觉参数被当成规格** | `nest_world_rhythm.c:109-116` 已打 H4 banner 声明"不是规格" | 保持 banner 不动；调参时才删（文件内已写明） |
-| **R-7** | **误把"扫到 ES7210"当成"能听见"** | 芯片在板 ≠ 麦克风贴装（K-14） | GO 门槛必须三条全满足（§5.1），**不允许只凭 Step 1 就宣布通过** |
-| **R-8** | **25 Hz energy 更新率可能超过 wing 固件允许的最大 flash 率**（PM 编号 R4） | RHYTHM 分支无节流 → `tick_cb`(40 ms) → `nest_effect.c:140` → `esp_now_send()` **25 帧/秒连续 level 更新** | 🟡 **不阻塞 STEP 05 开工**（属 tuning/taste 层，不影响"能不能听见"这个门禁目标）。**保持 OPEN**，解除途径：向 wing 工程侧索取 energy 命令的执行语义 —— **「set level and hold until next」还是「pulse per frame」**。⚠️ **若结论是 pulse-per-frame，节流参数是产品决策（PM 拥有），架构层不自拍数值**。⚠️ **范围可能扩大：若 wing 是 pulse-per-frame，MUSIC 侧同样需要评估，不能只修 RHYTHM**（§8.1 第四层）。详见 §8.1 |
+| #       | 风险                                                                   | 触发条件                                                                                                                     | 缓解                                                                                                                                                                                                                                                                                                       |
+| ------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **R-1** | **Loopback 假阳性** —— RX 读到 ESP32 自己发的数据，串口上"看起来有信号"                   | `dout == din`（§4.3）                                                                                                      | 代码里**显式断言** `dout != din`；核验 Step 4 的判定表把"DC 恒定值"直接归类为 NO-GO-C                                                                                                                                                                                                                                           |
+| **R-2** | **IO47 电气争用** —— ES7210 与 ESP32 同时驱动同一 net                           | TX 未真正释放就 enable RX（`i2s_channel_disable` 不动 GPIO 矩阵，`i2s_common.c:1248-1276`）                                           | 方案 A：MIC 时显式释放 IO47 输出；ES7210 断电时 SDOUT 应高阻（**待确认**其三态位）                                                                                                                                                                                                                                                 |
+| **R-3** | **在 LVGL 锁内调 Wi-Fi** —— `tick_cb` → `nest_effect` → `esp_now_send()` | 现状即如此：`nest_lcd.c:515-517` 在持 `s_lvgl_lock` 时跑 `lv_timer_handler()`，而 `nest_world_rhythm.c:463` 的 `push_response()` 就在里面 | ① 加 A9 节流降低频率；② 中期把响应下发移出 LVGL 上下文（专用 L2 任务或队列）；③ 与 `nest_ui.c:1676-1679` 的既有意图保持一致（那里刻意把 enter/exit 放在锁外）                                                                                                                                                                                               |
+| **R-4** | **内部 DRAM 不够** —— 新增约 10 KB（DMA 4 KB + 缓冲 2 KB + 栈 4 KB）             | Wi-Fi assoc 后 internal ≈ 61 KB / max_blk ≈ 31 KB（`app_main.c:43-48`）                                                     | 在 `nest_mic_probe` 前后各打一次 `log_heap()`（`app_main.c:50-58` 现成）；若 max_blk 吃紧，先降 `dma_desc_num` 到 6                                                                                                                                                                                                         |
+| **R-5** | **参数未经真机调校**                                                         | `nest_beat` 所有阈值（0.20/0.002、0.55/0.18、1.6、1.35、0.05）都是合成信号初值（T10 §5）                                                     | 核验 Step 5 把 `nest_beat_stats_t` 全部打出来，**看图调参而不是猜**（T10 §5 明确这是设计意图）                                                                                                                                                                                                                                      |
+| **R-6** | **H4 视觉参数被当成规格**                                                     | `nest_world_rhythm.c:109-116` 已打 H4 banner 声明"不是规格"                                                                      | 保持 banner 不动；调参时才删（文件内已写明）                                                                                                                                                                                                                                                                               |
+| **R-7** | **误把"扫到 ES7210"当成"能听见"**                                             | 芯片在板 ≠ 麦克风贴装（K-14）                                                                                                       | GO 门槛必须三条全满足（§5.1），**不允许只凭 Step 1 就宣布通过**                                                                                                                                                                                                                                                                |
+| **R-8** | **25 Hz energy 更新率可能超过 wing 固件允许的最大 flash 率**（PM 编号 R4）              | RHYTHM 分支无节流 → `tick_cb`(40 ms) → `nest_effect.c:140` → `esp_now_send()` **25 帧/秒连续 level 更新**                           | 🟡 **不阻塞 STEP 05 开工**（属 tuning/taste 层，不影响"能不能听见"这个门禁目标）。**保持 OPEN**，解除途径：向 wing 工程侧索取 energy 命令的执行语义 —— **「set level and hold until next」还是「pulse per frame」**。⚠️ **若结论是 pulse-per-frame，节流参数是产品决策（PM 拥有），架构层不自拍数值**。⚠️ **范围可能扩大：若 wing 是 pulse-per-frame，MUSIC 侧同样需要评估，不能只修 RHYTHM**（§8.1 第四层）。详见 §8.1 |
 
 ### 8.1 R-8 的一条既有证据：问题可缩小为"2 倍关系"，不是"未知"
 
 > PM 把 R4 定性为「**无据可查**」。我复核后同意"wing 端语义无据可查"，但**Nest 侧有一条既有基线可以把它从"未知"缩小到"2 倍关系"**：
 
-| 通道 | 命令字节 | 既有更新率 | 证据 |
-|---|---|---|---|
-| **MUSIC** energy | `NEST_PAPILLON_CMD_MUSIC_ENERGY = 0x1e`（`nest_papillon_protocol.h:61`） | **12.5 Hz**（80 ms） | `nest_player.c:36` `NEST_PLAYER_MUSIC_SYNC_PERIOD_MS 80` → `:632` → `nest_music_profile_feed()` → `nest_effect_apply_response()` → `:194` `nest_effect_apply_music_energy()` |
-| **RHYTHM** energy | **同一个 `0x1e`** | **25 Hz**（40 ms，无节流） | `nest_world_rhythm.c:140` `TICK_PERIOD_MS 40` → `:463` → `:454` → `nest_effect.c:140` |
+| 通道                | 命令字节                                                                   | 既有更新率                | 证据                                                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **MUSIC** energy  | `NEST_PAPILLON_CMD_MUSIC_ENERGY = 0x1e`（`nest_papillon_protocol.h:61`） | **12.5 Hz**（80 ms）   | `nest_player.c:36` `NEST_PLAYER_MUSIC_SYNC_PERIOD_MS 80` → `:632` → `nest_music_profile_feed()` → `nest_effect_apply_response()` → `:194` `nest_effect_apply_music_energy()` |
+| **RHYTHM** energy | **同一个 `0x1e`**                                                         | **25 Hz**（40 ms，无节流） | `nest_world_rhythm.c:140` `TICK_PERIOD_MS 40` → `:463` → `:454` → `nest_effect.c:140`                                                                                        |
 
-**推论**：MUSIC **已经在用同一个命令字节、以 12.5 Hz 持续下发 level**，且这是 T07 以来既定的、被认为可接受的行为。
-→ 所以 wing 端**已经**在承受连续 level 更新，R4 的真问题不是"能不能连续收"，而是「**25 Hz 相对既有 12.5 Hz 的 2 倍是否过快**」。
+**推论**：MUSIC **已经在用同一个命令字节、以 12.5 Hz 持续下发 level**，且这是 T07 以来既定的、被认为可接受的行为。  
+→ 所以 wing 端**已经**在承受连续 level 更新，R4 的真问题不是"能不能连续收"，而是「**25 Hz 相对既有 12.5 Hz 的 2 倍是否过快**」。  
 → 这给 PM 一个有锚点的讨论起点：**先问的是"12.5 Hz 现在的观感是否被接受"，而不是从零定义 wing 的闪率上限。**
 
-**两条通道最终汇聚到同一个函数、同一个命令字节**（PM 独立核实后补充的一跳，我复核成立）：
-`nest_music_profile.c:95` → `nest_effect.c:194` `nest_effect_apply_music_energy(response->activity)` → `:204` `nest_radio_broadcast_music_energy()`。
+**两条通道最终汇聚到同一个函数、同一个命令字节**（PM 独立核实后补充的一跳，我复核成立）：  
+`nest_music_profile.c:95` → `nest_effect.c:194` `nest_effect_apply_music_energy(response->activity)` → `:204` `nest_radio_broadcast_music_energy()`。  
 这是上述推论成立的**硬证据**。
 
 ---
 
 #### 第四层（PM 提出，方向与前三层相反，**必须一起记住**）：这条锚点可能让活变多，不是变少
 
-> 若 wing 是 **pulse-per-frame**，那么 **MUSIC 现在也已经在 12.5 Hz 闪** —— 只是从来没有人把它当问题提出来。
-> ⇒ 也就是说 **R4 可能不只是「RHYTHM 的新问题」，而是一个既存状况被 RHYTHM 翻倍**。
+> 若 wing 是 **pulse-per-frame**，那么 **MUSIC 现在也已经在 12.5 Hz 闪** —— 只是从来没有人把它当问题提出来。  
+> ⇒ 也就是说 **R4 可能不只是「RHYTHM 的新问题」，而是一个既存状况被 RHYTHM 翻倍**。  
 > ⇒ 若真如此，**MUSIC 侧同样需要评估，不能只修 RHYTHM**。
 
 **处置（写死，防届时措手不及）**
 
-| 若 wing 答复是 | 影响面 | 动作 |
-|---|---|---|
-| **set level and hold until next** | 仅 RHYTHM（且可能根本没问题） | R-8 关闭；A9 的 80 ms 节流按带宽/上下文需要自行决定 |
-| **pulse per frame** | **RHYTHM + MUSIC 两侧** | ① R-8 **不关闭**，转为跨页问题；② **MUSIC 侧同步评估**（12.5 Hz 是否已过快）；③ 节流参数由 **PM（产品侧）** 定，架构层不自拍数值；④ 两个世界的节流值需一起定，不能各定一个 |
+| 若 wing 答复是                        | 影响面                   | 动作                                                                                                         |
+| --------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| **set level and hold until next** | 仅 RHYTHM（且可能根本没问题）    | R-8 关闭；A9 的 80 ms 节流按带宽/上下文需要自行决定                                                                          |
+| **pulse per frame**               | **RHYTHM + MUSIC 两侧** | ① R-8 **不关闭**，转为跨页问题；② **MUSIC 侧同步评估**（12.5 Hz 是否已过快）；③ 节流参数由 **PM（产品侧）** 定，架构层不自拍数值；④ 两个世界的节流值需一起定，不能各定一个 |
 
 **⚠️ 这条锚点让讨论更容易开始，但它不能替代 wing 的答复，R-8 仍 OPEN —— 而且它可能让活变多而不是变少。不给自己找台阶。**
 
@@ -1117,18 +1119,18 @@ graph TD
 
 > 规则：核心且无可替代的 manual 以手册为准；**但必须显式指出不一致处**。
 
-| # | 手册写法 | 代码/AGENTS 现状 | 判定与修正建议 |
-|---|---|---|---|
-| **M-1** | §8.2 音源链路：`MIC → ES7210 → I2S RX → nest_audio → nest_audio_source → nest_beat`（**nest_audio 在 nest_audio_source 之上**） | AGENTS §2 / §2.4 与代码：`nest_audio_source`(**L2**) → `nest_audio`(**L0**)，仲裁器在上（`nest_audio_source.c:10` 是唯一 include） | **手册画的是数据流向，不是依赖方向**。以代码/AGENTS 分层为准（依赖只能向下）。建议：手册下次修订时把 §8.2 的箭头标注为"数据流"以免再被误读。**本报告按代码分层执行** |
-| **M-2** | §8.2 只画 `MIC-L / MIC-R` 两路 | 硬件是 **4 路** `ADC_MIC1–4_P/N`（`README.md:86`、DesignSpec §0.4b） | 记矛盾。实现不影响：`nest_beat` 只读 slot 0。建议手册补一句"4 路硬件，v1 取 1 路" |
-| **M-3** | §8.9「当前 ES7210 record path 尚未接线」+ §21 STEP 05 | 与现状一致（`nest_audio.h:19`） | ✅ 一致。STEP 05 正是为闭合它而存在 |
-| **M-4** | §19.2 H1「ES7210 实际数据 GPIO」仍列为"必须继续验证" | 文档级结论已拿到：IO47（`README.md:96`、DesignSpec `NLI2S0DINNLIO47`）；剩"方向冲突"待实测 | ✅ 一致。**核验 Step 4 就是 H1 的裁定动作**，两者合并执行，不重复排期 |
-| **M-5** | §8.5「编号 01–09」属于 RHYTHM | 代码有 `NEST_RHYTHM_NUMBER_MAX 9`（`nest_world_rhythm.h:79`）与 9 个 slot，但设备表容量只有 3（Kconfig:5） | 记矛盾（断链 B6）。**本批不动**，属 H3 |
-| **M-6** | §8.4「1 只 → BLE Unicast」 | `nest_effect.c:132-141` RHYTHM 分支只有广播 | **代码缺陷**，非手册问题（断链 B3）。按手册修 |
-| **M-7** | ⚠️ **项目内部三份材料对 IO47 方向互相打架** | `README.md:96`=DIN / `AGENTS.md:133`=DOUT / 2026-10-02 MEMORY=CDATA(已作废) | **三者都不是实测结论**。见 §4.2.1。处置：先验 Step 0（probe 0x18）＋ 播 1 kHz 看 IO47 vs IO48 波形裁定；裁定后**回写 `AGENTS.md` 与 `README.md` 使其一致**（H1_H2 门禁文档 §5 第 2 条早已预见这条） |
-| **M-8** | SD 引脚：主理人给 CMD/D0 = IO11/IO7 | `README.md:196-197` + DesignSpec K-13：CMD=IO17、D0=IO16，且明写「原表整体错位一格」 | **以 README/DesignSpec 为准**（有 `NLIO17 NLSD0CMD` 网标证据）。IO11 是 I2C MAIN SDA（`nest_i2c.c:12`），物理上不可能同时做 SD 信号 |
-| **M-9** | 手册 §13 称「ES7210 / ES8311 可通过 Espressif `esp_codec_dev` 体系管理」 | 项目**不依赖** `esp_codec_dev`：`components/` 只有 `libhelix_mp3`、`managed_components/` 只有 `lvgl__lvgl`、`main/idf_component.yml` 只声明 `lvgl/lvgl 9.2.2`；`esp_codec_dev` 仅在注释里作为**移植来源**出现（`nest_audio.c:9`「ported from esp_codec_dev v1.5.11」、`:79`「from the esp_codec_dev table」） | 记矛盾但**不改现状**：本项目既定模式是**把寄存器序列 flatten 进模块**（ES8311 已这么做）。ES7210 **沿用同一模式**，不新增组件依赖 —— 理由见 §5.6 |
-| **M-7** | §13「Espressif `esp_codec_dev` 同时提供 ES8311 playback 与 ES7210 record 的统一 Codec Device API」；§19.1 把「ES7210/ES8311 可通过 `esp_codec_dev` 体系管理」列为**已确认** | 项目**根本没有这个依赖**（`components/` 仅 `libhelix_mp3`；`managed_components/` 仅 `lvgl__lvgl`；`main/idf_component.yml` 仅 `lvgl/lvgl 9.2.2`）。`esp_codec_dev` 只出现在注释里当**出处**（`nest_audio.c:9, 79`），代码是**手工摊平**的 | 手册 §19.1 说的是"**技术上可行**"（这点成立），不是"**本项目已采用**"。**按现状执行**：ES7210 沿用"抄序列、摊平进模块"的既定做法（§5.6）。建议手册下次修订时把 §19.1 那条改成"可通过 esp_codec_dev 管理（本项目选择直接摊平寄存器序列）" |
+| #       | 手册写法                                                                                                                                              | 代码/AGENTS 现状                                                                                                                                                                                                                                                              | 判定与修正建议                                                                                                                                            |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **M-1** | §8.2 音源链路：`MIC → ES7210 → I2S RX → nest_audio → nest_audio_source → nest_beat`（**nest_audio 在 nest_audio_source 之上**）                             | AGENTS §2 / §2.4 与代码：`nest_audio_source`(**L2**) → `nest_audio`(**L0**)，仲裁器在上（`nest_audio_source.c:10` 是唯一 include）                                                                                                                                                       | **手册画的是数据流向，不是依赖方向**。以代码/AGENTS 分层为准（依赖只能向下）。建议：手册下次修订时把 §8.2 的箭头标注为"数据流"以免再被误读。**本报告按代码分层执行**                                                     |
+| **M-2** | §8.2 只画 `MIC-L / MIC-R` 两路                                                                                                                        | 硬件是 **4 路** `ADC_MIC1–4_P/N`（`README.md:86`、DesignSpec §0.4b）                                                                                                                                                                                                             | 记矛盾。实现不影响：`nest_beat` 只读 slot 0。建议手册补一句"4 路硬件，v1 取 1 路"                                                                                            |
+| **M-3** | §8.9「当前 ES7210 record path 尚未接线」+ §21 STEP 05                                                                                                     | 与现状一致（`nest_audio.h:19`）                                                                                                                                                                                                                                                  | ✅ 一致。STEP 05 正是为闭合它而存在                                                                                                                             |
+| **M-4** | §19.2 H1「ES7210 实际数据 GPIO」仍列为"必须继续验证"                                                                                                             | 文档级结论已拿到：IO47（`README.md:96`、DesignSpec `NLI2S0DINNLIO47`）；剩"方向冲突"待实测                                                                                                                                                                                                     | ✅ 一致。**核验 Step 4 就是 H1 的裁定动作**，两者合并执行，不重复排期                                                                                                        |
+| **M-5** | §8.5「编号 01–09」属于 RHYTHM                                                                                                                           | 代码有 `NEST_RHYTHM_NUMBER_MAX 9`（`nest_world_rhythm.h:79`）与 9 个 slot，但设备表容量只有 3（Kconfig:5）                                                                                                                                                                                  | 记矛盾（断链 B6）。**本批不动**，属 H3                                                                                                                           |
+| **M-6** | §8.4「1 只 → BLE Unicast」                                                                                                                           | `nest_effect.c:132-141` RHYTHM 分支只有广播                                                                                                                                                                                                                                     | **代码缺陷**，非手册问题（断链 B3）。按手册修                                                                                                                         |
+| **M-7** | ⚠️ **项目内部三份材料对 IO47 方向互相打架**                                                                                                                      | `README.md:96`=DIN / `AGENTS.md:133`=DOUT / 2026-10-02 MEMORY=CDATA(已作废)                                                                                                                                                                                                  | **三者都不是实测结论**。见 §4.2.1。处置：先验 Step 0（probe 0x18）＋ 播 1 kHz 看 IO47 vs IO48 波形裁定；裁定后**回写 `AGENTS.md` 与 `README.md` 使其一致**（H1_H2 门禁文档 §5 第 2 条早已预见这条）   |
+| **M-8** | SD 引脚：主理人给 CMD/D0 = IO11/IO7                                                                                                                      | `README.md:196-197` + DesignSpec K-13：CMD=IO17、D0=IO16，且明写「原表整体错位一格」                                                                                                                                                                                                      | **以 README/DesignSpec 为准**（有 `NLIO17 NLSD0CMD` 网标证据）。IO11 是 I2C MAIN SDA（`nest_i2c.c:12`），物理上不可能同时做 SD 信号                                          |
+| **M-9** | 手册 §13 称「ES7210 / ES8311 可通过 Espressif `esp_codec_dev` 体系管理」                                                                                      | 项目**不依赖** `esp_codec_dev`：`components/` 只有 `libhelix_mp3`、`managed_components/` 只有 `lvgl__lvgl`、`main/idf_component.yml` 只声明 `lvgl/lvgl 9.2.2`；`esp_codec_dev` 仅在注释里作为**移植来源**出现（`nest_audio.c:9`「ported from esp_codec_dev v1.5.11」、`:79`「from the esp_codec_dev table」） | 记矛盾但**不改现状**：本项目既定模式是**把寄存器序列 flatten 进模块**（ES8311 已这么做）。ES7210 **沿用同一模式**，不新增组件依赖 —— 理由见 §5.6                                                     |
+| **M-7** | §13「Espressif `esp_codec_dev` 同时提供 ES8311 playback 与 ES7210 record 的统一 Codec Device API」；§19.1 把「ES7210/ES8311 可通过 `esp_codec_dev` 体系管理」列为**已确认** | 项目**根本没有这个依赖**（`components/` 仅 `libhelix_mp3`；`managed_components/` 仅 `lvgl__lvgl`；`main/idf_component.yml` 仅 `lvgl/lvgl 9.2.2`）。`esp_codec_dev` 只出现在注释里当**出处**（`nest_audio.c:9, 79`），代码是**手工摊平**的                                                                        | 手册 §19.1 说的是"**技术上可行**"（这点成立），不是"**本项目已采用**"。**按现状执行**：ES7210 沿用"抄序列、摊平进模块"的既定做法（§5.6）。建议手册下次修订时把 §19.1 那条改成"可通过 esp_codec_dev 管理（本项目选择直接摊平寄存器序列）" |
 
 ---
 
@@ -1161,20 +1163,20 @@ graph TD
 
 ## 十一、2026-10-03 夜 · 厂商样例对齐与两项实测发现（增量）
 
-> 增量章节。来源三类：厂商同板型 Arduino 例程（一手代码）、正机原理图 PDF（文本层）、
+> 增量章节。来源三类：厂商同板型 Arduino 例程（一手代码）、正机原理图 PDF（文本层）、  
 > IDF v6.0.2 源码。**凡未实测的一律标「待实测」。**
 
 ### 11.1 ⭐ IO47 方向：官方样例与原理图网名相反，与本项目代码一致
 
-厂商包 `docs/ESP32-S3-Touch-LCD-1.85C-main/Arduino/examples/` 两份**用途相反**的例程，
+厂商包 `docs/ESP32-S3-Touch-LCD-1.85C-main/Arduino/examples/` 两份**用途相反**的例程，  
 引脚定义**完全一致**：
 
-| 文件 | 行 | 定义 |
-|---|---|---|
-| `08_esp_sr/08_esp_sr.ino`（录音，ES7210） | `:12` | `#define I2S_PIN_DIN GPIO_NUM_39` |
-| 同上 | `:13` | `#define I2S_PIN_DOUT GPIO_NUM_47` |
+| 文件                                                     | 行     | 定义                                 |
+| ------------------------------------------------------ | ----- | ---------------------------------- |
+| `08_esp_sr/08_esp_sr.ino`（录音，ES7210）                   | `:12` | `#define I2S_PIN_DIN GPIO_NUM_39`  |
+| 同上                                                     | `:13` | `#define I2S_PIN_DOUT GPIO_NUM_47` |
 | `03_audio_out_no_tf/03_audio_out_no_tf.ino`（播放，ES8311） | `:10` | `#define I2S_DOUT_PIN GPIO_NUM_47` |
-| 同上 | `:11` | `#define I2S_DIN_PIN GPIO_NUM_39` |
+| 同上                                                     | `:11` | `#define I2S_DIN_PIN GPIO_NUM_39`  |
 
 ⇒ **IO47 = DOUT（播放，去 ES8311 CDATA）；IO39 = DIN（录音，来自 ES7210 SDOUT1）。**
 
@@ -1189,13 +1191,13 @@ graph TD
 
 1. **这是强证据，不是实测裁定。** 它证明"厂商自己的固件把 IO47 当 DOUT 用"，
 
-   不证明"原理图网名错了"。两者都可能是真的（比如网名沿用了 ESP32 侧命名）。
+   不证明"原理图网名错了"。两者都可能是真的（比如网名沿用了 ESP32 侧命名）。  
    **A6-1（播一首歌听有没有声）才是裁定动作**，本节只是把证据摆平。
-2. **§7.1 文件变更总表里「T02：…删除 `.din=IO39` 的误配（`nest_audio.c:39`、`:416`）」
-   这条指令是错的，应予撤销。** IO39 正是官方例程的 DIN。
+2. **§7.1 文件变更总表里「T02：…删除 `.din=IO39` 的误配（`nest_audio.c:39`、`:416`）」  
+   这条指令是错的，应予撤销。** IO39 正是官方例程的 DIN。  
    按原指令删掉，等于把录音数据线接到错误引脚上。
 
-**对 M-7（IO47 方向三方打架）的处置建议**：以官方例程为准，
+**对 M-7（IO47 方向三方打架）的处置建议**：以官方例程为准，  
 `README.md:96` 与原理图网名列为"待 A6-1 复验的反向证据"，不再作为开工阻塞。
 
 ### 11.2 ⭐ `i2c_master_probe()` 把速率写死 100 kHz —— "400 kHz 假设"从未成立
@@ -1208,35 +1210,37 @@ components/esp_driver_i2c/i2c_master.c:1385
 //  I2C probe does not have i2c device module. So set the clock parameter independently
 ```
 
-`nest_i2c_probe()`（`nest_i2c.c:187`）直接转调它，**不经过任何 device config**。
-⇒ **T01 那次全总线扫描（0x00–0x7F）本来就是跑在 100 kHz** —— 与官方例程
+`nest_i2c_probe()`（`nest_i2c.c:187`）直接转调它，**不经过任何 device config**。  
+⇒ **T01 那次全总线扫描（0x00–0x7F）本来就是跑在 100 kHz** —— 与官方例程  
 `Wire.begin(SDA, SCL)` 的默认速率**完全相同**。
 
-**结论：`NEST_I2C_FREQ_HZ 400000` 不是 ES7210 不应答的原因。** 该假设（今天下午
+**结论：`NEST_I2C_FREQ_HZ 400000` 不是 ES7210 不应答的原因。** 该假设（今天下午  
 "最可能原因"排序第 1）**已证伪**，不必再排期验证。
 
 已落地（`e82de9f`）：
+
 - `CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ`，默认 **100 kHz**（对齐厂商例程）
 - **TOUCH 固定 400 kHz**（8 ms 轮询 CST816，降到 100 kHz 会吃掉轮询预算）
-- `nest_lcd.c:47` 那份重复的 `NEST_I2C_FREQ_HZ 400000` 已删除，改走
+- `nest_lcd.c:47` 那份重复的 `NEST_I2C_FREQ_HZ 400000` 已删除，改走  
   `nest_i2c_bus_speed_hz()` —— 它原本让 TCA9554 绕过总线速率设置
-- `nest_mic_probe.c` 每次扫描都打一行「scan ran at 100 kHz regardless of Kconfig」，
+- `nest_mic_probe.c` 每次扫描都打一行「scan ran at 100 kHz regardless of Kconfig」，  
   防止后来者重复这个假设
 
-⚠ 此项**只改寄存器事务速率**，不改变扫描速率（扫描恒 100 kHz）。
+⚠ 此项**只改寄存器事务速率**，不改变扫描速率（扫描恒 100 kHz）。  
 所以它对"ES7210 不应答"这个问题的**判别力是零**，别把它当成修复。
 
 **ES7210 仍不应答，剩下未排除的假设（按可查性排序）**
-1. `CE` / 复位脚挂在 TCA9554 的 EXIO2–EXIO7 上，而全项目对 EXIO2–7 **零驱动**
-   （`nest_lcd.c` 只用了 `EXIO_TOUCH_RST=BIT(0)` 与 `EXIO_LCD_RST=BIT(1)`）。
-   若如此，"不应答"是**固件漏使能**而非"器件没贴" —— 两者处置完全不同。
+
+1. `CE` / 复位脚挂在 TCA9554 的 EXIO2–EXIO7 上，而全项目对 EXIO2–7 **零驱动**  
+   （`nest_lcd.c` 只用了 `EXIO_TOUCH_RST=BIT(0)` 与 `EXIO_LCD_RST=BIT(1)`）。  
+   若如此，"不应答"是**固件漏使能**而非"器件没贴" —— 两者处置完全不同。  
    ⇒ **第一步是查原理图确认 CE 脚接法，不是改代码。**
 2. 数字电源轨（VDDP/VDDD）上电时序 —— 2.87 V 偏置只证明模拟侧（VDDM/VDDA）活着
 3. 焊接/器件本身
 
 ### 11.3 ⭐ PRD A3-4 的 0.230 基线是测试产物，不是算法性质
 
-PRD `STEP05_rhythm_prd_increment_2026-10-03.md` A3-4 写：
+PRD `STEP05_rhythm_prd_increment_2026-10-03.md` A3-4 写：  
 「抖动 ±60 ms 输入：`confidence < 0.5`（宿主单测基线 0.230，`T10_beat_algorithm_2026-10-02.md:94`）」
 
 **该基线不可复现，原因在测试源本身。**
@@ -1249,160 +1253,128 @@ const int64_t rel  = at - (int64_t)start;
 if (rel < 0 || rel >= (int64_t)frames) { continue; }   // ← 抖动出块的 click 被丢弃
 ```
 
-抖动 ±960 samples、块长 160 samples ⇒ **绝大多数 click 被丢弃**。
-实测输出：`jitter: confidence 0.230, onsets 7`，而 12 s @120 BPM 应放 **24** 个 click。
-⇒ 那个"抖动序列"实际是**抽稀序列**（7/24），间隔被拉成大而不规则的 gap，
+抖动 ±960 samples、块长 160 samples ⇒ **绝大多数 click 被丢弃**。  
+实测输出：`jitter: confidence 0.230, onsets 7`，而 12 s @120 BPM 应放 **24** 个 click。  
+⇒ 那个"抖动序列"实际是**抽稀序列**（7/24），间隔被拉成大而不规则的 gap，  
 CV 自然很高。**它不是 ±60 ms 抖动。**
 
 用不丢 click 的合成源重测（`nest_beat_synth`，抖动挂在理想栅格上不漂移）：
 
-| jitter | 实测间隔 sd | CV | confidence | bpm |
-|---|---|---|---|---|
-| ±0 ms | 0 ms | 0.000 | 0.986 | 120.0 |
-| ±30 ms | — | — | 0.954 | 118.8 |
-| ±60 ms | 44.9 ms | 0.090 | **0.922** | 116.5 |
-| ±120 ms | — | — | 0.840 | 116.5 |
-| ±240 ms | — | — | 0.765 | 92.3 |
+| jitter  | 实测间隔 sd | CV    | confidence | bpm   |
+| ------- | ------- | ----- | ---------- | ----- |
+| ±0 ms   | 0 ms    | 0.000 | 0.986      | 120.0 |
+| ±30 ms  | —       | —     | 0.954      | 118.8 |
+| ±60 ms  | 44.9 ms | 0.090 | **0.922**  | 116.5 |
+| ±120 ms | —       | —     | 0.840      | 116.5 |
+| ±240 ms | —       | —     | 0.765      | 92.3  |
 
-**为什么 < 0.5 不可能达到**：`nest_beat.c:326` 定义 `consistency = 1 - (sd / mean)`。
-CV 0.090 ⇒ 0.91，与实测吻合。要掉到 0.5 以下需要 **CV > 0.5**，
+**为什么 < 0.5 不可能达到**：`nest_beat.c:326` 定义 `consistency = 1 - (sd / mean)`。  
+CV 0.090 ⇒ 0.91，与实测吻合。要掉到 0.5 以下需要 **CV > 0.5**，  
 即 500 ms 的拍子上 sd > 250 ms —— 那不是"±60 ms"，那是半拍的散架。
 
 ⇒ **A3-4 的绝对阈值需要重切**，二选一：
-- **(a) 改判据（推荐）**：改成"±60 ms 的 confidence 必须显著低于节拍器"，
+
+- **(a) 改判据（推荐）**：改成"±60 ms 的 confidence 必须显著低于节拍器"，  
   例如 `< steady − 0.05`；绝对值交给 ±240 ms 档（实测 0.765，仍 > 0.5，故阈值建议定 0.85）
-- **(b) 改公式**：把 `consistency` 换成 `1 − CV/k`（k≈0.2），让 ±60 ms 落在 0.5 附近。
+- **(b) 改公式**：把 `consistency` 换成 `1 − CV/k`（k≈0.2），让 ±60 ms 落在 0.5 附近。  
   ⚠ 这会同时压低所有场景的 confidence，**A3-2 的 ≥0.6 需一并复校**，不是单边改动
 
-**未动既有 63-check 基线**：`scripts/test_nest_beat.c` 是 A6-2 的门禁项，
-修它的抖动源会让它自己的 `< 0.5` 断言失败（0.230 → ~0.92），
+**未动既有 63-check 基线**：`scripts/test_nest_beat.c` 是 A6-2 的门禁项，  
+修它的抖动源会让它自己的 `< 0.5` 断言失败（0.230 → ~0.92），  
 属**判据变更**而非 bug 修复，**须先拍板 (a)/(b)**。此处只登记，不擅自改。
 
 ### 11.4 官方 ESP-SR 例程与本项目配置逐项对齐（供 T02 手写 ES7210 序列用）
 
 `08_esp_sr.ino:9-21` 与 `:74-92`：
 
-| 项 | 官方值 | 本项目目标 | 一致? |
-|---|---|---|---|
-| I2C SDA / SCL | IO11 / IO10 | 同 | ✅ |
-| `ES7210_I2C_ADDR` | `0x40` | 扫描 0x40–0x43 | ✅ |
-| `ES7210_SAMPLE_RATE` | `16000` | 16 kHz | ✅ |
-| `ES7210_MCLK_MULTIPLE` | `256` | MCLK = 256·fs | ✅ |
-| `ES7210_BIT_WIDTH` | `16B` | 16 bit | ✅ |
-| `ES7210_I2S_FORMAT` | `I2S_FMT_I2S`（Standard） | H2 选型 Standard | ✅ |
-| `ES7210_MIC_BIAS` | `2V87` | 实测偏置 2–3 V | ✅ |
-| `ES7210_MIC_GAIN` | `36DB` | 待定 | — |
-| `ES7210_ADC_VOLUME` | `40` | 待定 | — |
-| I2S slot | `STEREO` | T02 目标 2 slot 取 slot 0 | ✅ |
-| **I2C 速率** | **`Wire.begin(SDA,SCL)` 无第三参 ⇒ 100 kHz** | 现已切 100 kHz | ✅（本次对齐） |
-| I2S DIN / DOUT | **IO39 / IO47** | 同（见 §11.1） | ✅ |
+| 项                      | 官方值                                      | 本项目目标                  | 一致?     |
+| ---------------------- | ---------------------------------------- | ---------------------- | ------- |
+| I2C SDA / SCL          | IO11 / IO10                              | 同                      | ✅       |
+| `ES7210_I2C_ADDR`      | `0x40`                                   | 扫描 0x40–0x43           | ✅       |
+| `ES7210_SAMPLE_RATE`   | `16000`                                  | 16 kHz                 | ✅       |
+| `ES7210_MCLK_MULTIPLE` | `256`                                    | MCLK = 256·fs          | ✅       |
+| `ES7210_BIT_WIDTH`     | `16B`                                    | 16 bit                 | ✅       |
+| `ES7210_I2S_FORMAT`    | `I2S_FMT_I2S`（Standard）                  | H2 选型 Standard         | ✅       |
+| `ES7210_MIC_BIAS`      | `2V87`                                   | 实测偏置 2–3 V             | ✅       |
+| `ES7210_MIC_GAIN`      | `36DB`                                   | 待定                     | —       |
+| `ES7210_ADC_VOLUME`    | `40`                                     | 待定                     | —       |
+| I2S slot               | `STEREO`                                 | T02 目标 2 slot 取 slot 0 | ✅       |
+| **I2C 速率**             | **`Wire.begin(SDA,SCL)` 无第三参 ⇒ 100 kHz** | 现已切 100 kHz            | ✅（本次对齐） |
+| I2S DIN / DOUT         | **IO39 / IO47**                          | 同（见 §11.1）             | ✅       |
 
-官方初始化序列关键两步（`docs/REF/es7210.cpp` 尾部，PRD/架构文档已引用）：
-`RESET_REG00 = 0x71` → `0x41`（Enable device）；`MIC12_POWER_REG4B` / `MIC34_POWER_REG4C` = `0x0F`。
+官方初始化序列关键两步（`docs/REF/es7210.cpp` 尾部，PRD/架构文档已引用）：  
+`RESET_REG00 = 0x71` → `0x41`（Enable device）；`MIC12_POWER_REG4B` / `MIC34_POWER_REG4C` = `0x0F`。  
 ⚠ **不开 ALC**（会压掉能量动态，直接破坏 onset 检测）。
 
 ### 11.5 本轮产物
 
-| 文件 | 内容 |
-|---|---|
-| `main/nest_beat_synth.c/.h`（新） | L2 合成注入源，纯 C 无 ESP-IDF，显式 xorshift32 |
+| 文件                                  | 内容                                                                                            |
+| ----------------------------------- | --------------------------------------------------------------------------------------------- |
+| `main/nest_beat_synth.c/.h`（新）      | L2 合成注入源，纯 C 无 ESP-IDF，显式 xorshift32                                                          |
 | `scripts/test_nest_beat_synth.c`（新） | **68 checks / 0 failures**：A3-2 / A3-3 / A3-3b / A3-4 排序 + 抖动扫描 / 双声道 slot-0（PRD U7）/ 复位后可重收敛 |
-| `main/Kconfig.projbuild` | `PAPILLON_NEST_I2C_MAIN_FREQ_KHZ`（默认 100） |
-| `main/nest_i2c.c/.h` | MAIN/TOUCH 速率分离 + `nest_i2c_bus_speed_hz()` |
-| `main/nest_lcd.c` | 删除重复的 `NEST_I2C_FREQ_HZ` |
-| `main/nest_mic_probe.c` | 扫描日志增补"IDF 写死 100 kHz"事实行 |
+| `main/Kconfig.projbuild`            | `PAPILLON_NEST_I2C_MAIN_FREQ_KHZ`（默认 100）                                                     |
+| `main/nest_i2c.c/.h`                | MAIN/TOUCH 速率分离 + `nest_i2c_bus_speed_hz()`                                                   |
+| `main/nest_lcd.c`                   | 删除重复的 `NEST_I2C_FREQ_HZ`                                                                      |
+| `main/nest_mic_probe.c`             | 扫描日志增补"IDF 写死 100 kHz"事实行                                                                     |
 
-**未做**：`nest_beat_capture`（T03 的另一半，需先解决 ES7210 通路）、
+**未做**：`nest_beat_capture`（T03 的另一半，需先解决 ES7210 通路）、  
 T04/T05、README/AGENTS 回写（属 T05，等 A7 实测值）。
 
-### 11.7.7 ⛔ 纠正：ES8311 的 `CE` **不是**使能脚，是 I2C 地址选择脚
+---
 
-主理人实测「codec 的 CE 直接接地、低电平」。**不要把它读成"芯片被禁用"** ——
-名字骗人。厂商头文件原文：
+## 十一（续）· 11.9 待确认 / 待验证清单（截至 2026-10-03 24:00）
 
-```
-docs/ESP32-S3-Touch-LCD-1.85C-main/Arduino/libraries/es8311/es8311.h:19
-  /* ES8311 address: CE pin low - 0x18, CE pin high - 0x19 */
-```
+> 一张表管到底。**凡未实测的一律不得写成结论。** 归属栏：🔧=需万用表/目视（主理人）、
+> 🔥=需烧录（板子连上后）、🧠=需拍板、💻=固件可独立完成。
 
-（`03_audio_out_no_tf/es8311.h:19` 与 `05_audio_out_tf/es8311.h:19` 同文。）
+### A. 硬件量测 —— 🔧 一支万用表就能推进（当前最高性价比）
 
-⇒ **`CE` 决定 I2C 地址，不决定芯片开关**：
+| # | 项 | 判据 | 为什么它排前面 |
+|---|---|---|---|
+| A1 | **量 `A3V3` 对地** | ≈3.31 V 为正常 | 首选共因：两个 codec 都吃 A3V3、RTC 吃数字 3V3。**一把区分"两 codec 同时没电"与"有电但不应答"** |
+| A2 | 量 U12 `VDDA`(22)/`VDDM`(23)/`VDDP`(6)/`VDDD`(7) | 均 ≈3.3 V | A1 异常时定位是哪一轨断了 |
+| A3 | 量 U9 `AVDD`(11)/`DVDD`(4)/`PVDD`(3) | 均 ≈3.3 V | 同上 |
+| A4 | 目视 `L5`/`L6`/`R33` 0Ω 跳线是否焊接 | 焊了才有电气连接 | 0R 未焊是"同 PCB 多版本"的常规做法，成本最低的解释 |
+| A5 | 量 U12 pin3(CDATA)↔IO11、pin4(CCLK)↔IO10 通断 | 导通 | 排除虚焊/断线 |
+| A6 | 量 U9 pin19(CDATA)↔IO11、pin1(CCLK)↔IO10 通断 | 导通 | 同上 |
+| A7 | 量 U7/U11 pin4(OUT) ↔ U12 `MIC1P/N`(16/15)、`MIC2P/N`(19/20) | 导通 ⇒ 麦克风在位 | **PRD U1 剩下的一半**（"U7/U11 是模拟 MEMS 麦"已闭合，"本体是否贴装"未闭合）<br>❌ 别量 `U7.pin1 ↔ U12.pin24` —— 无判别力 |
+| A8 | 量 `MIC_SD`(IO39) 有效电平 | 记录高/低 | 探针两个电平都会试，但默认值需实测确认（A3） |
 
-| CE 电平 | I2C 地址 |
-|---|---|
-| 低（接地） | **0x18** |
-| 高 | 0x19 |
+### B. 真机冒烟 —— 🔥 板子连上后（串口无设备，本轮未做）
 
-#### 这条实测说明什么
+| # | 项 | 判据 |
+|---|---|---|
+| B1 | **A6-1：MUSIC 播一首歌听有没有声** | ⭐ **一箭双雕**：既是不回归验收，也是 **IO47 方向裁定的最终证据**（IO47 若真是 DIN，MUSIC 从未出过声）。**当前性价比最高的单一动作** |
+| B2 | 5 世界左右滑动遍历（含回绕） | 无卡死 |
+| B3 | 双击唤出/收起调色板 | 生效 |
+| B4 | BLE 扫描→连接→订阅→写命令→Notify 全链路 | 通 |
+| B5 | 重跑探针，看 100 kHz 扫描在 A1–A6 修好后是否出现 0x18 / 0x40 | 出现即闭合 |
 
-✅ **地址配置正确，不是故障。** CE 接地 ⇒ 地址 = `0x18`，与三处完全一致：
-- 原理图 U9 旁标注 `ES8311_I2C_ADD：0x18`
-- 厂商例程 `es8311_create(I2C_NUM_0, ES8311_ADDRRES_0)`（= 0x18）
-- 本项目 `main/nest_audio.c:44` `NEST_AUDIO_ES8311_ADDR 0x18`
+### C. 待拍板 —— 🧠 需要你决定
 
-✅ 因此**不需要试 0x19**（虽然全 0x00–0x7F 扫描里 0x19 也无应答，可交叉印证）。
+| # | 项 | 候选 | 推荐 |
+|---|---|---|---|
+| C1 | **A3-4 阈值重切**（§11.3） | (a) 改判据为"显著低于节拍器"；<br>(b) 改 `consistency` 公式为 `1−CV/k` | **(a)**。(b) 会连带压低 A3-2 的 ≥0.6，是双边改动 |
+| C2 | 是否修 `scripts/test_nest_beat.c:196-204` 的抖动源缺陷 | 修 / 不修 | 与 C1 绑定：修了会让它自己的 `<0.5` 断言从 0.230 变 ~0.92。**先拍 C1** |
+| C3 | IO39 到底是 `MIC_SD` 还是 `I2S_DIN`（§11.7.6 遗留） | 以厂商例程 DIN=39 为准 / 等实测 | 以厂商例程为准，**B1 复验** |
 
-❌ **CE 接地不解释 0x18 不应答。** 若按"CE = chip enable"来读，会得出
-"接地 ⇒ 芯片被永久禁用 ⇒ 所以扫不到"，进而去改焊接把 CE 拉高 ——
-**那会把地址改成 0x19，越修越远。** 这是本节存在的唯一理由。
+### D. 固件可独立完成 —— 💻 不依赖硬件，随时可做
 
-#### 因此 0x18 / 0x40 不应答的原因仍未定，仍指向电源或焊接
+| # | 项 | 说明 |
+|---|---|---|
+| D1 | `nest_beat_capture`（T03 另一半） | **可先用合成源跑通**，等 ES7210 通路修好再切真实采集 —— 正是 PRD Q1=C 分层降级的路径，不被 A 组阻塞 |
+| D2 | T04 响应链路闭合（B3/B4/B5）+ Radio 节流 | 依赖 D1，不依赖硬件 |
+| D3 | `nest_mic_probe.c` NO-GO-A 文案 | 现文案暗示"器件不在"，应改"在总线上但不应答"（§11.7.5） |
+| D4 | `nest_audio.c:34-39` 的 H1 注释 | 需按 §11.1 结论更新（IO47=DOUT、IO39=DIN） |
+| D5 | `README.md:96` 与 `AGENTS.md §4.1` 回写（PRD A7-2） | 现写 IO47="数据输入"，与厂商例程相反 |
+| D6 | T05 H4 视觉参数实测 | 需真实麦克风，被 A7/B5 阻塞 |
 
-排除项累计：~~速率~~（§11.2）、~~总线~~（0x51 应答）、~~ES7210 不在总线上~~（§11.7.1）、
-~~CE 挂 TCA9554 EXIO~~（§11.7.6）、~~CE 接地即禁用~~（本节）。
+### 已完成、不再需要确认的（本轮收口）
 
-未排除（按性价比）：
-
-1. **模拟电源 A3V3**（首选共因，§11.7.6）—— 仍是第一判别点：**量 A3V3 对地**
-2. **U9/U12 本体及周边 0R 跳线焊接**（`L5`、`L6`、`R33 0Ω`）—— 目视
-3. **U12 pin3(CDATA)↔IO11、pin4(CCLK)↔IO10 通断**；U9 pin1(CCLK)/pin19(CDATA) 同理
-
-> ⚠ 附注：`ES7210` **没有 `CE` 脚**（其地址由 `AD0`(pin1)/`AD1`(pin2) 决定，
-> 0x40/0x41/0x42/0x43）。所以"codec 的 CE 接地"只可能是 ES8311，
-> 不能顺手推广到 ES7210 —— 两者的地址选择机制不同。
-
-### 11.7.8 ✅ ES7210 `AD0`/`AD1` 下拉接地 ⇒ 地址 **0x40**，配置正确
-
-主理人实测「ES7210 的 AD0、AD1 都已下拉接地」。厂商头文件把映射写死了：
-
-```
-docs/REF/es7210.h:26   | 1 | 0 | 0 | 0 | 0 | AD1 | AD0 | R/W |
-docs/REF/es7210.h:32   For example, if the chip's AD0,AD1 are connected to GND,
-                       its 7-bit slave address is 1000000b(0x40).
-docs/REF/es7210.h:35   #define ES7210_ADDRRES_00 (0x40)
-docs/REF/es7210.h:36   #define ES7210_ADDRESS_01 (0x41)
-docs/REF/es7210.h:37   #define ES7210_ADDRESS_10 (0x42)
-docs/REF/es7210.h:38   #define ES7210_ADDRESS_11 (0x43)
-```
-
-⇒ **AD0=0 / AD1=0 ⇒ 7-bit 地址 = 0x40**，与官方例程 `08_esp_sr.ino:18`
-`#define ES7210_I2C_ADDR (0x40)` 一致。
-
-#### ⛔ 由此排除「地址配错」
-
-探针此前扫的是 `0x40`/`0x41` 两候选（`nest_mic_probe.c:404`），全总线扫描
-`0x00`–`0x7F` 也覆盖了 0x40–0x43。**四个可能地址全部无应答** ⇒ 不是"猜错地址"。
-
-#### 三个器件的地址至此全部实测确认，且全部与厂商例程一致
-
-| 器件 | 地址决定方式 | 实测 | 地址 | 与厂商例程一致 | 总线应答 |
-|---|---|---|---|---|---|
-| PCF85063 (U5) RTC | 固定 | — | `0x51` | ✅ | ✅ **应答** |
-| ES8311 (U9) | `CE`(pin20) | 接地 | `0x18` | ✅ `ES8311_ADDRRES_0` | ❌ 不应答 |
-| ES7210 (U12) | `AD0`/`AD1` | 均接地 | `0x40` | ✅ `ES7210_I2C_ADDR 0x40` | ❌ 不应答 |
-
-#### ⇒ 结论：地址侧已无嫌疑，问题锁定在物理层
-
-三条地址**全部核对无误**、总线活性**由 0x51 证明**、速率**恒 100 kHz**、两 codec
-**确在总线上** —— 所有"配置/协议层"解释都用尽了。剩下的只有物理层：
-
-| 剩余候选 | 判别动作 |
-|---|---|
-| **A3V3 没电**（首选共因，§11.7.6） | 量 `A3V3` 对地（预期 ≈3.31 V）。同时量 U9 `AVDD`(11)/`DVDD`(4)/`PVDD`(3)、U12 `VDDA`(22)/`VDDM`(23)/`VDDP`(6)/`VDDD`(7) |
-| **周边 0R 跳线未焊**（`L5`/`L6`/`R33 0Ω`） | 目视 |
-| **CDATA/CCLK 虚焊或断线** | 量 U12 pin3↔IO11、pin4↔IO10；U9 pin19(CDATA)↔IO11、pin1(CCLK)↔IO10 |
-| **器件损坏 / 未贴** | 上述都通过后，考虑换片或确认 BOM 版本 |
-
-⚠ **不要为此改固件。** 地址、速率、总线都已证明正确，固件侧再怎么改也只有
-A3V3 之外的 GPIO 使能可能有效，而原理图已排除 EXIO 控制 codec 使能（§11.7.6）。
+- ✅ U7/U11 = 表贴模拟 MEMS 麦克风（§11.6）
+- ✅ ES7210 在 MAIN 总线 IO11/IO10（§11.7.1）
+- ✅ ES8311 地址 0x18（CE 接地，§11.7.7）
+- ✅ ES7210 地址 0x40（AD0/AD1 接地，§11.7.8）
+- ✅ 扫描恒 100 kHz，"400 kHz"假设证伪（§11.2）
+- ✅ codec 使能不受 TCA9554 EXIO 控制（§11.7.6）
+- ✅ A3-2 / A3-3 宿主单测通过（68 checks，§11.5）
