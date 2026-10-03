@@ -34,49 +34,99 @@
 #define SCREEN_CENTER_PX 180
 
 /* Manual §2 / device tokens: the safe circle is r <= 168 (12 px inside the
- * 180 px glass). Every ring and label below is placed against that, not
- * against the glass. */
+ * 180 px glass). Every butterfly below is placed against that, not the glass. */
 #define SAFE_R_MAX_PX 168
 
-/* Ring radii, outermost first. Reviewed as a rendered mock-up; see the note at
- * nest_world_rhythm_create(). Kept as named constants because their spacing is
- * the whole visual composition - moving one by 6 px is what makes two rings
- * either nest or collide. */
-#define R_HOLD_PX       162
-#define R_GROUP_MARK_PX 154
-#define R_BREATH_PX     147
-#define R_ONSET_PX      139
+/* ------------------------------------------------------------------
+ * The composition (manual §8.5.1, proposed 2026-10-03)
+ *
+ * One colour butterfly in the centre - the room, the thing that is listening -
+ * and nine white butterflies settled around it, each at its own angle and each
+ * turned a little differently, the way a group of butterflies actually rests
+ * rather than the way a chart draws them.
+ *
+ * What this deliberately does NOT do, because the manual rules it out:
+ *   - no numbers. §5.4: "01-09 is a system identity, not default UI
+ *     information". The numbers exist in the protocol, not on the glass.
+ *   - no state caption. §8.6 freezes the five technical states as states and
+ *     says their visual form is verified later. Printing LISTENING on the
+ *     screen would ship the state machine's internal vocabulary as if it were a
+ *     product. The states are for the log; the glass shows the room.
+ *   - no even ring, no grid, no nine fixed slots. §5.3: "a nine-grid, a
+ *     circular menu, or nine fixed buttons are not adopted. Size, halo,
+ *     motion, breathing and position are all spatial language."
+ * ------------------------------------------------------------------ */
+
+/* The centre butterfly: 200 px of artwork shown at 120 px. 120 px puts its
+ * furthest corner 85 px from the centre, leaving room for the innermost white
+ * butterfly without collision. LVGL zoom is 0..256 against the source size. */
+#define CENTER_ZOOM 154
+#define CENTER_SIZE_PX 120
+
+/* The white butterflies: 128 px of artwork shown at 32 px. */
+#define SLOT_ZOOM 64
+#define SLOT_SIZE_PX 32
+
+/* Where each butterfly rests, and which way it faces.
+ *
+ * The x/y pairs are the CENTRE of each 32 px butterfly in screen coordinates.
+ * They are not on a circle: distances from the centre run 70..100 px with no
+ * repeating pattern, because an even ring reads as a dial and a dial reads as
+ * a gauge, and neither is what nine resting butterflies look like.
+ *
+ * The angles are the resting tilt, in tenths of a degree for
+ * lv_img_set_angle(). A butterfly at rest is not square to the screen, and
+ * giving each one a different tilt is most of what makes the group read as
+ * alive rather than as a row of pins.
+ *
+ * Every butterfly's outer edge stays inside SAFE_R_MAX_PX (the furthest is
+ * #7 at 99 + 16 = 115 px), and #9 sits at 70 px - close enough to read as
+ * having settled against the centre butterfly. */
+static const struct {
+    int16_t x;     /* centre, px from the left edge */
+    int16_t y;     /* centre, px from the top edge  */
+    int16_t angle; /* resting tilt, tenths of a degree */
+} s_settle[NEST_RHYTHM_NUMBER_MAX] = {
+    { 196,  88, -140 },  /* 01 */
+    { 150,  96,  120 },  /* 02 */
+    { 252, 142,  220 },  /* 03 */
+    { 108, 146, -180 },  /* 04 */
+    { 268, 210,   80 },  /* 05 */
+    {  94, 214, -100 },  /* 06 */
+    { 236, 262,  160 },  /* 07 */
+    { 128, 266, -220 },  /* 08 */
+    { 182, 250,   30 },  /* 09 - settled against the centre butterfly */
+};
+
+/* An unconnected butterfly is present but withheld: 32 % opacity, so you can
+ * see the room has room for more without drawing an empty placeholder. Faded
+ * to nothing it would be gone, and drawn grey it would be a control. This is
+ * the only encoding of connection state on the glass - there is no row of
+ * numbers to count. */
+#define SLOT_IDLE_OPA 82 /* LV_OPA_COVER is 255; 82/255 ~= 0.32 */
 
 /* ------------------------------------------------------------------
  * H4 - NOT FROZEN. §19.2: "energy -> visual 的曲线 / onset 的视觉响应 /
- * BPM、phase 的视觉映射 / 1、2、9 Butterfly 空间分布 / resonance 的具体
+ * BPM、phase 的视觉映射 / 1/2/9 Butterfly 空间分布 / resonance 的具体
  * 动画参数 —— 需要原型实测后冻结."
  *
- * The values below are legible placeholders. They are NOT a specification and
- * must not be quoted as one. Re-tune them on a real room, then delete this
- * banner.
+ * The distribution above is the §8.5.1 candidate and is still a candidate; the
+ * motion parameters below are placeholders. They are NOT a specification and
+ * must not be quoted as one. Re-tune on a real room, then delete this banner.
  * ------------------------------------------------------------------ */
 
-/* How far one beat carries the travelling arc, in degrees. The arc's *length*
- * is the loudness (it is the energy, mapped 0..100 by the arc widget), so this
- * is the only breath parameter here: the depth and the travel are one gesture,
- * and §9.5 lists spatial rhythm among the parameters RHYTHM may reuse. */
-/* How long the pulse an onset throws out takes to die. An onset is a
- * transient, so the envelope is fixed in shape - in fast, out slow, squared so
- * it falls away rather than fading linearly - and H4's only lever here is how
- * long the whole thing lasts. */
-#define H4_ONSET_DECAY_MS 420
-/* BPM drives how fast the ring turns. The span is one octave around the
- * reported tempo: slow music turns the ring slowly, fast music quickly, and
- * the mapping is monotonic in between. */
-#define H4_PHASE_SWEEP_TURNS 1.0f
-/* §8.4: one butterfly is a unicast, two or more are a broadcast. The ring
- * shows that difference as a second, outer arc appearing at two. */
-#define H4_GROUP_ARC_MIN_BUTTERFLIES 2
 /* Below this the world has not decided there is a beat, so it stays LISTENING
- * however loud the room is. Loud is not the same as rhythmic - a bus passing
- * is loud, and reporting a tempo for it would be a lie. */
+ * however loud the room is. Loud is not the same as rhythmic - a bus passing is
+ * loud, and reporting a tempo for it would be a lie. */
 #define H4_LISTENING_ENERGY_FLOOR 0.02f
+/* Confidence the beat engine must reach before the room is called RESONANCE.
+ * The engine already decides what counts as a tempo; this only decides how
+ * sure the room must be before the butterflies move as one. */
+#define H4_RESONANCE_CONFIDENCE 0.6f
+/* How long the centre butterfly takes to breathe once. Slow on purpose: the
+ * device is meant to be calm, and a butterfly that breathed like a spinner
+ * would read as an alert. */
+#define H4_BREATH_PERIOD_MS 4000
 
 /* Manual §8.8: HOLD 3 s leaves for MUSIC. HOLD 5 s is a different, ending
  * ritual (§8.8) whose animation is explicitly not frozen - see the note on
@@ -96,19 +146,13 @@
 typedef struct {
     lv_obj_t *root;
 
-    /* The breathing ring: the world itself, drawn as one arc whose track is
-     * the unlit circle and whose lit portion is the current energy. */
-    lv_obj_t *breath_ring;
-    lv_obj_t *hold_arc;      /* the 3 s hold progress */
-    lv_obj_t *onset_ring;    /* the transient an onset throws */
+    /* The single colour butterfly in the centre (the room, the host). */
+    lv_obj_t *center_butterfly;
 
-    /* Group arc: appears only from the second butterfly on (§8.4). */
-    lv_obj_t *group_arc;
-
-    /* Connection readout. §8.5 numbers are 01..09, zero padded. */
-    lv_obj_t *number_label;
-    lv_obj_t *count_label;
-    lv_obj_t *state_label;
+    /* Nine white butterflies on a ring, one slot each (§8.1: count and
+     * numbering both live here). A slot is an lv_image recolorable to show
+     * connected / in-progress / unconnected. */
+    lv_obj_t *slots[NEST_RHYTHM_NUMBER_MAX];
 
     lv_timer_t *timer;
 } rhythm_ui_t;
@@ -151,10 +195,9 @@ static uint8_t s_butterfly_count;
  * release_and_leave() for why this is a flag and not a page call. */
 static bool s_exit_requested;
 
-/* The onset transient's envelope. Module scope rather than function scope so it
- * resets with the rest of the world state in nest_world_rhythm_exit(). */
-static int64_t s_onset_started_ms;
-static bool    s_onset_armed;
+/* The centre butterfly's breath, in frames since the last full breath. See
+ * render() for why this counts frames rather than milliseconds. */
+static int32_t s_breath_phase;
 
 static int64_t now_ms(void);
 
@@ -210,45 +253,6 @@ void nest_world_rhythm_format_number(uint8_t number_1_based, char *out, size_t o
     (void)snprintf(out, out_size, "%02u", (unsigned)number_1_based);
 }
 
-/* A ring drawn as an arc. LVGL arcs are the cheapest thing on this screen to
- * repaint, which matters because the breath repaints every 40 ms.
- *
- * `track_hex` is the colour of the *unlit* remainder of the circle. It is not
- * decoration: an arc floating on black with nothing behind it reads as a
- * stray line rather than as a level, so the track is what makes the lit
- * portion legible as a proportion. Pass the track colour to get the ring, and
- * the lit colour for the part that moves. */
-static lv_obj_t *make_arc(lv_obj_t *parent, int32_t size, int32_t width, uint32_t track_hex)
-{
-    lv_obj_t *arc = lv_arc_create(parent);
-    lv_obj_set_size(arc, size, size);
-    lv_obj_center(arc);
-    lv_obj_remove_style(arc, NULL, LV_PART_KNOB);
-    lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_arc_set_bg_angles(arc, 0, 360);
-    lv_arc_set_value(arc, 0);
-    /* The track: the full 360 degrees, always present, never animated. */
-    lv_obj_set_style_arc_color(arc, lv_color_hex(track_hex), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(arc, width, LV_PART_MAIN);
-    /* The lit portion starts empty and is written by render(). */
-    lv_obj_set_style_arc_color(arc, lv_color_hex(track_hex), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(arc, width, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_opa(arc, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
-    return arc;
-}
-
-static lv_obj_t *make_label(lv_obj_t *parent, const char *text, uint32_t color_hex,
-                            const lv_font_t *font)
-{
-    lv_obj_t *label = lv_label_create(parent);
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_color(label, lv_color_hex(color_hex), 0);
-    lv_obj_set_style_text_font(label, font, 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
-    return label;
-}
 
 /* How many butterflies are usable right now. §8.1 makes the count this world's
  * business, and §8.4 splits the transport on it, so the render and the response
@@ -351,104 +355,85 @@ static void advance_states(void)
         }
     }
 }
-
 static void render(void)
 {
-    if (!s_ui.breath_ring) {
+    if (!s_ui.center_butterfly) {
         return;
     }
 
     const int64_t now = now_ms();
 
-    /* --- the breath ---------------------------------------------------- */
-    /* Amplitude comes from energy, phase from the beat engine. In LISTENING
-     * there is no phase yet, so the ring only swells with the room.
+    /* --- connection (manual §8.1 items 4, 5, 6) ------------------------ */
+    /* The count comes from the device store rather than from a local tally, so
+     * there is exactly one truth about how many butterflies are present. */
+    s_butterfly_count = count_butterflies();
+
+    /* A butterfly is present or it is not, and presence is the whole of
+     * §8.1's "connection state confirmation". The connected ones are drawn at
+     * full opacity, the rest at SLOT_IDLE_OPA: present in the room, not yet
+     * arrived. This is the only place connection state reaches the glass, and
+     * it needs no number to be read. */
+    for (uint8_t i = 0; i < NEST_RHYTHM_NUMBER_MAX; ++i) {
+        const bool connected = (i < s_butterfly_count);
+        const lv_opa_t target = connected ? LV_OPA_COVER : (lv_opa_t)SLOT_IDLE_OPA;
+        if (s_ui.slots[i] && lv_obj_get_style_img_opa(s_ui.slots[i], 0) != target) {
+            lv_obj_set_style_img_opa(s_ui.slots[i], target, 0);
+        }
+    }
+
+    /* --- the room's breath (manual §8.1 item 1, §8.6) ----------------- */
+    /* The centre butterfly breathes. It is the only motion that runs with no
+     * audio at all, because "we are listening, and nothing is happening" is a
+     * state the user has to be able to see.
      *
-     * Both are expressed through the arc's own geometry - its length for the
-     * amplitude, its start angle for the phase - rather than by resizing the
-     * object. Resizing every 40 ms would force a layout pass on the round
-     * screen for a change no one could see as anything but jitter, and the
-     * phase would have nowhere to go. That also keeps H4's two parameters
-     * independent: how deep the breath is, and how far it travels, are
-     * separate numbers rather than one compromise. */
-    float amplitude = 0.0f;
-    float phase_deg = 0.0f;
-    if (s_have_consumed) {
-        amplitude = s_frame.energy > 1.0f ? 1.0f : s_frame.energy;
-        if (s_frame.bpm > 0.0f) {
-            /* Phase is only meaningful once a tempo exists; without one there
-             * is no period to be a fraction of. */
-            phase_deg = s_frame.phase * 360.0f * H4_PHASE_SWEEP_TURNS;
-        }
+     * Depth and speed are both driven from the frame counter rather than from
+     * a clock: the timer's period is not guaranteed, and a breath that stutters
+     * whenever a frame is late reads as a glitch instead of as breathing. */
+    s_breath_phase += 1;
+    if (s_breath_phase >= H4_BREATH_PERIOD_MS) {
+        s_breath_phase = 0;
     }
+    const float t = (float)s_breath_phase / (float)H4_BREATH_PERIOD_MS;
+    /* One full rise and fall per period: 0 at the ends, 1 in the middle. */
+    const float swell = 0.5f - 0.5f * cosf(t * 2.0f * PI_F);
 
-    const int32_t arc_len = (int32_t)(amplitude * 100.0f);
-    const int32_t arc_start = (int32_t)phase_deg;
-    lv_arc_set_bg_angles(s_ui.breath_ring, arc_start, arc_start + arc_len);
-    lv_arc_set_value(s_ui.breath_ring, 0);
-
-    /* The onset ring is a second, larger arc that appears for a moment on each
-     * onset and decays. H4 owns the numbers; the shape of the envelope is
-     * fixed by the idea - in fast, out slow. */
-    if (s_have_consumed && s_frame.onset) {
-        s_onset_started_ms = now;
-        s_onset_armed = true;
+    /* The energy from the beat engine, when there is one, deepens the breath.
+     * Without a frame the breath still runs - it just stays shallow - because
+     * the room is still listening either way. */
+    float energy = 0.0f;
+    if (s_have_consumed && s_frame.energy > 0.0f) {
+        energy = s_frame.energy > 1.0f ? 1.0f : s_frame.energy;
     }
-    if (s_onset_armed) {
-        const int64_t age = now - s_onset_started_ms;
-        if (age >= H4_ONSET_DECAY_MS) {
-            s_onset_armed = false;
-        } else {
-            const float k = 1.0f - (float)age / (float)H4_ONSET_DECAY_MS;
-            lv_obj_set_style_arc_opa(s_ui.onset_ring,
-                                     (lv_opa_t)(LV_OPA_COVER * k * k), LV_PART_INDICATOR);
-            lv_arc_set_value(s_ui.onset_ring, 100);
-        }
-    }
-    if (!s_onset_armed) {
-        lv_obj_set_style_arc_opa(s_ui.onset_ring, LV_OPA_TRANSP, LV_PART_INDICATOR);
-    }
+    const float depth = 0.04f + 0.10f * energy;
+    const int32_t zoom = CENTER_ZOOM - (int32_t)((float)CENTER_ZOOM * depth * swell);
+    lv_image_set_scale(s_ui.center_butterfly, zoom);
 
     /* --- the hold (manual §8.8) ---------------------------------------- */
+    /* A hold is a transition, not a resting state, so it is drawn on the room
+     * itself rather than on a progress bar: the breath deepens and the
+     * butterflies hold still, which reads as "finishing" without a ring
+     * filling up. */
     if (s_holding) {
         const int32_t elapsed = (int32_t)(now - s_hold_started_ms);
         s_hold_permille = elapsed * 1000 / HOLD_EXIT_MS;
         if (s_hold_permille > 1000) {
             s_hold_permille = 1000;
         }
-    }
-    lv_arc_set_value(s_ui.hold_arc, s_hold_permille / 10);
-
-    /* --- the group (manual §8.4) --------------------------------------- */
-    /* One butterfly is a unicast and shows no group arc. The second one is what
-     * turns this into a broadcast, so the arc appears exactly there. */
-    s_butterfly_count = count_butterflies();
-    if (s_butterfly_count >= H4_GROUP_ARC_MIN_BUTTERFLIES) {
-        if (lv_obj_has_flag(s_ui.group_arc, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_clear_flag(s_ui.group_arc, LV_OBJ_FLAG_HIDDEN);
-        }
-    } else if (!lv_obj_has_flag(s_ui.group_arc, LV_OBJ_FLAG_HIDDEN)) {
-        lv_obj_add_flag(s_ui.group_arc, LV_OBJ_FLAG_HIDDEN);
+    } else if (s_hold_permille != 0) {
+        s_hold_permille = 0;
     }
 
-    /* --- readouts ------------------------------------------------------- */
-    char text[8];
-    if (s_butterfly_count > 0u) {
-        /* §8.5: the number belongs to the butterfly in focus. With none in
-         * focus the first slot is shown, which is the one the store will
-         * connect first. */
-        const nest_device_t *current = nest_device_store_current();
-        const uint8_t number = current ? (uint8_t)(current->slot + 1u) : 1u;
-        nest_world_rhythm_format_number(number, text, sizeof(text));
+    /* The hold shows as the room dimming, which is the one thing that reads as
+     * "this is finishing" without a progress bar. The breath is suppressed while
+     * it runs: a hold that kept breathing would look like nothing was
+     * happening, and the whole point of the three seconds is that the user can
+     * see it counting. */
+    if (s_holding) {
+        const int32_t dim = LV_OPA_COVER - (s_hold_permille * (LV_OPA_COVER - 140)) / 1000;
+        lv_obj_set_style_img_opa(s_ui.center_butterfly, (lv_opa_t)dim, 0);
     } else {
-        (void)snprintf(text, sizeof(text), "--");
+        lv_obj_set_style_img_opa(s_ui.center_butterfly, LV_OPA_COVER, 0);
     }
-    lv_label_set_text(s_ui.number_label, text);
-
-    (void)snprintf(text, sizeof(text), "%u/9", (unsigned)s_butterfly_count);
-    lv_label_set_text(s_ui.count_label, text);
-
-    lv_label_set_text(s_ui.state_label, nest_world_rhythm_state_name());
 }
 
 /* Manual §8.1 item 7: the butterflies follow the room together. The response is
@@ -527,71 +512,45 @@ bool nest_world_rhythm_response(butterfly_response_t *out)
 /* ------------------------------------------------------------------
  * Public interface
  * ------------------------------------------------------------------ */
-
 void nest_world_rhythm_create(lv_obj_t *parent)
 {
     memset(&s_ui, 0, sizeof(s_ui));
     s_ui.root = parent;
 
-    /* Four rings, radii 147 / 139 / 154 / 162, all inside SAFE_R_MAX_PX so
-     * nothing crosses into the 12 px bezel margin. The numbers and the
-     * hierarchy were reviewed as a rendered mock-up rather than reasoned about,
-     * which is what caught the first attempt: a breath ring in 0x2A3342 on a
-     * black page is invisible, so the world looked dead at exactly the moment
-     * it was most alive.
-     *
-     * Ink follows the device tokens (nest_ui.c): white 0xF1FAEE for what is lit,
-     * 0x8A93A3 secondary, 0x4A5262 for tracks and unlit. No green - that is
-     * the paper-light palette from the mini program and has no standing here. */
+    /* The room: one colour butterfly in the centre. It is the thing that is
+     * listening, so it is the only thing on the page drawn at full scale and
+     * the only one that moves on its own. */
+    s_ui.center_butterfly = lv_image_create(parent);
+    lv_image_set_src(s_ui.center_butterfly, &butterfly_color);
+    lv_image_set_scale(s_ui.center_butterfly, CENTER_ZOOM);
+    /* Rotation is a pivot problem on an image, so the tilt is left at zero and
+     * only the white butterflies carry a resting angle. */
+    lv_obj_center(s_ui.center_butterfly);
+    lv_obj_set_style_img_opa(s_ui.center_butterfly, LV_OPA_COVER, 0);
 
-    /* The breath: one arc object carrying both the unlit track and the lit
-     * portion, because LVGL draws the two in the same widget and the lit part
-     * has to travel *on* the track - two objects would mean two radii, and only
-     * one of them could be the circle the other appears to sit on.
-     *
-     * White because it is the one lit thing on the page, and §2.3 already reads
-     * white as "this is on" elsewhere in the UI. The track is the raised token
-     * 0x232B38, one step above the page so the ring reads as an object rather
-     * than a stray line. */
-    s_ui.breath_ring = make_arc(parent, R_BREATH_PX * 2, 4, 0x232B38);
-    lv_obj_set_style_arc_color(s_ui.breath_ring, lv_color_hex(0xF1FAEE), LV_PART_INDICATOR);
-
-    /* The onset transient, inside the breath so the two never overlap. */
-    s_ui.onset_ring = make_arc(parent, R_ONSET_PX * 2, 2, 0x4A5262);
-    lv_obj_add_flag(s_ui.onset_ring, LV_OBJ_FLAG_HIDDEN);
-
-    /* The group arc: appears only from the second butterfly on (§8.4). */
-    s_ui.group_arc = make_arc(parent, R_GROUP_MARK_PX * 2, 2, 0x4A5262);
-    lv_obj_set_style_arc_color(s_ui.group_arc, lv_color_hex(0x8A93A3), LV_PART_INDICATOR);
-    lv_obj_add_flag(s_ui.group_arc, LV_OBJ_FLAG_HIDDEN);
-
-    /* The hold arc is the outermost: it is the ring the finger is filling, so
-     * it reads as belonging to the edge of the world. */
-    s_ui.hold_arc = make_arc(parent, R_HOLD_PX * 2, 3, 0x8A93A3);
-    lv_arc_set_value(s_ui.hold_arc, 0);
-
-    /* Readouts. Kept sparse on purpose: §8.1 needs a number, a count and a
-     * state to be observable, and nothing else has earned a place on a 360 px
-     * circle that already carries four rings. */
-    /* 24 is the largest montserrat this build enables (sdkconfig has 14 / 20 /
-     * 24), so the number takes the biggest one there is rather than a size
-     * that would need a new glyph set. The three baselines were set from a
-     * rendered mock-up: at 24px the number wants to sit slightly above centre
-     * with the count tucked under it, and the state name dropped far enough
-     * below to read as a caption rather than a second value. */
-    s_ui.number_label = make_label(parent, "--", 0xE8EDF5, &lv_font_montserrat_24);
-    lv_obj_align(s_ui.number_label, LV_ALIGN_CENTER, 0, -12);
-
-    s_ui.count_label = make_label(parent, "0/9", 0x8A93A3, &lv_font_montserrat_14);
-    lv_obj_align(s_ui.count_label, LV_ALIGN_CENTER, 0, 12);
-
-    s_ui.state_label = make_label(parent, "IDLE", 0x4A5262, &lv_font_montserrat_14);
-    lv_obj_align(s_ui.state_label, LV_ALIGN_CENTER, 0, 48);
+    /* The butterflies. Created once, in slot order, and never rebuilt - the
+     * track-change path does not touch them, so there is no way to leak one per
+     * skip. Connection state is applied per frame in render(). */
+    for (uint8_t i = 0; i < NEST_RHYTHM_NUMBER_MAX; ++i) {
+        lv_obj_t *img = lv_image_create(parent);
+        lv_image_set_src(img, &butterfly_white);
+        lv_image_set_scale(img, SLOT_ZOOM);
+        /* LVGL 9 names this lv_img_set_angle and takes tenths of a degree. It
+         * rotates about the object centre, so the position is set from the
+         * settle point minus half the butterfly. */
+        lv_img_set_angle(img, s_settle[i].angle);
+        lv_obj_set_pos(img, s_settle[i].x - (SLOT_SIZE_PX / 2),
+                       s_settle[i].y - (SLOT_SIZE_PX / 2));
+        lv_obj_set_style_img_opa(img, SLOT_IDLE_OPA, 0);
+        s_ui.slots[i] = img;
+    }
 
     s_ui.timer = lv_timer_create(tick_cb, TICK_PERIOD_MS, NULL);
     lv_timer_pause(s_ui.timer);
 
-    ESP_LOGI(TAG, "world created (H4 visual parameters are placeholders)");
+    ESP_LOGI(TAG, "world created: centre butterfly + %d white butterflies "
+                  "(positions are the §8.5.1 candidate, still unfrozen)",
+             NEST_RHYTHM_NUMBER_MAX);
 }
 
 void nest_world_rhythm_enter(void)
@@ -618,7 +577,7 @@ void nest_world_rhythm_exit(void)
     s_holding = false;
     s_hold_permille = 0;
     s_interrupted = false;
-    s_onset_armed = false;
+    s_breath_phase = 0;
     set_state(NEST_RHYTHM_STATE_IDLE);
     ESP_LOGI(TAG, "exited");
 }

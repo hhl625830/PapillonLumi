@@ -78,6 +78,17 @@ typedef enum {
 #define NEST_RHYTHM_NUMBER_MIN 1  /* §8.5: 01 */
 #define NEST_RHYTHM_NUMBER_MAX 9  /* §8.5: 09 */
 
+/* The butterflies. Both are generated assets already compiled into the firmware
+ * by nest_ui.c, which includes their .c files as translation units - so they
+ * are DECLARED here rather than included, because including a second time would
+ * define the same descriptor in two objects and the link would fail on a
+ * duplicate symbol.
+ *
+ * butterfly_color is 200x200, butterfly_white is 128x128, both ARGB8888 (see
+ * the generated descriptors under main/assets). */
+extern const lv_image_dsc_t butterfly_color;
+extern const lv_image_dsc_t butterfly_white;
+
 /* Build the world inside `parent` (the RHYTHM page container). Call once from
  * nest_ui while the LVGL lock is free; the private timer starts paused so an
  * off-screen world costs nothing. */
