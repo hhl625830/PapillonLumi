@@ -98,12 +98,26 @@ static const struct {
     { 182, 250,   30 },  /* 09 - settled against the centre butterfly */
 };
 
-/* An unconnected butterfly is present but withheld: 32 % opacity, so you can
- * see the room has room for more without drawing an empty placeholder. Faded
- * to nothing it would be gone, and drawn grey it would be a control. This is
- * the only encoding of connection state on the glass - there is no row of
- * numbers to count. */
-#define SLOT_IDLE_OPA 82 /* LV_OPA_COVER is 255; 82/255 ~= 0.32 */
+/* How an unconnected butterfly is told from a connected one.
+ *
+ * The first version used opacity alone - 32 % for unconnected, full for
+ * connected - and the photograph of the real device showed it does not work.
+ * This panel is an ST77916, and it renders the page's 0x04060A as a light grey
+ * rather than black, so a white butterfly at 32 % is still plainly visible and
+ * "connected" cannot be told from "not yet arrived". The whole point of §8.1's
+ * connection confirmation is that you can see it, so the encoding has to
+ * survive the panel, not just the mock-up.
+ *
+ * Ink carries it now: a connected butterfly keeps its own white, an
+ * unconnected one is recoloured to the device's unlit token 0x4A5262 - the
+ * same value TIME already uses for "not lit" (nest_ui.c:763). Opacity only
+ * reinforces it, at a much lower ratio, so the two cues agree instead of one
+ * of them carrying the whole meaning alone.
+ *
+ * No green: 0x5DCAA5 belongs to the mini program's paper-light palette and has
+ * no authority on this dark page. */
+#define SLOT_UNLIT_HEX 0x4A5262
+#define SLOT_UNLIT_OPA 140 /* faint on top of the recolour, not the signal */
 
 /* ------------------------------------------------------------------
  * H4 - NOT FROZEN. §19.2: "energy -> visual 的曲线 / onset 的视觉响应 /
@@ -374,9 +388,21 @@ static void render(void)
      * arrived. This is the only place connection state reaches the glass, and
      * it needs no number to be read. */
     for (uint8_t i = 0; i < NEST_RHYTHM_NUMBER_MAX; ++i) {
+        if (!s_ui.slots[i]) {
+            continue;
+        }
         const bool connected = (i < s_butterfly_count);
-        const lv_opa_t target = connected ? LV_OPA_COVER : (lv_opa_t)SLOT_IDLE_OPA;
-        if (s_ui.slots[i] && lv_obj_get_style_img_opa(s_ui.slots[i], 0) != target) {
+        /* Recolour is set once at create time for the unconnected look, so
+         * only the transition is written here - and LVGL has no "unset", so
+         * connected butterflies are put back to full white explicitly rather
+         * than left as they were found. */
+        const lv_color_t ink = lv_color_hex(connected ? 0xFFFFFFu : SLOT_UNLIT_HEX);
+        if (lv_color_to_int(lv_obj_get_style_img_recolor(s_ui.slots[i], 0)) !=
+            lv_color_to_int(ink)) {
+            lv_obj_set_style_img_recolor(s_ui.slots[i], ink, 0);
+        }
+        const lv_opa_t target = connected ? LV_OPA_COVER : (lv_opa_t)SLOT_UNLIT_OPA;
+        if (lv_obj_get_style_img_opa(s_ui.slots[i], 0) != target) {
             lv_obj_set_style_img_opa(s_ui.slots[i], target, 0);
         }
     }
@@ -541,7 +567,11 @@ void nest_world_rhythm_create(lv_obj_t *parent)
         lv_img_set_angle(img, s_settle[i].angle);
         lv_obj_set_pos(img, s_settle[i].x - (SLOT_SIZE_PX / 2),
                        s_settle[i].y - (SLOT_SIZE_PX / 2));
-        lv_obj_set_style_img_opa(img, SLOT_IDLE_OPA, 0);
+        /* Created unconnected: recoloured to the unlit token and held faint, so
+         * a butterfly that never arrives never looks present. render() promotes
+         * it to white when the store says so. */
+        lv_obj_set_style_img_recolor(img, lv_color_hex(SLOT_UNLIT_HEX), 0);
+        lv_obj_set_style_img_opa(img, SLOT_UNLIT_OPA, 0);
         s_ui.slots[i] = img;
     }
 
