@@ -3,7 +3,7 @@
 > **性质**：增量 PRD，不是完整 PRD。
 > **唯一产品依据**：`docs/FINAL/PAPILLON_Nest_V2.0_产品开发手册_定版_v2.md`（2310 行，V2.0-FROZEN）。
 > 本文件只写 STEP 05 这一段的产品边界、优先级、待拍板项与验收标准。**不重写、不覆盖** FROZEN 正文，也不重写 `docs/ARCHIVE/engineering/` 基线。
-> **状态**：2026-10-03 定稿，**Q10 / Q11 / Q12 已由主理人拍板**；**Q1–Q9 待主理人逐项确认**（每项已附推荐默认值）。
+> **状态**：2026-10-03 定稿。**Q1–Q12 全部已定案**：Q10 / Q11 / Q12 由主理人逐项拍板；**Q1–Q9 由主理人**按本文件所附推荐默认值**整体采纳**（依据项目铁律「待拍板项有推荐默认值时按默认值推进」，且这九项无一是"两套规范互相矛盾、必须二选一"的改道级冲突）。<br>⇒ **本文件已无阻塞项，可直接作为 STEP 05 的产品依据使用。**
 > **引用章节**：手册 §8（RHYTHM 全套）、§8.9（音频技术前提必须先验证）、§9.3（响应定版规则）、§12（Audio 架构）、§14（Beat Engine）、§19.2（H1–H6）、§20（Coding 前置冻结顺序）、§21 STEP 05、§23（最终原则）。
 > **上游门禁**：`docs/PLAN/H1_H2_硬件门禁结论_2026-09-19.md`、`docs/PLAN/T10_beat_algorithm_2026-10-02.md`。
 
@@ -243,6 +243,15 @@ nest_effect 永远收不到任何 RHYTHM 响应  → 蝴蝶永不律动
 ## 6. 待拍板清单（每项附推荐默认值）
 
 > 本项目铁律：**待拍板问题必须附推荐默认值**。主理人未回复时，架构师/工程师按"推荐默认值"推进。
+>
+> ✅ **2026-10-03 定案状态**：**Q1–Q12 全部已定案，本表无剩余阻塞项。**
+> - **Q10 / Q11 / Q12**：由主理人逐项拍板，见各行的「✅ 已拍板」标注。
+> - **Q1–Q9**：由主理人**按本表所附推荐默认值整体采纳**（2026-10-03 确认）。理由：项目铁律「待拍板项有推荐默认值时按默认值推进」，且这九项**无一是"两套规范互相矛盾、必须二选一"的改道级冲突**。
+> - ⇒ 本表中所有"推荐默认值"**自本日起即为执行值**，不再是建议值。**改动其中任何一项需重新走拍板。**
+>
+> ⚠️ **两处例外，改道级，已下发给架构师作为硬止损**：
+> 1. **Q7 的改道条件**：A6-1（MUSIC 出声核验）失败 → **STEP 05 暂停，先修 MUSIC**，且**同时触发 IO47 方向裁定**。
+> 2. **Q1 若为 `MIC_ABSENT`** → 不停工，直接走 **§5.2 分层降级**；此时 P1-3（合成注入源）**自动升 P0**。
 
 | # | 待拍板问题 | 为什么现在要拍 | **推荐默认值** | 影响面 |
 |---|---|---|---|---|
@@ -270,7 +279,28 @@ nest_effect 永远收不到任何 RHYTHM 响应  → 蝴蝶永不律动
 | **R1** | **9-slot UI 与 capacity=3 的缺口** | UI 恒定渲染 **9** 个 slot（`nest_world_rhythm.c:534–546`），而 `CONFIG_PAPILLON_NEST_MAX_DEVICES` 默认 **3**、range 上限 **6**（`Kconfig.projbuild:3–6`），故**第 4–9 slot 在当前配置下永远停在未连接态**。<br>**这不是缺陷**——未连接态表达「等待生命」，符合 §5.2「0 = 空宇宙 / 等待生命」（:254）。<br>**但**：在容量抬升前，**加入流程「第 4 只起」的视觉无法验收** | 硬件门禁允许 **≥4 只同时连接**，且容量配置相应上调（P2-7）。在此之前 H3 的第 4–9 只加入流程**不验收，只登记** |
 | **R2** | ⚠️ **项目实际上没有 `esp_codec_dev` 依赖，ES7210 驱动必须手写** | 实测：`components/` 只有 `libhelix_mp3`；`managed_components/` 只有 `lvgl__lvgl`；`main/idf_component.yml` 的 dependencies 只有 `idf` 与 `lvgl/lvgl`。全仓对 `esp_codec_dev` 的引用**只有两处注释**（`nest_audio.c:9`「register sequence is ported from espressif/esp_codec_dev v1.5.11」、`nest_audio.c:79`「from the esp_codec_dev table」）——**是手抄移植，不是依赖**。<br>⇒ STEP 05 的 ES7210 驱动**必须同风格手写**（I2C + 寄存器序列），或单独拍板引入依赖 | 由主理人拍板是否引入 `esp_codec_dev` 组件；**未拍板前按手写推进**。<br>📌 连带：手册 **§13（:1822）** 与 **§19.1（:1991）** 提到 `esp_codec_dev` 的内容**已过时**，需回写（并登记为 §19.1 的"已确认"项修正） |
 | **R3** | ⚠️ **U7 / U11 位号身份 DISPUTED，直接决定 RHYTHM 有没有输入**<br>（K-16，主理人已独立复核 net 成员表，结论一致） | 两说并列，不静默选边：<br>**甲**：两颗**模拟 MEMS 麦克风**，4 脚 `VDD/GND/GND/OUT`，由 U12(ES7210) pin24 `MICBIAS12` 偏置供电，U11→MIC1、U7→MIC2（`README.md:30`）<br>**乙**：麦克风偏置 LDO，产生 `ADC_MICBIAS12`（`README.md:31`「⚠️ 旧记载更正」行保存的旧说）<br>甲说的关键证据：`ADC_MICBIAS12` net 成员同时挂 `U12.pin24`(ES7210 偏置**源**) + `U7.pin1` + `U11.pin1`——**一个"产生 bias 的 LDO"的 VDD 不可能挂在自己参与产生的那条 bias net 上**（等于自己给自己供电）；而**接受 bias 供电、由另一脚输出音频**正是模拟麦克风的接法 | **万用表通断档（三分钟了断，无需逻辑分析仪）**：<br>量 **U7 pin1 ↔ U12 pin24**、**U11 pin1 ↔ U12 pin24**。<br>① **导通** 且两脚间电压为 bias（约 **2–3 V**）→ U7/U11 为**受 ES7210 偏置供电的麦克风**，甲说成立，`README.md:31` 的更正需最终确认；<br>② **不导通** → 维持乙说（LDO 解读）<br>⚠️ **即便甲说成立，仍需 A2 实测确认"板上已贴装"**——原理图有位号 ≠ 实物已焊（U1） |
-| **R4** | ⚠️ **25 Hz energy 更新率是否超过 wing 固件允许的最大 flash rate——无据可查**（2026-10-03 主理人新增，本轮**最高价值**的风险项） | `apply_rhythm_response()` 以 tick 40 ms 下发 `nest_radio_broadcast_music_energy()`（`nest_world_rhythm.c:140` `TICK_PERIOD_MS 40` → `:463` → `nest_effect.c:140`；**RHYTHM 分支无节流**），即 **25 帧/秒的连续 level 更新**。<br>**若 wing 端把每帧解释为一次 flash，实际闪率即达 25 Hz**——这可能**严重超过任何合理的产品取值**，且与 Nest 的设备定位（平静、不惊扰）直接冲突。<br>**本项目目前没有任何文档约束它。**<br>⚠️ **"§0.4 Twinkle Budget" 查无此条**：全仓 `grep -rni twinkle` **零匹配**，不可作为依据——**约束缺失这件事本身就是风险** | **向 wing 工程侧索取 `../papillon-wing` 对 energy 命令的执行说明**：是「**set level and hold until next**」还是「**pulse per frame**」。<br>拿到之前**保持 OPEN**。<br>**不阻塞 STEP 05 开工**（属 tuning / taste 层，不影响"能不能听见"这一门禁目标）<br>📌 若结论为 pulse-per-frame → 必须在 Nest 侧加节流，**这是产品问题不是工程细节** |
+| **R4** | ⚠️ **25 Hz energy 更新率是否超过 wing 固件允许的最大 flash rate——无据可查**（2026-10-03 主理人新增，本轮**最高价值**的风险项）<br>🔗 架构侧登记为 **R-8**，口径一致 | `apply_rhythm_response()` 以 tick 40 ms 下发 `nest_radio_broadcast_music_energy()`（`nest_world_rhythm.c:140` `TICK_PERIOD_MS 40` → `:463` → `nest_effect.c:140`；**RHYTHM 分支无节流**），即 **25 帧/秒的连续 level 更新**。<br>**若 wing 端把每帧解释为一次 flash，实际闪率即达 25 Hz**——这可能**严重超过任何合理的产品取值**，且与 Nest 的设备定位（平静、不惊扰）直接冲突。<br>**本项目目前没有任何文档约束它。**<br>⚠️ **"§0.4 Twinkle Budget" 查无此条**：全仓 `grep -rni twinkle` **零匹配**，不可作为依据——**约束缺失这件事本身就是风险** | **向 wing 工程侧索取 `../papillon-wing` 对 energy 命令的执行说明**：是「**set level and hold until next**」还是「**pulse per frame**」。<br>拿到之前**保持 OPEN**。<br>**不阻塞 STEP 05 开工**（属 tuning / taste 层，不影响"能不能听见"这一门禁目标）<br>📌 若结论为 pulse-per-frame → 必须在 Nest 侧加节流，**这是产品问题不是工程细节**，节流参数由产品侧定，架构层不自拍数值 |
+
+#### 📌 R4.1 锚点：MUSIC 早已在用同一个命令字节、以 12.5 Hz 持续下发（2026-10-03 架构师提供，我已独立核实）
+
+> 这条把 R4 从"完全未知"缩小到"**一个 2 倍关系**"，并给了问 wing 侧一个**有锚点的起点**。
+
+| 通道 | 命令字节 | 更新率 | 证据链（我逐跳核实） |
+|---|---|---|---|
+| **MUSIC** energy | `0x1e` `NEST_PAPILLON_CMD_MUSIC_ENERGY`（`nest_papillon_protocol.h:61`） | **12.5 Hz**（80 ms） | `nest_player.c:36` `NEST_PLAYER_MUSIC_SYNC_PERIOD_MS 80` → `:632` `vTaskDelay` → `:630` `nest_music_profile_feed()` → `nest_music_profile.c:95` `nest_effect_apply_response()` → `nest_effect.c:194` → `:204` `nest_radio_broadcast_music_energy()` |
+| **RHYTHM** energy | **同一个 `0x1e`**（复用） | **25 Hz**（40 ms，无节流） | `nest_world_rhythm.c:140` → `:463` → `:454` `nest_effect_apply_response()` → `nest_effect.c:140` `nest_radio_broadcast_music_energy()` |
+
+两条通道**最终汇聚到同一个 `nest_radio_broadcast_music_energy()`**，即**同一个命令字节**。
+
+**推论（三层，逐层递减确定性）**：
+1. ✅ **wing 端已经在承受连续 level 更新**——MUSIC 一直在发，且这是 T07 以来被认为可接受的既定行为。所以 R4 的真问题**不是"能不能连续收"**。
+2. ⇒ **R4 被缩小为**：「**25 Hz 相对既有 12.5 Hz 的 2 倍是否过快**」。
+3. ⇒ **问 wing 侧的起点变了**：先问「**12.5 Hz 现在的观感是否被接受**」，而不是从零定义 wing 的闪率上限。
+
+⚠️ **这条不能替代 wing 的答复，R4 仍 OPEN。** 而且它**可能把范围扩大而不是缩小**：
+> 若 wing 是 **pulse-per-frame**，那么 **MUSIC 现在也已经在 12.5 Hz 闪**——只是从来没有人把它当问题提出来。也就是说 R4 可能不只是"RHYTHM 的新问题"，而是**一个既存状况被 RHYTHM 翻倍**。
+>
+> ⇒ 若真如此，**MUSIC 侧同样需要评估**，不能只修 RHYTHM。这一点已同步架构师，**不给自己找台阶**。
 
 ---
 
@@ -509,7 +539,7 @@ nest_effect 永远收不到任何 RHYTHM 响应  → 蝴蝶永不律动
 | U11 | **手册 §13 / §19.1 关于 `esp_codec_dev` 的描述已过时** | ⚠️ 未确认（如何处置）。实测项目无该依赖（`components/` 仅 `libhelix_mp3`、`managed_components/` 仅 `lvgl__lvgl`、`main/idf_component.yml` 无此项），但手册 §13（:1822）与 §19.1（:1991）均以它为前提。**属手册版本纪律问题**（§22 要求走 V2.0.x-REVIEW），**STEP 05 内不改 FROZEN 正文**，见 R2 / Q12 |
 | U12 | **ES7210 手写驱动的工作量 / 寄存器面规模** | ⚠️ 未确认。H2 已降级为 Standard I2S（不涉及 TDM），但 ES7210 寄存器面比 ES8311 大。**是否因此构成引入 `esp_codec_dev` 的理由，由架构师评估**，产品侧不替他决定，见 Q12 |
 | **U13** | ⚠️ **`../papillon-wing` 固件如何执行 energy 命令（set-level-hold 还是 pulse-per-frame）** | ⚠️ **未确认 —— 且这是 R4 的唯一解除途径。** 若为 pulse-per-frame，则当前 25 Hz 更新率 = 25 Hz 闪率，与设备定位冲突，必须在 Nest 侧加节流。**不阻塞 STEP 05 开工**，见 **R4** |
-| U14 | 若确需新增协议命令，"0x13 / 0x14" 是否指这两个 ID | ⚠️ **待确认**。实测 `0x13` = `NEST_PAPILLON_CMD_PLANET_SATURN`、`0x14` = `NEST_PAPILLON_CMD_PLANET_URANUS`（`nest_papillon_protocol.h:56–57`），**已被行星命令占用**。若确指这两个号需重新选号；若只是泛指"新增命令"，则本条不适用 |
+| U14 | 若确需新增协议命令，ID 取哪个 | ⚠️ **待确认**。实测 `0x13` = `NEST_PAPILLON_CMD_PLANET_SATURN`、`0x14` = `NEST_PAPILLON_CMD_PLANET_URANUS`（`nest_papillon_protocol.h:56–57`），**已被行星命令占用**。<br>✅ **架构师已给出可用范围**（我复核无误，`grep` 零匹配）：`0x01`–`0x16` 已占用（OFF … PLANET_PLUTO）；**`0x17`–`0x1c` 真正空闲，6 个空位**；`0x1d`/`0x1e`/`0x1f` = MUSIC_MODE / MUSIC_ENERGY / WAVE。<br>⇒ 将来若要加 RHYTHM 专有命令，**从 `0x17` 起取**。<br>📌 **按 Q11 = (a)，当前不加**——本条仅为登记，不构成本步工作 |
 
 ---
 

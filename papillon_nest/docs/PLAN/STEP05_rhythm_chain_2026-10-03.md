@@ -4,7 +4,10 @@
 > 依据：`docs/FINAL/PAPILLON_Nest_V2.0_产品开发手册_定版_v2.md`（V2.0-FROZEN）§8 / §8.2 / §8.3 /
 > §8.4 / §8.5 / §8.6 / §8.7 / §8.8 / §8.9 / §9.6 / §9.7 / §11.1 / §12 / §13 / §14 / §19.2 /
 > §20 / §21 / §23
-> 性质：**交付物 A（链路梳理 + 核验方案）**。交付物 B（批次化实现步骤）留空占位，见 §七。
+> 性质：**交付物 A（链路梳理 + 核验方案）+ 交付物 B（批次化实现步骤）**。
+> - 交付物 A = §0–§6、§8–§10（2026-10-03 首轮完成）
+> - 交付物 B = **§七**（2026-10-03 二轮补齐：PM 的 `STEP05_rhythm_prd_increment_2026-10-03.md`
+>   定稿 550 行、Q1–Q12 全部定案、分期 T0/T1/T2 与 S0–S3 已给出 ⇒ 占位解除，T01–T05 已可执行）
 > 纪律：每一条事实断言都带 `文件:行号`。未证实的一律标「待确认」。
 
 ---
@@ -49,9 +52,9 @@
 
 | # | PM 的修正 | 我的处置 |
 |---|---|---|
-| **P-1** | R4 / **R-8**：25 Hz energy 更新率 vs wing 最大 flash 率，无据可查 | 已登记 R-8（**不阻塞开工**），并补 §4.6.1：**用 MUSIC 既有 12.5 Hz 基线把问题缩小为"2 倍关系"** |
-| **P-2** | `nest_effect.c:134` 是门禁、**`:140` 才是下发** | 已核实（`:134` = `if (!nest_radio_broadcast_ready())`；`:140` = `return nest_radio_broadcast_music_energy(...)`）。本文原即按此口径，已在 §4.6.3 显式列出统一口径 |
-| **P-3** | **`0x13` / `0x14` 已占用**（PLANET_SATURN / URANUS） | 已核实（`nest_papillon_protocol.h:56-57`）。已在 §4.6.2 给出**真正空闲的号段 `0x17`–`0x1c`** |
+| **P-1** | R4 / **R-8**：25 Hz energy 更新率 vs wing 最大 flash 率，无据可查 | 已登记 R-8（**不阻塞开工**），并补 §4.6.1：**用 MUSIC 既有 12.5 Hz 基线把问题缩小为"2 倍关系"**（§8.1） |
+| **P-2** | `nest_effect.c:134` 是门禁、**`:140` 才是下发** | 已核实（`:134` = `if (!nest_radio_broadcast_ready())`；`:140` = `return nest_radio_broadcast_music_energy(...)`）。本文原即按此口径，已在 §4.9 显式列出统一口径 |
+| **P-3** | **`0x13` / `0x14` 已占用**（PLANET_SATURN / URANUS） | 已核实（`nest_papillon_protocol.h:56-57`）。已在 §4.8 给出**真正空闲的号段 `0x17`–`0x1c`** |
 | **P-4** | Q10 = 不改容量；第 4–9 slot 恒未连接**不是 bug** | 已登记 **A17**：STEP 05 不排第 4–9 只的验收用例，只登记 |
 | **P-5** | Q11 = 不扩协议；`group_sync` 不做近似/占位 | 已登记 **A18**；并记 PM 的理由："先后呼应"在 `nest_world_rhythm.c:534-546` 的 per-slot settle 里已有表达，先验证现有手段 |
 
@@ -458,6 +461,26 @@ grep -H '^#include "nest_' *.c
 
 **当前状态**：三条禁令均**通过**；`nest_world_rhythm.c:25-28` 只 include `nest_device_store.h` / `nest_effect.h`（均向下），符合。
 
+### 4.8 协议命令号占用表（回应"新增命令要重新选号"）
+
+| 范围 | 状态 | 证据 |
+|---|---|---|
+| `0x01`–`0x16` | **已占用**（OFF … PLANET_PLUTO） | `nest_papillon_protocol.h:30-59` |
+| **`0x17`–`0x1c`** | ✅ **空闲（6 个空位）** | 上界 `:59` `PLUTO = 0x16`，下界 `:60` `MUSIC_MODE = 0x1d` |
+| `0x1d` / `0x1e` / `0x1f` | 已占用（MUSIC_MODE / MUSIC_ENERGY / WAVE） | `nest_papillon_protocol.h:60-62` |
+
+> ⚠️ **`0x13` = `PLANET_SATURN`、`0x14` = `PLANET_URANUS`**（`nest_papillon_protocol.h:56-57`）—— **不是空号**，不要拿去当新命令。
+> 将来若要加 RHYTHM 专有命令，**从 `0x17` 起取**。且按 AGENTS §8：改命令字节必须**同步 `../papillon-wing`**。
+
+### 4.9 一处行号口径澄清（与 PM 对齐，避免传递中变形）
+
+| 行 | 是什么 | ❌ 不是 |
+|---|---|---|
+| `nest_effect.c:134` | `if (!nest_radio_broadcast_ready())` —— **就绪门禁判断** | 下发点 |
+| `nest_effect.c:140` | `return nest_radio_broadcast_music_energy(response->activity);` —— **真正的下发** | 门禁 |
+
+> 本文 §二第 15 跳与 §三 B3 自始按此口径书写，无需更正；此处列出是为了与 PM 的 PRD 统一口径。
+
 ---
 
 ## 五、⭐ 最小代价的核验方案
@@ -798,32 +821,238 @@ sequenceDiagram
 
 ---
 
-## 七、批次化实现步骤（待产品界面结论收口后补充）
+## 七、批次化实现步骤（2026-10-03 收口）
 
-> **占位**。等 `software-product-manager` 的界面与交互结论（§8.5.1 的七项待拍板清单、H3 加入流程、H4 视觉参数）
-> 回传后，由架构师在此补齐 T01–T05 的批次划分、每批文件清单与验收口径。
->
-**骨架已定（2026-10-03 与 PM 的 §7.6 / §8.0 分期对齐后）**
+> **占位已解除。** PM 的 `STEP05_rhythm_prd_increment_2026-10-03.md`（550 行，已定稿）已完成全部拍板：**Q1–Q12 全部定案**（其 §6 表头），分期口径 §7.6（T0/T1/T2）与 §8.0（S0–S3）均已给出 ⇒ 本节从"骨架"转为**可执行批次划分**。
 
-| 批次 | 内容 | 对应 PM 分期 | 验收 |
+### 7.0 三条总原则
+
+1. **先证明能听见，再谈好不好看。** 批次 0 的交付物是 **GO / NO-GO 结论**，不是功能代码。
+2. **「证明能听见」与「接入仲裁」分开验证、分别回退。** 探针走**自己的一次性 I2S 通道**，与 `nest_audio_source` 零交互；这样即使 T02/T03 全废，T01 的硬件结论仍然成立。
+3. **每批独立可编译、独立可回退、独立可判定。** 不接受"改到一半跑不起来"的中间态；每批结束必须 `bash scripts/build_v6_0_2.sh` 干净。
+
+### 7.1 文件变更总表
+
+**新增（4 个模块 / 8 个文件）**
+
+| 文件 | 层 | 批次 | 职责 |
 |---|---|---|---|
-| **批次 0** | §5 核验方案（Step 0–5）→ 产出 GO / NO-GO。**可立即开工，不受任何产品结论阻塞** | S0–S1 | §5.1 的 GO/NO-GO 门槛 |
-| **批次 1** | ES7210 驱动（**手写**，§4.4.1）+ I2S RX + MIC_SD（断链 B1） | S1–S2 | Step 2/3/4 |
-| **批次 2** | 采样任务 + 拆仲裁守卫 + `set_frame` 接线（断链 B2）**＋ 合成注入源（一等公民，见下）** | S2 / **T1** | 串口出现 `state LISTENING -> BEAT` |
-| **批次 3** | RHYTHM 响应链路补齐（B3 单蝶 BLE / B4 进入宣告 / B5 MIC OFF+Beat OFF）+ **Radio 节流 A9** | S2–S3 | 蝴蝶侧收到 energy；离开 RHYTHM 后 MIC 真释放 |
-| **批次 4** | 界面与 H4 参数（依赖产品结论） | **T2** | H4 定版 |
+| `main/nest_mic_probe.c` / `.h` | L0 | **T01** | 一次性硬件核验：I2C 扫址 → ES7210 ID → MIC_SD → I2S RX → 统计量 → 打印 `MIC_PRESENT/ABSENT/INCONCLUSIVE` |
+| `main/nest_es7210.c` / `.h` | L0 | **T02** | ES7210 寄存器序列（手写，§4.4.1）。**只经 `nest_i2c` 访问** |
+| `main/nest_beat_capture.c` / `.h` | L2 | **T03** | 常驻采样任务：读 PCM → `nest_beat_push_pcm()` → `nest_beat_pop()` → `nest_world_rhythm_set_frame()`。**不得挂 `music_sync_task`** |
+| `main/nest_beat_synth.c` / `.h` | L2 | **T03** | **合成注入源（一等公民，非测试脚手架）**：生成可控 BPM 的合成 PCM，走与真实采集**完全相同**的下游路径 |
 
-**对齐说明（回应 PM 的 §5 询问：我的实现顺序与你的分期是否一致）**
+**修改（8 个文件）**
 
-1. **一致，不需要你改 PRD。** 你的 T0/T1/T2 正好落在我批次 0–1（T0：无输入）/ 批次 2（T1：有注入源）/ 批次 1+2 完成后（T2：真实麦克风）。
-2. **我要在你 T1 里加一样东西：合成注入源是一等公民，不是测试脚手架。** 它同时承担三个角色：
-   - ① T1 调参的定量输入（对拍 energy / onset / BPM-phase）
-   - ② **A2-2 = MIC_ABSENT 时 A3-2 / A3-3 的验收通道**（你 §8.0 的硬改道要求）
-   - ③ 宿主单测 → 固件的桥
-   **它几乎零成本**：`nest_world_rhythm_set_frame()`（`nest_world_rhythm.h:36-48`）本来就是按"可注入"设计的接缝，`nest_beat_push_pcm()` 是纯函数接口，`scripts/test_nest_beat.c` 已经在用它。实现只需一个"合成 PCM 生成器 + 一个 Kconfig 开关"。
-3. **A6-1（MUSIC 不出声）这条硬改道，我要和 §4.2.1 的合成一个交叉引用**：A6-1 若失败，**不要只当成 MUSIC 的 bug** —— 它同时是 **IO47 方向的裁定证据**（若 §4.2.1 的可能 **(b)** 成立，即 IO47 真是录音 DIN，则播放通路根本没数据输出，MUSIC 必然无声）。所以 A6-1 失败时应当**同时**触发 IO47 方向裁定，而不是两件事分开查。
-4. **你的两条纪律我照单接受并已写进批次**：① T1 调到满意 ≠ 定版，**T2 必须复校**，不许把 T1 值标成 T2 值（对应我的 R-5）；② Q10/Q11 拍板结果已登记为 **A17 / A18**，STEP 05 内不做容量对齐、不做 `group_sync` 近似或占位。
-5. **Radio 侧负载按 25 Hz 算**（你核实的事实：RHYTHM 分支无节流，`nest_world_rhythm.c:140` `TICK_PERIOD_MS 40` → `:463` `tick_cb` → `push_response()`）。我的 A9 推荐值 80 ms 是基于"它在 LVGL 锁内直发 `esp_now_send()`"这一上下文风险（R-3），不是基于带宽。**若把下发移出 LVGL 上下文（R-3 的中期修复），25 Hz 可以保留** —— 这两个是独立的决策，别混在一起。
+| 文件 | 批次 | 改动 |
+|---|---|---|
+| `main/nest_i2c.c` / `.h` | T01 | 加 `nest_i2c_probe()` 薄封装（保持 L0 单一 I2C 所有者，AGENTS §2.4） |
+| `main/nest_audio.c` / `.h` | T01 / T02 | T01：拆出"创建 RX 通道"的内部函数供探针复用（**不改现有 TX 行为**）；T02：正式创建 RX handle，补 `nest_audio_start_capture()/read()/stop_capture()` 三件套，`NEST_AUDIO_I2S_DIN` 改 IO47，删除 `.din=IO39` 的误配（`nest_audio.c:39`、`:416`） |
+| `main/nest_audio_source.h` / `.c` | T03 | 拆 `NEST_AUDIO_SOURCE_REQUEST` 的 `sizeof(char[1-2*...])` 编译期守卫（`:74-78`），开放 MIC 分支 |
+| `main/nest_effect.c` / `.h` | T04 | RHYTHM 分支按 `group_mode` 分流（B3）、进入宣告 burst（B4）、节流（A9） |
+| `main/nest_world_rhythm.c` / `.h` | T04 / T05 | T04：退出路径调 `nest_beat_reset()` + 停采样（B5）；T05：H4 参数实测列 |
+| `main/app_main.c` | T01 / T03 / T04 | T01：探针调用点 + `log_heap()`；T03：RHYTHM 页边缘 `request(MIC)`；T04：RHYTHM → 非 MUSIC 时 `request(OFF)` |
+| `main/CMakeLists.txt` | T01–T03 | SRCS 逐批 +1 |
+| `main/Kconfig.projbuild` | T01–T03 | 新增三个开关（见 §7.4 S10） |
+
+**明确不动（红线）**
+
+| 文件 / 位置 | 为什么不动 |
+|---|---|
+| `main/idf_component.yml` | **本批零新增第三方依赖**（Q12 已拍板手写 ES7210）。`dependencies.lock` 因此不会被污染（AGENTS §9） |
+| `main/nest_player.c` | 不得 include `nest_audio.h`（AGENTS §2.4） |
+| `PAPILLON_NEST_MAX_DEVICES` | Q10 已拍板 **不改**（default 3 / range 1 6 保持），登记为 A17 |
+| `main/nest_papillon_protocol.h` | Q11 已拍板 **不扩协议**；新增命令从 `0x17` 起取（U14）**但本次不加**，登记为 A18 |
+| `nest_world_rhythm.c:606-610` 的 HOLD 5 s | 手册 §8.8 明写"未进入 UI 参数冻结"，**刻意不实现，不要顺手补**（B7） |
+| `docs/FINAL/` 下任何 FROZEN 正文 | §20 版本纪律：定版手册不改。A7 的回写对象是 README / AGENTS / 新增 PLAN 文档 |
+
+### 7.2 任务分解（T01–T05）
+
+#### T01 — 探针与硬件门禁（批次 0）· **P0** · 依赖：**无**
+
+**目标**：用最小代价回答「这块板子到底能不能听见」，产出 GO / NO-GO。
+
+**文件**：新增 `main/nest_mic_probe.c/.h`；修改 `main/nest_i2c.c/.h`、`main/nest_audio.c/.h`、`main/Kconfig.projbuild`、`main/CMakeLists.txt`、`main/app_main.c`
+
+**要点**
+- 形态 = **开机自跑 + Kconfig 开关** `PAPILLON_NEST_MIC_PROBE=y`（A1）。**不新增任何手势**（Q9：§8.8 已把 HOLD 3 s / 5 s 语义占满）
+- **Step 0 先做**：probe `0x18`（ES8311，`nest_audio.c:44`）验证 I2C 本身通不通 —— 零成本先验，不通则后面全跳过
+- Step 1 做**全总线扫描**，不是只 probe 猜的地址 —— 7-bit/8-bit 有陷阱（§0.2 C3）
+- Step 4 判定表把「**DC 恒定值**」直接归类为 NO-GO-C，防 loopback 假阳性（R-1）
+- 只打统计量，**不 dump 原始 PCM**；只有 `INCONCLUSIVE` 才允许 dump ≤ 512 样本（Q6）
+- 探针**自建一次性 I2S 通道**；`i2s_channel_disable()` 不动 GPIO 矩阵，所以探针结束必须走 `i2s_del_channel()`，否则与 T02 争用（R-2）
+- 前后各打一次 `log_heap()`（`app_main.c:50-58` 现成）
+
+**验收**：§5.1 GO/NO-GO 六档门槛；PM 的 **A1 全部** + **A2-2**（必须输出唯一确定结论行）
+
+**回退**：`CONFIG_PAPILLON_NEST_MIC_PROBE=n` → 整模块不参与构建
+
+**主要风险**：R-1（loopback 假阳性）、R-7（把"扫到 ES7210"当成"能听见"）
+
+---
+
+#### T02 — ES7210 驱动 + I2S RX 通路（断链 B1）· **P0** · 依赖：T01 判为 GO
+
+**目标**：让 I2S 真的存在 RX 通道，且 ES7210 被正确配置。
+
+**文件**：新增 `main/nest_es7210.c/.h`；修改 `main/nest_audio.c/.h`、`main/CMakeLists.txt`、`main/Kconfig.projbuild`
+
+**要点**
+- **手写**寄存器序列（§4.4.1，Q12 已拍板），沿用 ES8311 的"抄其表、摊平进模块"风格（`nest_audio.c:9`）
+- 目标工作点：**16 kHz / 16 bit / STEREO（2 slot）/ MCLK = 256·fs = 4.096 MHz**；`nest_beat_configure(16000, 2)` 取 slot 0（A7）
+- ⚠️ `MICBIAS`（`0x41/0x42`）**必须开** —— 没有偏置，模拟麦不会出声
+- ⚠️ **不开 ALC** —— 它会压缩能量动态、直接破坏 onset 检测（§4.4.1）
+- **TX/RX 必须是同一个 I2S port 的两个 handle**（板子只有一组 MCLK/BCK/WS 网络，§4.3），且两 handle 的 `i2s_std_config_t` 必须**逐字节一致**
+- **显式断言 `dout != din`**（R-1）；接线方案取 **A（分时半双工）**（A2）
+- `MIC_SD`（IO39）有效电平做成宏 `NEST_MIC_SD_ACTIVE_LEVEL`，**先试 active-high**，日志打印当前值（A3）—— **不硬编码猜测**
+- `i2s_channel_read` 超时一律 **500 ms**，**禁 `portMAX_DELAY`**
+
+**验收**：核验 Step 2/3/4 复跑通过 + PM 的 A1-2 / A1-3 / A1-4；**A6-1（MUSIC 仍出声）必须过** —— 不过即触发 Q7 硬改道，**并同时触发 IO47 方向裁定**
+
+**回退**：RX 通道创建独立成函数，关掉即回到纯 TX 现状
+
+**主要风险**：R-2（IO47 电气争用）、A14（IO47 方向三方打架）
+
+---
+
+#### T03 — 采样任务 + 仲裁接线 + `set_frame` + 合成注入源（断链 B2）· **P0** · 依赖：T02
+
+**目标**：**把节拍送进 `nest_world_rhythm_set_frame()`** —— 这是整条链真正的断点。
+
+**文件**：新增 `main/nest_beat_capture.c/.h`、`main/nest_beat_synth.c/.h`；修改 `main/nest_audio_source.h/.c`、`main/app_main.c`、`main/CMakeLists.txt`、`main/Kconfig.projbuild`
+
+**要点**
+- 新增**常驻**任务 `nest_beat_capture`：**prio 6 / core 0 / 栈 4 KB / 阻塞读驱动 / 超时 500 ms**（A8、A10）。**绝对不挂 `music_sync_task`** —— 挂在它上面会在切页时停摆，那是 T07 已修过的回归
+- 链路：`i2s_channel_read()` → `nest_beat_push_pcm()`（`nest_beat.h:160`）→ `nest_beat_pop()` → `nest_world_rhythm_set_frame()`（`nest_world_rhythm.c:630`）
+- 拆 `nest_audio_source.h:74-78` 的编译期守卫，开放 MIC；`app_main.c` 补 RHYTHM 页边缘请求（现状只有 MUSIC 的 SD 请求，`:688-689`）
+- **合成注入源是一等公民**（PM §7.6 的 T1 依赖它）：合成 PCM 只替换**最上游数据源**，下游路径与真实采集**逐字节相同**。它同时承担三个角色：① T1 期调参的定量输入；② `MIC_ABSENT` 时 A3-2 / A3-3 的验收通道（Q1 改道要求）；③ 宿主单测 → 固件的桥
+- 成本近零：`set_frame()` 本来就是按"可注入"设计的接缝，`nest_beat_push_pcm()` 是纯函数接口，`scripts/test_nest_beat.c` 已在用它
+- 三个周期保持独立：音频分析 ≠ UI 帧率 ≠ radio 更新率，只经快照 / 队列衔接（§4.6）
+
+**验收**：串口出现 `state LISTENING -> BEAT`（PM A4-1）+ A3-2 / A3-3 + **A6-2 宿主单测 63 checks PASS**
+
+**回退**：`CONFIG_PAPILLON_NEST_BEAT_SYNTH` 可切回真实采集；捕获任务 `stop()` 后世界回到无帧状态（即今日现状）
+
+**主要风险**：R-4（内部 DRAM 新增约 10 KB）、R-5（阈值未经真机调校）
+
+---
+
+#### T04 — 响应链路闭合（B3 / B4 / B5）+ Radio 节流 · **P1** · 依赖：T03
+
+**目标**：让蝴蝶真的收到东西，且离开 RHYTHM 后资源真释放。
+
+**文件**：修改 `main/nest_effect.c/.h`、`main/nest_world_rhythm.c/.h`、`main/app_main.c`
+
+**要点**
+- **B3**：`nest_effect.c:134` 的就绪判据只认 ESP-NOW → 按 `response->group_mode` 分流：`SOLO`（≤1 只）→ `nest_radio_send_current_*`，`SWARM` → broadcast。现状 `group_mode`（`nest_world_rhythm.c:484-485`）**根本没被读**
+- **B4**：RHYTHM 首次进入时补一次 `MUSIC_MODE` burst（复用 `nest_effect.c:199`，**不新增命令字节**）。理由：蝴蝶约 2 s 一轮信道跳扫（`nest_espnow.c:17-24`），单帧 energy 大概率落在错误信道 → 真机上表现为"偶尔动一下"，最难排查
+- **B5**：退出路径调 `nest_beat_reset()`（`nest_beat.c:495`，现全仓零固件调用方）+ 停采样；**左右滑 / 点页点离开也要释放**（现状只有 HOLD 3 s 一条路走 `app_main.c:701`）
+- **A9 节流**：`RHYTHM_MIN_SEND_INTERVAL_MS = 80`，照抄 NATURE 写法（`nest_effect.c:19-20, 97-107`）
+- ⚠️ 节流与"把下发移出 LVGL 上下文"是**两个独立决策**，别混为一谈（R-3）
+
+**验收**：PM A5-1 / A5-3 / A5-4；`AUDIO_SD` 与 `AUDIO_MIC` 从未同时 active
+
+**回退**：三处改动彼此独立，可逐项回退
+
+**主要风险**：R-3（LVGL 锁内调 Wi-Fi）、R-8（25 Hz 闪率，仍 OPEN，见 §8.1）
+
+---
+
+#### T05 — H4 视觉参数实测 + 文档回写 · **P2** · 依赖：T03（**不**依赖 T04）
+
+**目标**：把真机实测值写回文档，收尾。
+
+**文件**：修改 `main/nest_world_rhythm.c`、`README.md`、`AGENTS.md`、`docs/PLAN/STEP05_rhythm_chain_2026-10-03.md`、`docs/PLAN/STEP05_rhythm_prd_increment_2026-10-03.md`
+
+**要点**
+- 只有拿到 **T2 期**（真实麦克风 + 真实房间）数据后才能调 §7.5 共振动画；**T1 值必须经 T2 复校**，不许把 T1 值标成 T2 值（PM §7.6 纪律 2 / 3）
+- H4 参数**不就地冻结**（Q8），只写进 PRD §7 的"实测"列，标注是 T1 还是 T2
+- **A7-2**：`README.md:96`（IO47 标为"数据输入"）与 `nest_audio.c:34-39` 的 H1 注释必须同步修正 —— **这是 IO47 三方冲突的收口动作**
+- **A7-1**：H1 状态改为「已验证（附实测证据）」或「已证伪」
+- `AGENTS.md §4.1` 硬件表按实测结果更新
+- U7 / U11 器件性质、`MIC_SD` 有效电平两项**实测结论**同步回写（A13 / A3）
+
+**验收**：PM A7-1 / A7-2 / A7-3；S3 期收尾
+
+**回退**：纯文档批，无代码风险
+
+### 7.3 任务依赖图
+
+```mermaid
+graph TD
+    T01["T01 探针与硬件门禁（批次 0）· P0 · 无依赖<br/>nest_mic_probe / nest_i2c / nest_audio<br/>app_main / Kconfig / CMakeLists"]
+    T02["T02 ES7210 + I2S RX（断链 B1）· P0<br/>nest_es7210 / nest_audio"]
+    T03["T03 采样任务 + 仲裁接线 + set_frame（断链 B2）· P0<br/>nest_beat_capture / nest_beat_synth<br/>nest_audio_source / app_main"]
+    T04["T04 响应链路闭合 B3/B4/B5 + 节流 · P1<br/>nest_effect / nest_world_rhythm / app_main"]
+    T05["T05 H4 实测 + 文档回写 · P2<br/>nest_world_rhythm / README / AGENTS / docs"]
+    NOGO["NO-GO 或 MIC_ABSENT<br/>Q1 = C 分层降级 · 不停工"]
+
+    T01 -->|"GO"| T02
+    T02 --> T03
+    T03 --> T04
+    T03 --> T05
+    T01 -->|"NO-GO"| NOGO
+    NOGO -->|"改道：跳过 T02，直连 T03 合成源"| T03
+
+    style T01 fill:#ffe6e6,stroke:#cc0000
+    style NOGO fill:#fff2cc,stroke:#d6b656
+```
+
+> **关键**：`MIC_ABSENT` 不是死路 —— 它跳过 T02（无麦可配），但**仍走 T03 的合成注入源**完成节拍链路验收（PM §8.0 门禁特例 2），此时 P1-3 自动升 P0。
+
+### 7.4 共享约定（Shared Knowledge）
+
+> 跨批次一律生效，工程师照此执行，不必到每个任务里重复推导。
+
+| # | 约定 | 出处 |
+|---|---|---|
+| **S1** | 所有 I2C 访问**只经 `nest_i2c`**（MAIN = `I2C_NUM_0`，SDA=IO11 / SCL=IO10，400 kHz，超时 1000 ms）。ES7210 驱动**不得**直接 include `driver/i2c.h` | AGENTS §2.4；`nest_i2c.c:12-13, 27` |
+| **S2** | 所有 I2S 超时 **500 ms**，**禁 `portMAX_DELAY`** | 项目统一约定 |
+| **S3** | RTOS 启动后**不 malloc**；缓冲区全部静态或一次性 `heap_caps_` 分配 | AGENTS |
+| **S4** | **串口是第一诊断面**。凡屏幕上看不出来的，串口必须可判定 | AGENTS §6 |
+| **S5** | 依赖**只向下**：L4 → L3 → L2 → L1 → L0；世界层不得碰传输层 | AGENTS §2 |
+| **S6** | BLE / ESP-NOW 回调内**不得调 LVGL** | AGENTS §2 |
+| **S7** | `nest_player.c` **不得** include `nest_audio.h` | AGENTS §2.4 |
+| **S8** | **音源所有权只在 `nest_audio_source`**；`AUDIO_SD` XOR `AUDIO_MIC` | §4.1 |
+| **S9** | 三个周期互不相等：音频分析 / UI 帧率 / radio 更新，只经快照或队列衔接 | §4.6 |
+| **S10** | 本批新增 Kconfig 共三项：`PAPILLON_NEST_MIC_PROBE`（默认 **y**）、`PAPILLON_NEST_MIC_SD_ACTIVE_LEVEL`（默认 **1 = active-high**，⚠️ **待实测**）、`PAPILLON_NEST_BEAT_SYNTH`（默认 **n**） | A1 / A3 / PM §7.6 |
+| **S11** | 新增命令字节**本次不加**；若将来要加，从 **`0x17`** 起取（`0x01`–`0x16` 已占，`0x1d/0x1e/0x1f` = MUSIC 系） | §4.8 / U14 |
+| **S12** | 分层红线自检（§4.7 四条禁令）**每批结束必跑**，要求零输出 | §4.7 |
+| **S13** | **只打统计量，不 dump 原始 PCM**；节拍摘要降频到 **1 Hz**；仅 `INCONCLUSIVE` + 编译期开关才允许 ≤ 512 样本 | Q6 |
+| **S14** | **第三方依赖零新增**。`main/idf_component.yml` 与 `dependencies.lock` 本批不动 | Q12 / AGENTS §9 |
+
+### 7.5 批次 ↔ PM 分期 ↔ 验收条目 对照
+
+| 批次 | PM 调参分期 | PM 验收分期 | 门禁项（不过即停 / 改道） | 观察项（不过只记录） |
+|---|---|---|---|---|
+| **T01** | — | **S0** | A1 全部、**A2-2** | A1 各子项数值美观度 |
+| **T02** | — | S1 → S2 | A1-2 / A1-3 / A1-4、**A6-1** | — |
+| **T03** | **T1**（合成注入） | **S1** | A3-2 / A3-3、A4-1 / A4-3、A6-2 | A3-4、A4-2 |
+| **T04** | — | S2 → S3 | A5-1 / A5-3 / A5-4 | A5-2 |
+| **T05** | **T2**（真实麦克风） | **S3** | A7 全部 | — |
+
+**两处硬改道（PM §8.0，架构侧照此执行）**
+
+1. **A6-1 失败**（MUSIC 不出声）→ STEP 05 **暂停**，先修 MUSIC；且**同时**触发 IO47 方向裁定（§4.2.1 的可能 **(b)**）。**不要当成 MUSIC 单独的 bug 分开查。**
+2. **A2-2 = `MIC_ABSENT`** → **不停工**，走 §5.2 分层降级；A3-2 / A3-3 改用合成注入源验收（**T02 跳过，T03 照做**）。
+
+### 7.6 与 PM PRD 的对齐结论（双方已确认，不再变更）
+
+1. **实现顺序与 PM 的 T0/T1/T2 一致，PM 不需要改 PRD。** T0 落在 T01（无输入）/ T1 落在 T03（合成注入）/ T2 落在 T05（真实麦克风）。
+2. **合成注入源是一等公民**，不是测试脚手架 —— 承担 T1 调参、`MIC_ABSENT` 验收通道、宿主→固件桥三个角色。
+3. **A6-1 与 IO47 方向裁定联动**：A6-1 失败时**同时**触发 IO47 裁定。
+4. **PM 的两条纪律照单接受**：① T1 调到满意 ≠ 定版，T2 必须复校；② Q10 / Q11 已登记为 A17 / A18，STEP 05 内不做容量对齐、不做 `group_sync` 近似或占位。
+5. **Radio 侧负载按 25 Hz 算**。A9 推荐值 80 ms 基于"LVGL 锁内直发 `esp_now_send()`"的上下文风险（R-3），**不是**带宽。若把下发移出 LVGL 上下文，25 Hz 可以保留 —— 两者是**独立决策**。
+
+### 7.7 第三方依赖：本批零新增
+
+```
+（无新增。既有依赖保持不变）
+- lvgl/lvgl 9.2.2  —— main/idf_component.yml，UI
+- libhelix_mp3      —— components/，MP3 解码
+```
+
+> **Q12 已拍板**：ES7210 驱动**手写**，不引入 `esp_codec_dev`。因此 `main/idf_component.yml`、`managed_components/`、`dependencies.lock` **本批全部不动**。止损条件三条见 §4.4.1 与 PRD Q12。
 
 ---
 
@@ -863,9 +1092,9 @@ sequenceDiagram
 | **R-5** | **参数未经真机调校** | `nest_beat` 所有阈值（0.20/0.002、0.55/0.18、1.6、1.35、0.05）都是合成信号初值（T10 §5） | 核验 Step 5 把 `nest_beat_stats_t` 全部打出来，**看图调参而不是猜**（T10 §5 明确这是设计意图） |
 | **R-6** | **H4 视觉参数被当成规格** | `nest_world_rhythm.c:109-116` 已打 H4 banner 声明"不是规格" | 保持 banner 不动；调参时才删（文件内已写明） |
 | **R-7** | **误把"扫到 ES7210"当成"能听见"** | 芯片在板 ≠ 麦克风贴装（K-14） | GO 门槛必须三条全满足（§5.1），**不允许只凭 Step 1 就宣布通过** |
-| **R-8** | **25 Hz energy 更新率可能超过 wing 固件允许的最大 flash 率**（PM 编号 R4） | RHYTHM 分支无节流 → `tick_cb`(40 ms) → `nest_effect.c:140` → `esp_now_send()` **25 帧/秒连续 level 更新** | 🟡 **不阻塞 STEP 05 开工**（属 tuning/taste 层，不影响"能不能听见"这个门禁目标）。**保持 OPEN**，解除途径：向 wing 工程侧索取 energy 命令的执行语义 —— **「set level and hold until next」还是「pulse per frame」**。⚠️ **若结论是 pulse-per-frame，节流参数是产品决策（PM 拥有），架构层不自拍数值**。详见 §4.6.1 |
+| **R-8** | **25 Hz energy 更新率可能超过 wing 固件允许的最大 flash 率**（PM 编号 R4） | RHYTHM 分支无节流 → `tick_cb`(40 ms) → `nest_effect.c:140` → `esp_now_send()` **25 帧/秒连续 level 更新** | 🟡 **不阻塞 STEP 05 开工**（属 tuning/taste 层，不影响"能不能听见"这个门禁目标）。**保持 OPEN**，解除途径：向 wing 工程侧索取 energy 命令的执行语义 —— **「set level and hold until next」还是「pulse per frame」**。⚠️ **若结论是 pulse-per-frame，节流参数是产品决策（PM 拥有），架构层不自拍数值**。⚠️ **范围可能扩大：若 wing 是 pulse-per-frame，MUSIC 侧同样需要评估，不能只修 RHYTHM**（§8.1 第四层）。详见 §8.1 |
 
-### 4.6.1 R-8 的一条既有证据：问题可缩小为"2 倍关系"，不是"未知"
+### 8.1 R-8 的一条既有证据：问题可缩小为"2 倍关系"，不是"未知"
 
 > PM 把 R4 定性为「**无据可查**」。我复核后同意"wing 端语义无据可查"，但**Nest 侧有一条既有基线可以把它从"未知"缩小到"2 倍关系"**：
 
@@ -878,27 +1107,26 @@ sequenceDiagram
 → 所以 wing 端**已经**在承受连续 level 更新，R4 的真问题不是"能不能连续收"，而是「**25 Hz 相对既有 12.5 Hz 的 2 倍是否过快**」。
 → 这给 PM 一个有锚点的讨论起点：**先问的是"12.5 Hz 现在的观感是否被接受"，而不是从零定义 wing 的闪率上限。**
 
-**⚠️ 这条证据不能替代 wing 侧的答复**：若 wing 是 pulse-per-frame，那么 MUSIC 现在也已经在 12.5 Hz 闪，只是没人把它当问题提出来。所以 R4 **仍是 OPEN**。
+**两条通道最终汇聚到同一个函数、同一个命令字节**（PM 独立核实后补充的一跳，我复核成立）：
+`nest_music_profile.c:95` → `nest_effect.c:194` `nest_effect_apply_music_energy(response->activity)` → `:204` `nest_radio_broadcast_music_energy()`。
+这是上述推论成立的**硬证据**。
 
-### 4.6.2 协议命令号占用表（回应"新增命令要重新选号"）
+---
 
-| 范围 | 状态 | 证据 |
+#### 第四层（PM 提出，方向与前三层相反，**必须一起记住**）：这条锚点可能让活变多，不是变少
+
+> 若 wing 是 **pulse-per-frame**，那么 **MUSIC 现在也已经在 12.5 Hz 闪** —— 只是从来没有人把它当问题提出来。
+> ⇒ 也就是说 **R4 可能不只是「RHYTHM 的新问题」，而是一个既存状况被 RHYTHM 翻倍**。
+> ⇒ 若真如此，**MUSIC 侧同样需要评估，不能只修 RHYTHM**。
+
+**处置（写死，防届时措手不及）**
+
+| 若 wing 答复是 | 影响面 | 动作 |
 |---|---|---|
-| `0x01`–`0x16` | **已占用**（OFF … PLANET_PLUTO） | `nest_papillon_protocol.h:30-59` |
-| **`0x17`–`0x1c`** | ✅ **空闲（6 个空位）** | 上界 `:59` `PLUTO = 0x16`，下界 `:60` `MUSIC_MODE = 0x1d` |
-| `0x1d` / `0x1e` / `0x1f` | 已占用（MUSIC_MODE / MUSIC_ENERGY / WAVE） | `nest_papillon_protocol.h:60-62` |
+| **set level and hold until next** | 仅 RHYTHM（且可能根本没问题） | R-8 关闭；A9 的 80 ms 节流按带宽/上下文需要自行决定 |
+| **pulse per frame** | **RHYTHM + MUSIC 两侧** | ① R-8 **不关闭**，转为跨页问题；② **MUSIC 侧同步评估**（12.5 Hz 是否已过快）；③ 节流参数由 **PM（产品侧）** 定，架构层不自拍数值；④ 两个世界的节流值需一起定，不能各定一个 |
 
-> ⚠️ **`0x13` = `PLANET_SATURN`、`0x14` = `PLANET_URANUS`**（`nest_papillon_protocol.h:56-57`）—— **不是空号**，不要拿去当新命令。
-> 将来若要加 RHYTHM 专有命令，**从 `0x17` 起取**。且按 AGENTS §8：改命令字节必须**同步 `../papillon-wing`**。
-
-### 4.6.3 一处行号口径澄清（与 PM 对齐，避免传递中变形）
-
-| 行 | 是什么 | ❌ 不是 |
-|---|---|---|
-| `nest_effect.c:134` | `if (!nest_radio_broadcast_ready())` —— **就绪门禁判断** | 下发点 |
-| `nest_effect.c:140` | `return nest_radio_broadcast_music_energy(response->activity);` —— **真正的下发** | 门禁 |
-
-> 本文 §二第 15 跳与 §三 B3 自始按此口径书写，无需更正；此处列出是为了与 PM 的 PRD 统一口径。
+**⚠️ 这条锚点让讨论更容易开始，但它不能替代 wing 的答复，R-8 仍 OPEN —— 而且它可能让活变多而不是变少。不给自己找台阶。**
 
 ---
 
@@ -932,6 +1160,7 @@ sequenceDiagram
 - `README.md` §6 / §11、`../AI/Design/PapillonNestV0_DesignSpec-2026-09-10.md` §0.4b
 - ES7210 寄存器名/地址的**外部交叉验证**（Everest 官方 Linux 驱动头 + ESPHome 常量表，两处一致）与 7-bit 地址 **0x40**（Korvo 原理图 + Linux DTS `codec@40` + pschatzmann 驱动，三处一致）
 - 项目依赖现状：`components/` = `libhelix_mp3`、`managed_components/` = `lvgl__lvgl`、`main/idf_component.yml` = `lvgl/lvgl 9.2.2` → **无 `esp_codec_dev`**（新增冲突登记 M-7）
+- **PM 定稿 PRD**（`STEP05_rhythm_prd_increment_2026-10-03.md`，550 行）：Q1–Q12 全部定案、§7.6 分期（T0/T1/T2）、§8.0 验收分期（S0–S3）→ §七 的批次划分与验收口径全部以上述三表为准，未自行发明判据
 
 **未验证（不许含糊成"已验证"）**
 
