@@ -17,7 +17,7 @@ PapillonLumi 不只作为一个产品保存，还作为以后硬件 + 固件 + A
 | --- | --- | --- |
 | 项目档案 | `docs/PROJECT.md` | 项目总览、关键设计、风险和维护建议 |
 | 固件工程 | `papillon_wing/` | ESP-IDF 工程，目标 ESP32-C3 |
-| 硬件工程 | `papillon_hardware/` | 原理图、PCB、库、3D、规格书和外形资料 |
+| 硬件工程 | `papillon_board/wing_hardware/` | 原理图、PCB、库、3D、规格书和外形资料 |
 | AI 工程师目录 | `ai/` | 协作规则、架构、决策、调试历史、审查清单 |
 | 蝶巢终端 V0 设计 | `papillon_nest/docs/design/PapillonNestV0_DesignSpec-2026-09-10.md` | 6 界面动作内容与灯效、已实现代码基线（V0.4）、关键决策与待定项 |
 | 版本记录 | `docs/CHANGELOG.md` | 项目演进历史 |
@@ -26,7 +26,7 @@ PapillonLumi 不只作为一个产品保存，还作为以后硬件 + 固件 + A
 
 ## 当前目录状态
 
-当前目录仍保留工程可用结构：`papillon_hardware/` 和 `papillon_wing/`。暂不强行把固件目录迁移为 `Firmware/`，避免破坏现有 Cadence/ESP-IDF 路径引用。后续如要整理成统一企业化模板，应先备份，再分阶段迁移。
+当前目录仍保留工程可用结构：`papillon_board/wing_hardware/` 和 `papillon_wing/`。暂不强行把固件目录迁移为 `Firmware/`，避免破坏现有 Cadence/ESP-IDF 路径引用。后续如要整理成统一企业化模板，应先备份，再分阶段迁移。
 
 ## 快速结论
 

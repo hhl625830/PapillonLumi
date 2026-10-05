@@ -10,7 +10,7 @@
 | `fw/nest` | Nest 控制终端固件（ESP32-S3 + LVGL 9） | `papillon_nest/` |
 | `fw/wing` | 蝴蝶外设固件（ESP32-C3） | `papillon_wing/` |
 | `app/wechat` | 微信小程序（BLE 控制） | `wechat_miniprogram/` |
-| `hw/board` | 板卡/结构/硬件资料 | `papillon_board/`、`papillon_hardware/` |
+| `hw/board` | 板卡/结构/硬件资料 | `papillon_board/`（`wing_hardware/` + `papillon_power/`） |
 
 归属由 `.githooks/branch_scopes.conf` 定义，并由 `pre-commit` **硬拦截**：在支线上提交越界内容会直接失败并列出越界文件。主线不在表里，因此不受限（它本来就负责收 OCT 各方结果）。
 

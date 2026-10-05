@@ -7,11 +7,16 @@
 | 旧名 | 新名 |
 | --- | --- |
 | `papillon-wing/` | `papillon_wing/` |
-| `Hardware/` | `papillon_hardware/` |
+| `Hardware/` | `papillon_hardware/` → `papillon_board/wing_hardware/` |
 | `AI/` | `ai/` |
 | `PROJECT.md`（根目录散落） | `docs/PROJECT.md` |
 | `CHANGELOG.md`（根目录散落） | `docs/CHANGELOG.md` |
 | `NEST PORTAL PROTOTYPE.png` | `docs/prototype/nest_portal_prototype.png` |
+
+`papillon_hardware/` 走过两跳：2026-10-05 先由 `Hardware/` 改为 `papillon_hardware/`，
+同日再并入 `papillon_board/wing_hardware/`。硬件不再有第二个顶层目录。
+`Mechaniacl/` 这个拼写（`ai/Review/NamingConsistencyReview-2026-07-13.md` 的 P1 条目）
+也在第二次迁移时一并修正为 `Mechanical/`。
 
 根目录只留 `README.md` 与配置，其余文档归集到 `docs/`。
 

@@ -71,10 +71,17 @@ papillon_nest/docs/ESP32-S3-Touch-LCD-1*/
 papillon_nest/docs/back/
 
 # Hardware vendor libraries and 3D/mechanical assets are archived outside Git.
-papillon_hardware/Library/
-papillon_hardware/PCB/3d/
-papillon_hardware/PCB/stepFacetFiles4Map/
-papillon_hardware/Mechaniacl/
+# Anchored on the leaf names, not on the top-level directory: these rules were
+# written as papillon_hardware/... and silently stopped matching when that tree
+# was folded into papillon_board/, which put 24 MB of STEP models back on the
+# table as committable. Same failure as the ESP32-S3-Touch-LCD rule above.
+# Mechanical/ was renamed from Mechiacl/ (the misspelling is recorded as P1 in
+# ai/Review/NamingConsistencyReview-2026-07-13.md).
+# Verify with: git check-ignore -v papillon_board/wing_hardware/PCB/3d/
+**/Library/
+**/PCB/3d/
+**/PCB/stepFacetFiles4Map/
+**/Mechanical/
 
 # Cadence/Allegro temporary files and logs.
 *.dwl

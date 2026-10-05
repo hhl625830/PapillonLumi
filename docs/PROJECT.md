@@ -36,12 +36,15 @@ PapillonLumi/
 ├── Documents/
 │   ├── Datasheet/
 │   └── Images/
-├── papillon_hardware/
-│   ├── SCH/
-│   ├── PCB/
-│   ├── Library/
-│   ├── BOM/
-│   └── Mechaniacl/  # 拼写应在后续迁移时修正为 Mechanical
+├── papillon_board/          # 硬件唯一入口（hw/board 支线）
+│   ├── wing_hardware/       # 蝴蝶（ESP32-C3）板级资料
+│   │   ├── SCH/
+│   │   ├── PCB/             # 含 Git 外的 3d/ 与 stepFacetFiles4Map/
+│   │   ├── Library/         # Git 外
+│   │   ├── BOM/
+│   │   ├── Datasheet/
+│   │   └── Mechanical/      # 原文 Mechiacl/，2026-10-05 修正拼写
+│   └── papillon_power/      # 装帧工艺规范、Papillon.dwg、原理图/BOM 评审
 └── papillon_wing/
     ├── main/
     ├── docs/
@@ -50,23 +53,23 @@ PapillonLumi/
     └── sdkconfig.defaults
 ```
 
-说明：用户建议的最终结构是 `PapillonLumi/papillon_hardware/Firmware/Documents/ai/Archive`。当前先建立 AI 管理层和关键文档，不移动 EDA/ESP-IDF 工程目录，避免破坏 Cadence、ESP-IDF 或相对路径引用。
+说明：用户建议的最终结构是 `PapillonLumi/papillon_board/wing_hardware/Firmware/Documents/ai/Archive`。当前先建立 AI 管理层和关键文档，不移动 EDA/ESP-IDF 工程目录，避免破坏 Cadence、ESP-IDF 或相对路径引用。
 
 ## 3. 已阅读资料
 
 硬件资料：
 
-- `papillon_hardware/SCH/PAPILLON_C3_WS2812_FPC.DSN`
-- `papillon_hardware/SCH/PAPILLON_C3_WS2812_FPC.pdf`
-- `papillon_hardware/SCH/PAPILLON_C3_WS2812_FPC.png`
-- `papillon_hardware/SCH/allegro/pstchip.dat`
-- `papillon_hardware/SCH/allegro/pstxprt.dat`
-- `papillon_hardware/SCH/allegro/pstxnet.dat`
-- `papillon_hardware/PCB/papillon.brd`
-- `papillon_hardware/PCB/papillonv100.brd`
-- `papillon_hardware/Mechaniacl/P1-1.dxf`
+- `papillon_board/wing_hardware/SCH/PAPILLON_C3_WS2812_FPC.DSN`
+- `papillon_board/wing_hardware/SCH/PAPILLON_C3_WS2812_FPC.pdf`
+- `papillon_board/wing_hardware/SCH/PAPILLON_C3_WS2812_FPC.png`
+- `papillon_board/wing_hardware/SCH/allegro/pstchip.dat`
+- `papillon_board/wing_hardware/SCH/allegro/pstxprt.dat`
+- `papillon_board/wing_hardware/SCH/allegro/pstxnet.dat`
+- `papillon_board/wing_hardware/PCB/papillon.brd`
+- `papillon_board/wing_hardware/PCB/papillonv100.brd`
+- `papillon_board/wing_hardware/Mechaniacl/P1-1.dxf`
 - `Documents/Datasheet/` 下的主要 datasheet
-- `papillon_hardware/Library/` 和 `papillon_hardware/PCB/lib/` 下的器件库与封装资料
+- `papillon_board/wing_hardware/Library/` 和 `papillon_board/wing_hardware/PCB/lib/` 下的器件库与封装资料
 
 固件资料：
 
@@ -98,7 +101,7 @@ PapillonLumi/
 
 ### 5.1 当前网表 BOM 摘要
 
-依据：`papillon_hardware/SCH/allegro/pstxprt.dat` 和 `papillon_hardware/SCH/allegro/pstchip.dat`。
+依据：`papillon_board/wing_hardware/SCH/allegro/pstxprt.dat` 和 `papillon_board/wing_hardware/SCH/allegro/pstchip.dat`。
 
 | 类别 | 位号 | 数量 | 规格 |
 | --- | --- | ---: | --- |
@@ -111,9 +114,9 @@ PapillonLumi/
 | 天线 | E1 | 1 | `ANT-245-CHP-T` |
 | 40 MHz 时钟 | Y1 | 1 | 网表为 `TX22ED-12010S-40000-X-R`，Excel BOM 备注替代料 `XL3EL89CMI-111YLC-40M` |
 | BOOT/RESET 按键 | S1-S2 | 2 | `TS-1088-AR02016` |
-| 电阻/电容/电感 | R/C/L | 58 | 详见 `papillon_hardware/BOM/current_netlist_bom.md` |
+| 电阻/电容/电感 | R/C/L | 58 | 详见 `papillon_board/wing_hardware/BOM/current_netlist_bom.md` |
 
-当前 BOM/位号检查已整理到 `papillon_hardware/BOM/current_netlist_bom.md`。
+当前 BOM/位号检查已整理到 `papillon_board/wing_hardware/BOM/current_netlist_bom.md`。
 
 ### 5.2 当前网表连接关系
 
@@ -149,7 +152,7 @@ PapillonLumi/
 
 ### WS2812B-2020-V6
 
-来源：`papillon_hardware/Datasheet/WS2812B-2020-V6_datasheet_CN.PDF`。
+来源：`papillon_board/wing_hardware/Datasheet/WS2812B-2020-V6_datasheet_CN.PDF`。
 
 - 2020 封装，集成 RGB LED 和控制 IC。
 - 单线归零码通讯，典型数据速率 800 kbps。
@@ -220,9 +223,9 @@ PapillonLumi/
 
 中期整理：
 
-- 将 `Documents/Datasheet/`、`papillon_hardware/Library/`、`papillon_hardware/PCB/lib/` 的资料边界继续理清。
-- 将制造文件集中到 `papillon_hardware/Manufacturing/`。
-- 生成 `papillon_hardware/BOM/` 下的正式 BOM CSV/XLSX。
+- 将 `Documents/Datasheet/`、`papillon_board/wing_hardware/Library/`、`papillon_board/wing_hardware/PCB/lib/` 的资料边界继续理清。
+- 将制造文件集中到 `papillon_board/wing_hardware/Manufacturing/`。
+- 生成 `papillon_board/wing_hardware/BOM/` 下的正式 BOM CSV/XLSX。
 - 建立 `Archive/`，按版本保存可复现的硬件和固件快照。
 
 长期模板化：
