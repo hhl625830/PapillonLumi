@@ -26,6 +26,7 @@
 #include "esp_timer.h"
 #include "nest_device_store.h"
 #include "nest_effect.h"
+#include "nest_rhythm_layout.h"
 
 #define TAG "nest_rhythm"
 
@@ -67,36 +68,48 @@
 #define SLOT_ZOOM 64
 #define SLOT_SIZE_PX 32
 
-/* Where each butterfly rests, and which way it faces.
- *
- * The x/y pairs are the CENTRE of each 32 px butterfly in screen coordinates.
- * They are not on a circle: distances from the centre run 70..100 px with no
- * repeating pattern, because an even ring reads as a dial and a dial reads as
- * a gauge, and neither is what nine resting butterflies look like.
- *
- * The angles are the resting tilt, in tenths of a degree for
+/* Row ④: how each butterfly is tilted where it rests. Tenths of a degree for
  * lv_img_set_angle(). A butterfly at rest is not square to the screen, and
  * giving each one a different tilt is most of what makes the group read as
  * alive rather than as a row of pins.
  *
- * Every butterfly's outer edge stays inside SAFE_R_MAX_PX (the furthest is
- * #7 at 99 + 16 = 115 px), and #9 sits at 70 px - close enough to read as
- * having settled against the centre butterfly. */
-static const struct {
-    int16_t x;     /* centre, px from the left edge */
-    int16_t y;     /* centre, px from the top edge  */
-    int16_t angle; /* resting tilt, tenths of a degree */
-} s_settle[NEST_RHYTHM_NUMBER_MAX] = {
-    { 196,  88, -140 },  /* 01 */
-    { 150,  96,  120 },  /* 02 */
-    { 252, 142,  220 },  /* 03 */
-    { 108, 146, -180 },  /* 04 */
-    { 268, 210,   80 },  /* 05 */
-    {  94, 214, -100 },  /* 06 */
-    { 236, 262,  160 },  /* 07 */
-    { 128, 266, -220 },  /* 08 */
-    { 182, 250,   30 },  /* 09 - settled against the centre butterfly */
+ * WHERE each one rests is not here any more. It moved to nest_rhythm_layout.c,
+ * which owned a second - different, and never drawn - copy of these nine points
+ * until 2026-10-05. Keeping the tilt here is deliberate: it is a drawing
+ * decision, whereas the roost is geometry the manual freezes. */
+static const int16_t s_roost_tilt[NEST_RHYTHM_NUMBER_MAX] = {
+    -140,  /* 01 */
+     120,  /* 02 */
+     220,  /* 03 */
+    -180,  /* 04 */
+      80,  /* 05 */
+    -100,  /* 06 */
+     160,  /* 07 */
+    -220,  /* 08 */
+      30,  /* 09 */
 };
+
+/* Row ⑧: move one white butterfly to where `drift_ms` of drift puts it.
+ *
+ * The layout module owns the geometry and answers in absolute screen
+ * coordinates; LVGL wants the top-left of a 32 px image, so half a butterfly
+ * comes off each axis here. Both worlds talk about the same butterfly only
+ * because this subtraction lives in exactly one place.
+ *
+ * A NULL object is not an error worth reporting: the nine images exist for the
+ * life of the world, and this function is called from create before every one
+ * of them is assigned. */
+static void place_butterfly(lv_obj_t *img, uint8_t slot, uint32_t drift_ms)
+{
+    if (img == NULL) {
+        return;
+    }
+    nest_rhythm_point_t roost;
+    if (!nest_rhythm_layout_at(slot, drift_ms, &roost)) {
+        return;
+    }
+    lv_obj_set_pos(img, roost.x - (SLOT_SIZE_PX / 2), roost.y - (SLOT_SIZE_PX / 2));
+}
 
 /* An unconnected butterfly is present but withheld: 32 % opacity, so you can
  * see the room has room for more without drawing an empty placeholder. Faded
@@ -198,6 +211,14 @@ static bool s_exit_requested;
 /* The centre butterfly's breath, in frames since the last full breath. See
  * render() for why this counts frames rather than milliseconds. */
 static int32_t s_breath_phase;
+
+/* Row ⑧ drift clock. Reset on entry rather than read from the monotonic clock
+ * directly, for two reasons: RHYTHM is the one world that never sleeps (S1), so
+ * elapsed time here has no natural ceiling, and int64 -> uint32 narrowing is a
+ * thing to do deliberately once per visit rather than once per frame. The layout
+ * handles any value, but a counter that starts at zero each visit stays easy to
+ * reason about in logs. */
+static int64_t s_layout_origin_ms;
 
 static int64_t now_ms(void);
 
@@ -381,6 +402,23 @@ static void render(void)
         }
     }
 
+    /* --- row ⑧: the roosts drift (manual §8.5.2) ---------------------- */
+    /* Every butterfly moves on its own clock, so the room is never still and
+     * never moves as one thing. This runs each frame rather than as an LVGL
+     * animation on purpose: nine independent infinite animations would each need
+     * their own phase held somewhere, and this way the phase has one owner - the
+     * layout module, which is also the only place the geometry is stated.
+     *
+     * The amplitude is small enough that each butterfly stays in its own sector
+     * of the glass, which row ⑦ depends on: position is how you tell 03 from 08,
+     * because no number is printed anywhere. */
+    if (s_layout_origin_ms != 0) {
+        const uint32_t drift_ms = (uint32_t)(now - s_layout_origin_ms);
+        for (uint8_t i = 0; i < NEST_RHYTHM_NUMBER_MAX; ++i) {
+            place_butterfly(s_ui.slots[i], i, drift_ms);
+        }
+    }
+
     /* --- the room's breath (manual §8.1 item 1, §8.6) ----------------- */
     /* The centre butterfly breathes. It is the only motion that runs with no
      * audio at all, because "we are listening, and nothing is happening" is a
@@ -537,10 +575,9 @@ void nest_world_rhythm_create(lv_obj_t *parent)
         lv_image_set_scale(img, SLOT_ZOOM);
         /* LVGL 9 names this lv_img_set_angle and takes tenths of a degree. It
          * rotates about the object centre, so the position is set from the
-         * settle point minus half the butterfly. */
-        lv_img_set_angle(img, s_settle[i].angle);
-        lv_obj_set_pos(img, s_settle[i].x - (SLOT_SIZE_PX / 2),
-                       s_settle[i].y - (SLOT_SIZE_PX / 2));
+         * roost point minus half the butterfly. */
+        lv_img_set_angle(img, s_roost_tilt[i]);
+        place_butterfly(img, i, 0U);
         lv_obj_set_style_img_opa(img, SLOT_IDLE_OPA, 0);
         s_ui.slots[i] = img;
     }
@@ -549,7 +586,7 @@ void nest_world_rhythm_create(lv_obj_t *parent)
     lv_timer_pause(s_ui.timer);
 
     ESP_LOGI(TAG, "world created: centre butterfly + %d white butterflies "
-                  "(positions are the §8.5.1 candidate, still unfrozen)",
+                  "(roosts per §8.5.2 row 2, drifting per row 8)",
              NEST_RHYTHM_NUMBER_MAX);
 }
 
@@ -558,6 +595,9 @@ void nest_world_rhythm_enter(void)
     enter_listening();
     s_holding = false;
     s_hold_permille = 0;
+    /* Restart the drift rather than letting it run from power-on: each visit to
+     * the room begins with the butterflies where the manual draws them. */
+    s_layout_origin_ms = now_ms();
     if (s_ui.timer) {
         lv_timer_resume(s_ui.timer);
     }

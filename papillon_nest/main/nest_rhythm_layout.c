@@ -2,61 +2,134 @@
 
 #include <math.h>
 
-/* Product manual §8.5.2, rows 01 through 09. Keep this order stable: the
- * array index is the zero-based pairing slot and the table row is its identity. */
-static const nest_rhythm_point_t s_points[NEST_RHYTHM_LAYOUT_SLOT_COUNT] = {
-    {277, 261},
-    {200, 319},
-    {124, 305},
-    {54, 244},
-    {69, 153},
-    {98, 80},
-    {189, 40},
-    {278, 79},
-    {318, 145},
+/* Row ② base geometry, one entry per roost.
+ *
+ * angle_deg follows the COSMOS planets - even 40 deg sectors - then each slot
+ * takes a permanent offset so the ring never reads as a dial. radius_px rises
+ * across the nine slots the way the planet radii do, but starts at 108 px
+ * instead of the planets' 54 px, because RHYTHM carries a 120 px butterfly in
+ * the middle where COSMOS has a small sun.
+ *
+ * The two periods are per slot and deliberately spread: no two butterflies are
+ * ever in step, so the group never reads as one rotating object (§5.9). They
+ * are integer milliseconds on purpose - see drift_sine(). */
+static const struct {
+    float angle_deg;
+    float radius_px;
+    uint32_t period_angle_ms;
+    uint32_t period_radius_ms;
+    float phase_angle;
+    float phase_radius;
+} s_slots[NEST_RHYTHM_LAYOUT_SLOT_COUNT] = {
+    {  -93.0f, 110.000f, 47000U, 61000U, 0.0f, 0.0f },  /* 01 */
+    {  -56.0f, 108.250f, 50700U, 63900U, 0.9f, 1.7f },  /* 02 */
+    {  -20.0f, 115.500f, 54400U, 66800U, 1.8f, 3.4f },  /* 03 */
+    {   19.0f, 117.750f, 58100U, 69700U, 2.7f, 5.1f },  /* 04 */
+    {   73.0f, 116.000f, 61800U, 72600U, 3.6f, 6.8f },  /* 05 */
+    {  120.0f, 115.250f, 65500U, 75500U, 4.5f, 8.5f },  /* 06 */
+    {  161.0f, 123.500f, 69200U, 78400U, 5.4f, 10.2f }, /* 07 */
+    {  196.0f, 127.750f, 72900U, 81300U, 6.3f, 11.9f }, /* 08 */
+    {  228.0f, 130.000f, 76600U, 84200U, 7.2f, 13.6f }, /* 09 */
 };
 
-const nest_rhythm_point_t *nest_rhythm_layout_points(size_t *count)
+#define LAYOUT_PI 3.14159265f
+
+/* One sine leg: same phase today as after a week, which is harder than it
+ * sounds.
+ *
+ * The naive sinf(2*PI * time_ms / period_ms) loses its argument long before the
+ * period ever repeats: after a few hours the cycles term is large enough that a
+ * float cannot separate two nearby phases, and the drift degrades into a slow
+ * wander nobody specified. Taking an INTEGER remainder first keeps cycles inside
+ * [0,1) however long RHYTHM has been open - and RHYTHM is the one world that
+ * never sleeps (S1), so "how long" has no upper bound. */
+static float drift_sine(uint32_t time_ms, uint32_t period_ms, float phase)
 {
-    if (count != NULL) {
-        *count = NEST_RHYTHM_LAYOUT_SLOT_COUNT;
-    }
-    return s_points;
+    const uint32_t remainder = time_ms % period_ms;
+    const float cycles = (float)remainder / (float)period_ms;
+    return sinf(2.0f * LAYOUT_PI * cycles + phase);
 }
 
-bool nest_rhythm_layout_get(uint8_t slot, nest_rhythm_point_t *out)
+bool nest_rhythm_layout_at(uint8_t slot, uint32_t time_ms, nest_rhythm_point_t *out)
 {
     if (out == NULL || slot >= NEST_RHYTHM_LAYOUT_SLOT_COUNT) {
         return false;
     }
-    *out = s_points[slot];
+
+    const float angle_deg =
+        s_slots[slot].angle_deg +
+        NEST_RHYTHM_LAYOUT_DRIFT_ANGLE_DEG *
+            drift_sine(time_ms, s_slots[slot].period_angle_ms,
+                       s_slots[slot].phase_angle);
+    const float radius_px =
+        s_slots[slot].radius_px +
+        NEST_RHYTHM_LAYOUT_DRIFT_RADIUS_PX *
+            drift_sine(time_ms, s_slots[slot].period_radius_ms,
+                       s_slots[slot].phase_radius);
+
+    const float radians = angle_deg * LAYOUT_PI / 180.0f;
+    /* lroundf before the int16_t cast: the caller sets LVGL positions in whole
+     * pixels, and rounding here rather than letting a truncating cast do it
+     * keeps a slot from sticking to its starting pixel while neighbours move. */
+    out->x = (int16_t)lroundf((float)NEST_RHYTHM_LAYOUT_CENTER_X_PX +
+                              cosf(radians) * radius_px);
+    out->y = (int16_t)lroundf((float)NEST_RHYTHM_LAYOUT_CENTER_Y_PX +
+                              sinf(radians) * radius_px);
     return true;
 }
 
+static float point_distance(const nest_rhythm_point_t *a, const nest_rhythm_point_t *b)
+{
+    const float dx = (float)a->x - (float)b->x;
+    const float dy = (float)a->y - (float)b->y;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+/* The selfcheck sweeps TIME, not just the rest positions. That distinction is
+ * the reason this function exists: the static table it replaced was verified at
+ * rest, and was therefore one amplitude change away from two butterflies landing
+ * on each other's heads with nothing in the build noticing.
+ *
+ * 1500 s covers every slot's period many times over, and since the nine periods
+ * share no divisor their relative phases walk through most combinations on the
+ * way through. It is a regression net, not a proof - the host test sweeps harder
+ * than this, which is why the boot cost is kept to about 2000 samples. */
+#define SELFCHECK_STEP_MS 750U
+#define SELFCHECK_SPAN_MS 1500000U
+
 bool nest_rhythm_layout_selfcheck(void)
 {
-    const double half_diagonal =
-        sqrt(2.0) * ((double)NEST_RHYTHM_LAYOUT_BUTTERFLY_SIZE_PX / 2.0);
+    const float half_diagonal =
+        sqrtf(2.0f) * ((float)NEST_RHYTHM_LAYOUT_BUTTERFLY_SIZE_PX / 2.0f);
 
-    for (size_t index = 0; index < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++index) {
-        const double dx = (double)s_points[index].x -
-                          (double)NEST_RHYTHM_LAYOUT_CENTER_X_PX;
-        const double dy = (double)s_points[index].y -
-                          (double)NEST_RHYTHM_LAYOUT_CENTER_Y_PX;
-        const double farthest_corner = sqrt(dx * dx + dy * dy) + half_diagonal;
-        if (farthest_corner > (double)NEST_RHYTHM_LAYOUT_SAFE_RADIUS_PX) {
-            return false;
+    for (uint32_t t = 0; t <= SELFCHECK_SPAN_MS; t += SELFCHECK_STEP_MS) {
+        nest_rhythm_point_t points[NEST_RHYTHM_LAYOUT_SLOT_COUNT];
+
+        for (uint8_t slot = 0; slot < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++slot) {
+            if (!nest_rhythm_layout_at(slot, t, &points[slot])) {
+                return false;
+            }
+
+            const float dx = (float)points[slot].x -
+                             (float)NEST_RHYTHM_LAYOUT_CENTER_X_PX;
+            const float dy = (float)points[slot].y -
+                             (float)NEST_RHYTHM_LAYOUT_CENTER_Y_PX;
+            const float centre = sqrtf(dx * dx + dy * dy);
+
+            if (centre + half_diagonal > (float)NEST_RHYTHM_LAYOUT_SAFE_RADIUS_PX) {
+                return false;
+            }
+            if (centre < (float)NEST_RHYTHM_LAYOUT_MIN_CENTRE_PX) {
+                return false;
+            }
         }
 
-        for (size_t other = index + 1U;
-             other < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++other) {
-            const double pair_dx = (double)s_points[index].x -
-                                   (double)s_points[other].x;
-            const double pair_dy = (double)s_points[index].y -
-                                   (double)s_points[other].y;
-            const double distance = sqrt(pair_dx * pair_dx + pair_dy * pair_dy);
-            if (distance < (double)NEST_RHYTHM_LAYOUT_MIN_SPACING_PX) {
-                return false;
+        for (uint8_t a = 0; a < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++a) {
+            for (uint8_t b = a + 1U; b < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++b) {
+                if (point_distance(&points[a], &points[b]) <
+                    (float)NEST_RHYTHM_LAYOUT_MIN_SPACING_PX) {
+                    return false;
+                }
             }
         }
     }
