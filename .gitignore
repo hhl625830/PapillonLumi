@@ -41,10 +41,21 @@ papillon-wing.zip
 .assets_backup/
 assets_planet_backup/
 
-# Vendor reference package: 235 MB of Waveshare Arduino/ESP-IDF demos, kept
+# Vendor reference package: ~455 MB of Waveshare Arduino/ESP-IDF demos, kept
 # locally because we cite its pin defines (08_esp_sr.ino) and schematics.
 # Not committed - too large, and it is third-party code we do not maintain.
-papillon_nest/docs/ESP32-S3-Touch-LCD-1.85C-main/
+#
+# Wildcard on purpose: the directory was renamed from
+# ESP32-S3-Touch-LCD-1.85C-main/ to ESP32-S3-Touch-LCD-1/, and the old literal
+# rule silently stopped matching - 455 MB / 4027 files went untracked and every
+# `git add` became a trap. Match by prefix so the next rename does not do it
+# again. Verify with: git check-ignore -v papillon_nest/docs/ESP32-S3-Touch-LCD-1/
+papillon_nest/docs/ESP32-S3-Touch-LCD-1*/
+# Hardware datasheet/schema PDFs stay tracked (< 300 KB, and they are the
+# primary source the docs/PLAN/H0_vendor_facts_* note cites).
+
+# Local asset/document backups dropped by tooling or earlier sessions.
+papillon_nest/docs/back/
 
 # Hardware vendor libraries and 3D/mechanical assets are archived outside Git.
 Hardware/Library/
