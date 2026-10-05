@@ -408,9 +408,11 @@ static void sleep_breath_start(lv_obj_t *img)
 static void sleep_entrance_done_cb(lv_anim_t *anim)
 {
     lv_obj_t *img = (lv_obj_t *)anim->var;
-    /* The entrance races the wake-up: only hand over to the breath if the
-     * dial is still asleep and still on this page. */
-    if (img && s_ui.screensaver && s_ui.page == NEST_PAGE_TIME) {
+    /* The entrance races the wake-up: only hand over to the breathing if the
+     * dial is still asleep. The page check that used to sit here is gone with
+     * the move to a screen-level layer - the breathe is the same one on every
+     * world now (S5). Wake-up already stops it via the animations below. */
+    if (img && s_ui.screensaver) {
         sleep_breath_start(img);
     }
 }
@@ -440,9 +442,10 @@ static void sleep_butterfly_stop_breath(lv_obj_t *img)
 }
 
 /* Butterfly half of the sleep transition. Runs under the LCD lock, same as
- * the hand fades. `on` only takes effect on the TIME page: the butterfly
- * lives on that page, and sleep engaged from another world must not paint
- * one on top of it. */
+ * the hand fades. The layer now hangs off the screen rather than the TIME
+ * page, so `on` no longer depends on which world is in front: S5 wants the
+ * same central butterfly whichever one it is. RHYTHM never gets here - the
+ * arbiter exempts it (S1), so `on` can never be true while it is showing. */
 static void sleep_butterfly_apply_locked(bool on)
 {
     lv_obj_t *img = s_ui.sleep_butterfly;
@@ -450,7 +453,7 @@ static void sleep_butterfly_apply_locked(bool on)
     if (!img || !veil) {
         return;
     }
-    if (on && (!s_ui.screensaver || s_ui.page != NEST_PAGE_TIME)) {
+    if (on && !s_ui.screensaver) {
         return;
     }
 
@@ -1074,7 +1077,17 @@ static void setup_pages(void)
     lv_obj_set_style_bg_opa(clock_hub, LV_OPA_COVER, 0);
     lv_obj_center(clock_hub);
 
-    s_ui.sleep_layer = make_fullscreen_panel(s_ui.pages[NEST_PAGE_TIME]);
+    /* S5 (§10.7): every world sleeps behind the SAME central butterfly, so this
+     * layer belongs to the screen, not to the TIME page. It used to hang off
+     * pages[TIME], which meant COSMOS/NATURE/MUSIC went asleep with nothing on
+     * screen but still swallowed the first tap - the failure mode S5 exists to
+     * prevent, and exactly what drove the temporary gate in app_main.c.
+     *
+     * move_foreground is called even though the creation order already puts it
+     * above every page: the relative order of five pages and one veil is not
+     * something to rely on staying true whoever adds the sixth world. */
+    s_ui.sleep_layer = make_fullscreen_panel(s_ui.screen);
+    lv_obj_move_foreground(s_ui.sleep_layer);
     lv_obj_set_style_bg_color(s_ui.sleep_layer, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(s_ui.sleep_layer, LV_OPA_TRANSP, 0);
     lv_obj_clear_flag(s_ui.sleep_layer, LV_OBJ_FLAG_CLICKABLE);

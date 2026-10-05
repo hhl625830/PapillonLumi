@@ -783,18 +783,15 @@ void app_main(void)
                      nest_page_name(nest_page_manager_get_page()));
         }
         if (nest_saver_active() != nest_ui_screensaver_active()) {
-            /* Temporary gate, not policy: nest_ui has sleep visuals for the dial
-             * only (its sleeping butterfly is part of the TIME face), so putting
-             * the UI to sleep on COSMOS/NATURE/MUSIC would enter "first touch
-             * only wakes" with nothing asleep on screen - a tap that does
-             * nothing, every five minutes. Until S5 gives every world the same
-             * sleeping butterfly, visually meaningless worlds stay awake. S1's
-             * RHYTHM exemption still holds in full in the arbiter above. */
-            if (!nest_saver_active()) {
-                nest_ui_set_screensaver(false);
-            } else if (nest_page_manager_get_page() == NEST_PAGE_TIME) {
-                nest_ui_set_screensaver(true);
-            }
+            /* No page gate any more. S1 says all four sleeping worlds share the
+             * sleep state, and nest_ui now paints the veil above them all (S5),
+             * so the arbiter's verdict applies wherever it was reached.
+             *
+             * This branch read "only wake the UI on TIME" until today's bench
+             * run, because the sleeping butterfly was a child of the TIME page
+             * and a veil nobody could see would swallow the first tap. Moving
+             * the layer to the screen removed the reason for the gate. */
+            nest_ui_set_screensaver(nest_saver_active());
         }
         /* Sampled far more often than the status refresh on purpose: the NO_MEM
          * abort lands ~3 s after power-up, so only a sub-second trace shows the
