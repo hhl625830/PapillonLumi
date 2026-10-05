@@ -20,7 +20,7 @@ extern "C" {
  *   9f7d0012  notify + read          4 bytes: state, flags, rssi, reserved
  *   9f7d0013  read                   current SSID (UTF-8, may be empty)
  *
- * The credential byte layout is deliberately IDENTICAL to papillon-wing, so
+ * The credential byte layout is deliberately IDENTICAL to papillon_wing, so
  * the mini program's existing chunking code runs unchanged against the nest;
  * only the service / characteristic UUIDs differ.
  *
@@ -60,7 +60,7 @@ void nest_wifi_prov_set_mode(bool enabled);
  * Everything that has to cross between tasks happens here, on the app task:
  *   - a completed credential blob is applied (NVS write + connect). NVS is
  *     never written from the NimBLE host task: flash access there stalls the
- *     BLE timing (papillon-wing parks credentials in RAM for the same reason).
+ *     BLE timing (papillon_wing parks credentials in RAM for the same reason).
  *   - the Wi-Fi state change is pushed as a notify.
  *   - advertising is reconciled with the requested mode.
  *

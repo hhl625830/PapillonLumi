@@ -196,7 +196,7 @@ function buildWifiStatusTone(credReceived, connected, credSaved, error) {
     return 'err'
   }
   // ⚠️ 「配网成功」= credReceived 就够，**不是** credSaved。
-  //    固件里 CRED_SAVED 位只在 OTA 任务内置位（papillon-wing/main/app_main.c:801，
+  //    固件里 CRED_SAVED 位只在 OTA 任务内置位（papillon_wing/main/app_main.c:801，
   //    papillon_wifi_save_credentials() 之后），**配网流程本身不写 NVS** —— 只要用户
   //    不发起升级，credSaved 恒为 0。曾把它当成成功的前置，导致这盏灯永远停在琥珀档
   //    （2026-09-15 真机反馈：「Wi-Fi 状态一直是琥珀色」）。

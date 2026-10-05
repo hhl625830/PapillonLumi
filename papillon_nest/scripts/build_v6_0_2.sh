@@ -5,7 +5,7 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CCACHE_DIR="${PROJECT_DIR}/.ccache"
 
 # IDF_PATH / python venv selection / PATH hygiene live in the repo-root
-# scripts/_idf_env.sh, shared with papillon-wing so the toolchain bootstrap has
+# scripts/_idf_env.sh, shared with papillon_wing so the toolchain bootstrap has
 # exactly one definition. Two things it fixes vs. the old inline block:
 #   1. the previous IDF_PYTHON_ENV_PATH pointed at the IDF 4.x-era
 #      ~/.espressif/tools/python/v6.0.2/venv, which `idf_tools.py uninstall`

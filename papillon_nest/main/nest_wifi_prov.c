@@ -28,7 +28,7 @@ static const char *TAG = "nest_wifi_prov";
 
 /* ---------------------------------------------------------------- protocol */
 
-/* Same ceiling as papillon-wing so one mini-program implementation covers both.
+/* Same ceiling as papillon_wing so one mini-program implementation covers both.
  * The protocol's own maximum is 1 + 32 + 1 + 64 = 98 bytes (1-byte length
  * header + SSID + NUL + password); the chunk loop tolerates any split. */
 #define NEST_PROV_CRED_MAX_LEN 128

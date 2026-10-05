@@ -2,11 +2,11 @@
 # PapillonLumi/scripts/_idf_env.sh — shared ESP-IDF environment bootstrap
 #
 # Lives at the repository root because BOTH firmware projects
-# (papillon_nest on ESP32-S3, papillon-wing on ESP32-C3) build against the
+# (papillon_nest on ESP32-S3, papillon_wing on ESP32-C3) build against the
 # same ESP-IDF v6.0.2. One copy, sourced by:
 #   papillon_nest/scripts/build_v6_0_2.sh
-#   papillon-wing/scripts/build_v6_0_2.sh
-#   papillon-wing/scripts/flash_v6_0_2.sh
+#   papillon_wing/scripts/build_v6_0_2.sh
+#   papillon_wing/scripts/flash_v6_0_2.sh
 #
 # MUST be sourced (never executed). Assumes the caller already runs under
 # `set -euo pipefail`. Callers reach it via ${PROJECT_DIR}/../scripts/ and must
@@ -48,7 +48,7 @@ export IDF_PYTHON_CHECK_CONSTRAINTS=0
 # components. papillon_nest pulls lvgl from the registry (main/idf_component.yml
 # + managed_components/lvgl__lvgl + dependencies.lock); with the manager off,
 # CMake dies with "Failed to resolve component 'lvgl': unknown name".
-# papillon-wing has neither, so keep it off there to skip the registry
+# papillon_wing has neither, so keep it off there to skip the registry
 # round-trip and keep the build fully offline.
 # Requires the caller to have set PROJECT_DIR before sourcing this file.
 IDF_COMPONENT_MANAGER=0

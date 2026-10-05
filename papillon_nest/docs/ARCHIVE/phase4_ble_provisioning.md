@@ -1,6 +1,6 @@
 # Phase 4 — BLE 配网通道（papillon_nest ↔ 小程序）
 
-> 命名：电子蝴蝶 = **papillon-wing**（ESP32-C3）；终端 = **papillon_nest**（ESP32-S3）。本文只讲终端。
+> 命名：电子蝴蝶 = **papillon_wing**（ESP32-C3）；终端 = **papillon_nest**（ESP32-S3）。本文只讲终端。
 > 目标：**小程序与 papillon_nest 唯一的交集 = 通过蓝牙给它配网**。除此之外两者互不相干。
 > 前提：papillon_nest 的 Wi-Fi 栈已完成（`nest_wifi.c` 五态状态机 + NVS 凭据 + SNTP），
 > 屏上配网 `nest_wifi_ui.c` 已在跑（入口 `main/app_main.c:213`）。
@@ -23,7 +23,7 @@
 
 **复用什么**：**凭据的字节格式与分片协议**。终端沿用蝴蝶的 `[总长]SSID\0PASSWORD` 分片写法，
 于是小程序侧组装凭据的那段代码零改动（只换 serviceId / characteristicId），
-终端侧的 blob 重组逻辑可直接照搬 `papillon-wing/main/papillon_ble.c` 的 `s_wifi_cred_buf` 那一段。
+终端侧的 blob 重组逻辑可直接照搬 `papillon_wing/main/papillon_ble.c` 的 `s_wifi_cred_buf` 那一段。
 
 ---
 
@@ -223,9 +223,9 @@ SSID 这类长内容走 `9f7d0013` 单独读，不塞进 notify。
 
 ---
 
-## 10. 与 papillon-wing 的对照（勿合并）
+## 10. 与 papillon_wing 的对照（勿合并）
 
-| | papillon-wing（电子蝴蝶）| papillon_nest（终端）|
+| | papillon_wing（电子蝴蝶）| papillon_nest（终端）|
 |---|---|---|
 | 配网语义 | **投递** —— 凭据交给固件存着，等 OTA 来自取 | **加网** —— 存 NVS + 立刻连 + 常驻 |
 | 连接后小程序做什么 | 读状态包 / 温湿度 / OTA | **只读配网状态** |

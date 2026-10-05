@@ -42,8 +42,8 @@ static int failures;
 
 /* ---- Mirror of the butterfly-side parser ---------------------------------
  * Papillon wing carries the authoritative definitions in
- * papillon-wing/main/papillon_ble.h:140-150 and decodes frames in
- * papillon-wing/main/papillon_ble.c:291-388 (papillon_ble_parse_command).
+ * papillon_wing/main/papillon_ble.h:140-150 and decodes frames in
+ * papillon_wing/main/papillon_ble.c:291-388 (papillon_ble_parse_command).
  * Only the four env cases are mirrored here, transcribed line for line.
  * If that function changes, this mirror has to change with it - or it stops
  * proving anything. */
@@ -216,7 +216,7 @@ static void test_guards(void)
 
 /* Known bug, recorded rather than asserted away: see T15 construction record.
  * The butterfly ships PAPILLON_BLE_STATUS_VERSION 4 in a 20-byte packet
- * (papillon-wing/main/papillon_ble.c:202), while this side still pins version 3
+ * (papillon_wing/main/papillon_ble.c:202), while this side still pins version 3
  * with a 15-byte packet length. Feeding a genuine v4 packet here must show the
  * refusal instead of silently decoding garbage.
  *

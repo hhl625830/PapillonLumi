@@ -1,11 +1,11 @@
-// Wi-Fi 凭据的字节格式与分片协议 —— 电子蝴蝶（papillon-wing）与终端（papillon_nest）共用。
+// Wi-Fi 凭据的字节格式与分片协议 —— 电子蝴蝶（papillon_wing）与终端（papillon_nest）共用。
 //
 // 为什么抽出来做唯一真相源，而不是两个页面各写一份：
 //   格式一旦分叉，症状是「设备把 SSID 首字节当总长 → 判超长 → 中断写入」，
 //   表现成「配网看着成功、设备永远连不上 Wi-Fi」——历史上踩过一次（首片丢了 total 头字节），
 //   定位成本极高。两个页面必须吃同一份实现。
 //
-// 设备端约定（见 papillon_nest/main/nest_wifi_prov.c 与 papillon-wing/main/papillon_ble.c）：
+// 设备端约定（见 papillon_nest/main/nest_wifi_prov.c 与 papillon_wing/main/papillon_ble.c）：
 //   首片 = [1 字节 total][内容...]，后续片 = 纯内容续接，累计收满 total 字节即算完整。
 
 // 单包内容字节数。默认 MTU 23 → ATT 负载 20 字节，首片额外多带 1 字节 total 头。

@@ -15,18 +15,18 @@ PapillonLumi 不只作为一个产品保存，还作为以后硬件 + 固件 + A
 
 | 内容 | 路径 | 说明 |
 | --- | --- | --- |
-| 项目档案 | `PROJECT.md` | 项目总览、关键设计、风险和维护建议 |
-| 固件工程 | `papillon-wing/` | ESP-IDF 工程，目标 ESP32-C3 |
-| 硬件工程 | `Hardware/` | 原理图、PCB、库、3D、规格书和外形资料 |
-| AI 工程师目录 | `AI/` | 协作规则、架构、决策、调试历史、审查清单 |
-| 蝶巢终端 V0 设计 | `AI/Design/PapillonNestV0_DesignSpec-2026-09-10.md` | 6 界面动作内容与灯效、已实现代码基线（V0.4）、关键决策与待定项 |
-| 版本记录 | `CHANGELOG.md` | 项目演进历史 |
+| 项目档案 | `docs/PROJECT.md` | 项目总览、关键设计、风险和维护建议 |
+| 固件工程 | `papillon_wing/` | ESP-IDF 工程，目标 ESP32-C3 |
+| 硬件工程 | `papillon_hardware/` | 原理图、PCB、库、3D、规格书和外形资料 |
+| AI 工程师目录 | `ai/` | 协作规则、架构、决策、调试历史、审查清单 |
+| 蝶巢终端 V0 设计 | `ai/Design/PapillonNestV0_DesignSpec-2026-09-10.md` | 6 界面动作内容与灯效、已实现代码基线（V0.4）、关键决策与待定项 |
+| 版本记录 | `docs/CHANGELOG.md` | 项目演进历史 |
 | 当前任务 | `TODO.md` | 待确认、待实现、待验证事项 |
 | 项目经验 | `LESSONS.md` | 可复用知识沉淀 |
 
 ## 当前目录状态
 
-当前目录仍保留工程可用结构：`Hardware/` 和 `papillon-wing/`。暂不强行把固件目录迁移为 `Firmware/`，避免破坏现有 Cadence/ESP-IDF 路径引用。后续如要整理成统一企业化模板，应先备份，再分阶段迁移。
+当前目录仍保留工程可用结构：`papillon_hardware/` 和 `papillon_wing/`。暂不强行把固件目录迁移为 `Firmware/`，避免破坏现有 Cadence/ESP-IDF 路径引用。后续如要整理成统一企业化模板，应先备份，再分阶段迁移。
 
 ## 快速结论
 
@@ -39,11 +39,11 @@ PapillonLumi 不只作为一个产品保存，还作为以后硬件 + 固件 + A
 
 ```sh
 source ~/.espressif/v5.5.3/esp-idf/export.sh
-cd papillon-wing
+cd papillon_wing
 idf.py set-target esp32c3
 idf.py build
 ```
 
 ## 长期维护原则
 
-每次硬件或固件修改后，同步更新 `PROJECT.md`、`AI/DesignDecision.md`、`AI/DebugHistory.md`、`CHANGELOG.md`、`TODO.md` 和 `LESSONS.md` 中相关内容。
+每次硬件或固件修改后，同步更新 `docs/PROJECT.md`、`ai/DesignDecision.md`、`ai/DebugHistory.md`、`docs/CHANGELOG.md`、`TODO.md` 和 `LESSONS.md` 中相关内容。

@@ -1896,7 +1896,7 @@ button::after {
      err = 失败 → 朱砂
    未配置（idle）不在这里：圆底留 transparent，只有一支灰线稿，不占视觉重量。
    ⚠️ 曾经还有第三档 pending（琥珀 = 已收到凭据、还没落盘）。它是**永远到不了的档**：
-      固件只在 OTA 任务内置 CRED_SAVED 位（papillon-wing/main/app_main.c:801），
+      固件只在 OTA 任务内置 CRED_SAVED 位（papillon_wing/main/app_main.c:801），
       配网流程本身不写 NVS，所以只要不发起升级就恒为 pending —— 真机上表现为
       「Wi-Fi 状态一直是琥珀色」（2026-09-15 反馈）。已并入 ok。
    两者的白纹对比度都 ≥ 4.6:1（白 on 青绿 4.6 / on 朱砂 4.7）。

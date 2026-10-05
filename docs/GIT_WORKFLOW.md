@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | `main` | **集成主线**，不直接开发 | 根目录下所有共享文件、`docs/`、跨端协议文档 |
 | `papillon_nest` | Nest 控制终端固件（ESP32-S3 + LVGL 9） | `papillon_nest/` |
-| `papillon_wing` | 蝴蝶外设固件（ESP32-C3） | `papillon-wing/` |
+| `papillon_wing` | 蝴蝶外设固件（ESP32-C3） | `papillon_wing/` |
 | `wechat_miniprogram` | 微信小程序（BLE 控制） | `wechat_miniprogram/` |
-| `papillon_board` | 板卡/结构/硬件资料 | `papillon_board/`、`Hardware/` |
+| `papillon_board` | 板卡/结构/硬件资料 | `papillon_board/`、`papillon_hardware/` |
 
 归属由 `.githooks/branch_scopes.conf` 定义，并由 `pre-commit` **硬拦截**：在支线上提交越界内容会直接失败并列出越界文件。主线不在表里，因此不受限（它本来就负责收 OCT 各方结果）。
 

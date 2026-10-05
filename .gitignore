@@ -8,11 +8,11 @@
 *.tmp
 
 # ESP-IDF generated files. sdkconfig may contain local settings.
-papillon-wing/build/
-papillon-wing/build_v6_0_2/
-papillon-wing/managed_components/
-papillon-wing/sdkconfig
-papillon-wing/sdkconfig.old
+papillon_wing/build/
+papillon_wing/build_v6_0_2/
+papillon_wing/managed_components/
+papillon_wing/sdkconfig
+papillon_wing/sdkconfig.old
 papillon_nest/build/
 papillon_nest/managed_components/
 papillon_nest/sdkconfig
@@ -47,7 +47,7 @@ wechat_miniprogram/rules/
 wechat_miniprogram/codebuddy-plugin/
 
 # Local release archive.
-papillon-wing.zip
+papillon_wing.zip
 
 # AI tool runtime data and asset backups.
 .workbuddy/
@@ -71,10 +71,10 @@ papillon_nest/docs/ESP32-S3-Touch-LCD-1*/
 papillon_nest/docs/back/
 
 # Hardware vendor libraries and 3D/mechanical assets are archived outside Git.
-Hardware/Library/
-Hardware/PCB/3d/
-Hardware/PCB/stepFacetFiles4Map/
-Hardware/Mechaniacl/
+papillon_hardware/Library/
+papillon_hardware/PCB/3d/
+papillon_hardware/PCB/stepFacetFiles4Map/
+papillon_hardware/Mechaniacl/
 
 # Cadence/Allegro temporary files and logs.
 *.dwl
