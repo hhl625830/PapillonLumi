@@ -7,12 +7,21 @@
 | 支线 | 内容 | 归属路径 |
 | --- | --- | --- |
 | `main` | **集成主线**，不直接开发 | 根目录下所有共享文件、`docs/`、跨端协议文档 |
-| `papillon_nest` | Nest 控制终端固件（ESP32-S3 + LVGL 9） | `papillon_nest/` |
-| `papillon_wing` | 蝴蝶外设固件（ESP32-C3） | `papillon_wing/` |
-| `wechat_miniprogram` | 微信小程序（BLE 控制） | `wechat_miniprogram/` |
-| `papillon_board` | 板卡/结构/硬件资料 | `papillon_board/`、`papillon_hardware/` |
+| `fw/nest` | Nest 控制终端固件（ESP32-S3 + LVGL 9） | `papillon_nest/` |
+| `fw/wing` | 蝴蝶外设固件（ESP32-C3） | `papillon_wing/` |
+| `app/wechat` | 微信小程序（BLE 控制） | `wechat_miniprogram/` |
+| `hw/board` | 板卡/结构/硬件资料 | `papillon_board/`、`papillon_hardware/` |
 
 归属由 `.githooks/branch_scopes.conf` 定义，并由 `pre-commit` **硬拦截**：在支线上提交越界内容会直接失败并列出越界文件。主线不在表里，因此不受限（它本来就负责收 OCT 各方结果）。
+
+每条支线在 git 里也写了一句说明，忘了哪条是干什么的就查：
+
+```sh
+git config branch.fw/nest.description
+git branch --format='%(refname:short)  %(contents:subject)'  --list 'fw/*' 'app/*' 'hw/*'
+```
+
+目录与文件的命名规则（`papillon_wing/` 这类小写下划线，以及**不能改**的对外身份 `papillon-wing`）见 [NAMING.md](NAMING.md)。
 
 启用钩子（新克隆后执行一次）：
 
@@ -24,22 +33,22 @@ git config core.hooksPath .githooks
 
 ```sh
 # 在对应工作目录里干活（见下方 worktree）
-cd ~/Documents/PapillonLumi.worktrees/papillon_nest
-git switch papillon_nest
+cd ~/Documents/PapillonLumi.worktrees/fw-nest
+git switch fw/nest
 # ...改代码 → 跑宿主测试 → 构建 → 提交...
 git commit -m "fix(rhythm): ..."
 
 # 回到主线做集成
 cd ~/Documents/PapillonLumi
 git switch main
-git merge --no-ff papillon_nest -m "merge: nest r69 ..."
+git merge --no-ff fw/nest -m "merge: nest r69 ..."
 ```
 
 规则：
 
 1. **主线不做开发提交**——主线只收 merge。主线上的直接提交会让四条支线的分叉点各不相同。
 2. **一律 `--no-ff`**。三个方向各自的第一人称历史要留在图上，回滚时能整段摘掉。
-3. **跨端的东西先落到主线**，再 `git merge main` 到各支线。典型是 BLE 协议与 pin 定义：`papillon_nest`、`papillon_wing`、`wechat_miniprogram` 三者必须同频，改在其中任何一条支线上都会让另外两条失同步。
+3. **跨端的东西先落到主线**，再 `git merge main` 到各支线。典型是 BLE 协议与 pin 定义：`fw/nest`、`fw/wing`、`app/wechat` 三者必须同频，改在其中任何一条支线上都会让另外两条失同步。
 4. **支线之间不互相 merge**。需要联动时经主线，避免两两之间形成私下依赖。
 
 ## 版本管理
@@ -47,7 +56,7 @@ git merge --no-ff papillon_nest -m "merge: nest r69 ..."
 固件版本号写在代码里（`version_code` / `build`），发布时在支线打标签，主线只做集成不重复打：
 
 ```sh
-git switch papillon_nest
+git switch fw/nest
 git tag -a nest-r69-b76 -m "Nest OTA r69 / build 76"
 ```
 
@@ -58,10 +67,10 @@ git tag -a nest-r69-b76 -m "Nest OTA r69 / build 76"
 三条支线同时开工会撞车的地方主要是 `build/`：切换分支后 ESP-IDF 会整案重编，几分钟到十几分钟。因此每条支线配一个独立目录，各自保留自己的 `build/` 缓存（`**/build/` 已被忽略，不会互相污染）：
 
 ```sh
-git worktree add ../PapillonLumi.worktrees/papillon_nest        papillon_nest
-git worktree add ../PapillonLumi.worktrees/papillon_wing        papillon_wing
-git worktree add ../PapillonLumi.worktrees/wechat_miniprogram   wechat_miniprogram
-git worktree add ../PapillonLumi.worktrees/papillon_board       papillon_board
+git worktree add ../PapillonLumi.worktrees/fw-nest         fw/nest
+git worktree add ../PapillonLumi.worktrees/fw-wing         fw/wing
+git worktree add ../PapillonLumi.worktrees/app-wechat      app/wechat
+git worktree add ../PapillonLumi.worktrees/hw-board        hw/board
 ```
 
 主目录 `~/Documents/PapillonLumi` 保持 `main`，只做集成与 review。
