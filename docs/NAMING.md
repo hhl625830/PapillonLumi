@@ -29,7 +29,6 @@
 - `scripts/upload_to_cloud.sh` → 推到 `cloud://<env>/ota-firmware/papillon-wing-<vc>.bin`
 - `ota_server/firmware_manifest.json` → `"product"`、`"binFileID"`，**已发布版本的冻结记录**
 - `wechat_miniprogram/cloudfunctions/getFirmwareUrl/index.js` → 云端已部署路径约定
-- `V43.2_REVIEW.md` → 引用的用户来稿压缩包名 `papillon-wing431.zip`（历史记录）
 
 目录重命名那天差点一起改掉：只改了这三处并不会报错，**它会在下一次 OTA 时才炸**——设备按新名去云端取固件，云端只有旧名的对象，已经出货的设备就此失去升级能力，而本地怎么编译都是绿的。
 
@@ -39,6 +38,8 @@
 git grep -lI 'papillon-wing' -- . ':!docs' | sort
 ```
 
-排除 `docs/` 是因为本文档自己要举这些名字当例子。**除 `docs/` 外必须正好是上面这 6 个文件**，多一个少了都不行。少了说明某个对外身份被误改；多了说明有人把普通路径写成了旧名。
+排除 `docs/` 是因为本文档自己要举这些名字当例子。**除 `docs/` 外必须正好是上面这 5 个文件**，多一个少了都不行。少了说明某个对外身份被误改；多了说明有人把普通路径写成了旧名。
+
+这个数字要跟着清单走。2026-10-05 之前是 6 个：`V43.2_REVIEW.md` 因为正文引用了用户来稿的压缩包名 `papillon-wing431.zip` 而被计入，那批历史版本评审清掉后自然降到 5。
 
 要真改这个身份，是另一件事：云端对象改名 + 云函数重部署 + 双轨并存过渡一个版本，**不是批量替换**。
