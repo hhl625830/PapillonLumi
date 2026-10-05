@@ -21,6 +21,19 @@ papillon_nest/.ccache/
 papillon_nest/.clangd
 papillon_nest/.vscode/
 
+# Generated output, ANY depth and ANY sub-project.
+#
+# The per-project rules above are how this happened twice: each new firmware
+# sub-directory needed its own entry, and the one session that forgot cost 18.5
+# GB. These two lines cover every future sibling project without being told.
+# 2026-10-05: a stack of interrupted `git add` runs left 91 orphan files named
+# tmp_obj_* inside .git/objects/ (git flagged each one as "garbage found");
+# no object was ever created, but they consumed the disk for nine days.
+# Verify with: git ls-files --others --exclude-standard | wc -l
+#              find .git/objects -name 'tmp_obj_*' | wc -l   (must print 0)
+**/build/
+**/managed_components/
+
 # WeChat developer local preferences.
 wechat_miniprogram/project.private.config.json
 wechat_miniprogram/.env.local
