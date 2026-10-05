@@ -8,7 +8,7 @@
 - 硬件引脚和数量集中在 `main/board_config.h`。
 - 用户可调参数优先放在 `main/Kconfig.projbuild`。
 - 外设驱动保持小而清晰，不把业务灯效逻辑塞进底层驱动。
-- 任何会影响硬件行为的修改，都要同步更新 `docs/PROJECT.md` 和 `ai/DesignDecision.md`。
+- 任何会影响硬件行为的修改，都要同步更新 `papillon_wing/docs/PROJECT.md` 和 `ai/DesignDecision.md`。
 
 ## 2. 模块边界
 
@@ -29,10 +29,10 @@
 ## 4. 硬件相关规则
 
 - 修改 GPIO 后必须同步更新：
-  - `papillon/main/board_config.h`
-  - `papillon/README.md`
-  - `docs/PROJECT.md`
-  - `ai/Architecture.md`
+  - `papillon_wing/main/board_config.h`
+  - `papillon_wing/README.md`
+  - `papillon_wing/docs/PROJECT.md`
+  - `papillon_wing/docs/Architecture.md`
   - `ai/DesignDecision.md`
 - 修改 WS2812 数量后必须检查数组大小、RMT 内存、刷新时间和电流预算。
 - 修改 LED 有效电平后必须检查 `PAPILLON_BLUE_LED_ACTIVE_HIGH`。

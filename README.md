@@ -15,7 +15,7 @@ PapillonLumi 不只作为一个产品保存，还作为以后硬件 + 固件 + A
 
 | 内容 | 路径 | 说明 |
 | --- | --- | --- |
-| 项目档案 | `docs/PROJECT.md` | 项目总览、关键设计、风险和维护建议 |
+| 项目档案 | `papillon_wing/docs/PROJECT.md` | 项目总览、关键设计、风险和维护建议 |
 | 固件工程 | `papillon_wing/` | ESP-IDF 工程，目标 ESP32-C3 |
 | 硬件工程 | `papillon_board/wing_hardware/` | 原理图、PCB、库、3D、规格书和外形资料 |
 | AI 工程师目录 | `ai/` | 协作规则、架构、决策、调试历史、审查清单 |
@@ -46,4 +46,4 @@ idf.py build
 
 ## 长期维护原则
 
-每次硬件或固件修改后，同步更新 `docs/PROJECT.md`、`ai/DesignDecision.md`、`ai/DebugHistory.md`、`docs/CHANGELOG.md`、`TODO.md` 和 `LESSONS.md` 中相关内容。
+每次硬件或固件修改后，同步更新 `papillon_wing/docs/PROJECT.md`、`ai/DesignDecision.md`、`ai/DebugHistory.md`、`docs/CHANGELOG.md`、`TODO.md` 和 `LESSONS.md` 中相关内容。

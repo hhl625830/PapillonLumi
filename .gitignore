@@ -83,8 +83,9 @@ papillon_nest/docs/back/
 # written as papillon_hardware/... and silently stopped matching when that tree
 # was folded into papillon_board/, which put 24 MB of STEP models back on the
 # table as committable. Same failure as the ESP32-S3-Touch-LCD rule above.
-# Mechanical/ was renamed from Mechiacl/ (the misspelling is recorded as P1 in
-# ai/Review/NamingConsistencyReview-2026-07-13.md).
+# Mechanical/ was renamed from Mechiacl/ - the misspelling had been logged as a
+# P1 in the 2026-07-13 naming consistency review, which has since been dropped
+# from the tree together with docs/NAMING.md.
 # Verify with: git check-ignore -v papillon_board/wing_hardware/PCB/3d/
 **/Library/
 **/PCB/3d/

@@ -51,7 +51,7 @@ AI 负责沉淀：
 
 硬件修改后至少检查：
 
-- `docs/PROJECT.md`：项目档案和关键设计信息是否变化。
+- `papillon_wing/docs/PROJECT.md`：项目档案和关键设计信息是否变化。
 - `ai/DesignDecision.md`：是否新增或修改设计决策。
 - `ai/DebugHistory.md`：是否有调试现象、测量数据、问题闭环。
 - `docs/CHANGELOG.md`：是否需要记录版本变化。
@@ -60,7 +60,7 @@ AI 负责沉淀：
 
 固件修改后至少检查：
 
-- `ai/Architecture.md`：模块职责和调用关系是否变化。
+- `papillon_wing/docs/Architecture.md`：模块职责和调用关系是否变化。
 - `ai/CodingRules.md`：是否产生新的编码约束。
 - `docs/CHANGELOG.md`：是否影响功能行为。
 - `TODO.md`：是否新增测试、硬件联调或异常处理任务。
@@ -101,8 +101,8 @@ AI 负责沉淀：
 
 ## 6. 建议的 AI 入口文件
 
-- `docs/PROJECT.md`：项目档案总入口。
-- `ai/Architecture.md`：系统架构和模块职责。
+- `papillon_wing/docs/PROJECT.md`：项目档案总入口。
+- `papillon_wing/docs/Architecture.md`：系统架构和模块职责。
 - `ai/DesignDecision.md`：设计决策记录。
 - `ai/DebugHistory.md`：调试历史和问题闭环。
 - `ai/CodingRules.md`：固件编码规范。

@@ -21,7 +21,11 @@ git config branch.fw/nest.description
 git branch --format='%(refname:short)  %(contents:subject)'  --list 'fw/*' 'app/*' 'hw/*'
 ```
 
-目录与文件的命名规则（`papillon_wing/` 这类小写下划线，以及**不能改**的对外身份 `papillon-wing`）见 [NAMING.md](NAMING.md)。
+目录与文件的命名规则：目录一律小写 + 下划线（`papillon_wing/`）。内部路径跟着改名走没问题，但**对外身份不能改** —— 产物二进制名 → 云端对象名 → 已部署云函数返回给设备的 URL → 出货设备的 OTA 是同一条链，链上改了名，本地编译全绿，故障只在下一次 OTA 才暴露，且已在现场的设备就此失去升级能力。以下自检必须正好命中 5 个文件（排除 `docs/` 是因为文档自己要举这个字符串当例子）：
+
+```sh
+git grep -lI 'papillon-wing' -- . ':!docs'
+```
 
 启用钩子（新克隆后执行一次）：
 
