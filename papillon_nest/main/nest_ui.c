@@ -14,6 +14,7 @@
 #include "nest_lcd.h"
 #include "nest_music.h"
 #include "nest_time.h"
+#include "nest_transition.h"
 #include "nest_world_nature.h"
 #include "nest_world_rhythm.h"
 
@@ -746,15 +747,37 @@ static void apply_color_overlay_locked(bool visible)
 
 static void set_page_visible_locked(nest_page_t page)
 {
+    /* T2/T6: while the 260 ms transition runs, the outgoing page has to stay
+     * visible - it is the other half of the cross-fade. Hiding it here is what
+     * made every switch a hard cut. Only the two participants are ever live:
+     * every other page is still hidden, so this does not leak a third world
+     * into the frame. */
+    const bool in_transition = nest_transition_active();
+    const nest_page_t from = nest_transition_context()->from_page;
+
     for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_ui.pages); ++i) {
-        if (i == page) {
+        const bool wants_visible = (i == (uint8_t)page) ||
+                                   (in_transition && i == (uint8_t)from);
+        if (wants_visible) {
             lv_obj_clear_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
+
+    /* The entering page fades in over the leaving one, so it has to be on top.
+     * The colour overlay is deliberately re-raised after it: the overlay lives
+     * above the worlds by design, and a page moved to the foreground would
+     * otherwise bury it for the rest of the session. */
+    if (in_transition) {
+        lv_obj_move_foreground(s_ui.pages[page]);
+    }
+
     /* The palette floats above the worlds, so it never survives a switch. */
     apply_color_overlay_locked(false);
+    if (in_transition) {
+        lv_obj_move_foreground(s_ui.color_overlay);
+    }
     /* D-22: same five dots on every world, only the highlight moves. The
      * inactive grey is the Wi-Fi icon's disconnected grey, so the dial speaks
      * one colour language for "nothing here". */
@@ -1706,6 +1729,68 @@ void nest_ui_set_page(nest_page_t page)
     if (page == NEST_PAGE_RHYTHM) {
         nest_world_rhythm_enter();
     }
+}
+
+/* ---- T2/T6: the per-frame half of a world switch ---------------------------
+ *
+ * nest_transition owns the numbers and never touches LVGL; this side owns the
+ * objects and is the only place those numbers become styles. The expensive part
+ * is the full-screen transform_zoom - one per participating page per frame - so
+ * it is deliberately confined to one function: if the frame budget ever says
+ * no, deleting the two zoom lines leaves a working cross-fade. */
+
+/* A transition frame is worth skipping, never worth waiting for: the next tick
+ * is 5 ms away and will draw a newer position anyway. The rest of the UI waits
+ * 1000 ms because a dropped clock tick there would leave the dial wrong. */
+#define NEST_UI_TRANSITION_LOCK_MS 20
+
+/* LVGL zooms in 1/256ths, the engine speaks permille. Same 256 as
+ * NEST_UI_SLEEP_BUTTERFLY_ZOOM above. */
+#define NEST_UI_ZOOM_1X 256
+
+static int32_t zoom_permille_to_lvgl(uint16_t permille)
+{
+    return (int32_t)(((uint32_t)permille * NEST_UI_ZOOM_1X + 500U) / 1000U);
+}
+
+static void transition_style_locked(nest_page_t page, bool running)
+{
+    lv_obj_t *obj = s_ui.pages[page];
+    if (!obj) {
+        return;
+    }
+    if (running) {
+        set_obj_transform(obj, 0,
+                          zoom_permille_to_lvgl(nest_transition_zoom_permille(page)));
+        set_obj_alpha(obj, (lv_opa_t)nest_transition_opacity(page));
+        return;
+    }
+    /* Reset both, or the page that entered at 1.04 stays oversized and the one
+     * that left stays transparent the next time it is shown. */
+    set_obj_transform(obj, 0, NEST_UI_ZOOM_1X);
+    set_obj_alpha(obj, LV_OPA_COVER);
+}
+
+void nest_ui_apply_transition(void)
+{
+    if (!nest_lcd_lock(NEST_UI_TRANSITION_LOCK_MS)) {
+        return;
+    }
+
+    const transition_context_t *ctx = nest_transition_context();
+    const bool running = nest_transition_active();
+
+    transition_style_locked(ctx->from_page, running);
+    transition_style_locked(ctx->to_page, running);
+
+    if (!running) {
+        /* The clock has stopped, so collapse back to one visible page. This is
+         * the only place the outgoing page is hidden again - which is exactly
+         * what lets set_page_visible_locked() show two while it runs. */
+        set_page_visible_locked(s_ui.page);
+    }
+
+    nest_lcd_unlock();
 }
 
 static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *index)

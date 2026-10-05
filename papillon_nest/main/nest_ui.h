@@ -56,6 +56,15 @@ void nest_ui_show_boot(void);
 nest_page_t nest_ui_get_page(void);
 void nest_ui_set_page(nest_page_t page);
 
+/* T2/T6: paint one frame of the running world transition. nest_transition owns
+ * the clock, app_main ticks it, and this applies the result to the two pages
+ * involved. Call it while a transition runs and once more after it ends - the
+ * final call is what hides the outgoing page and resets both pages' zoom and
+ * opacity, so skipping it leaves the dial with two live worlds.
+ *
+ * Safe to call when nothing is running: that is the settle path. */
+void nest_ui_apply_transition(void);
+
 /* COLOR is no longer a world: the palette and the brightness ring live on a
  * cross-screen overlay so the same controls stay reachable from any world. */
 bool nest_ui_color_overlay_visible(void);

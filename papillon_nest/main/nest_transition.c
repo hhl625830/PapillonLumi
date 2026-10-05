@@ -2,6 +2,35 @@
 
 #include <string.h>
 
+/* Two tasks touch this clock. nest_page_manager's commit_page() arms it from
+ * the LVGL task - touch_dispatch_timer_cb runs inside lv_timer_handler - while
+ * the app task advances it from the main loop. begin() writes five fields at
+ * once, so a tick landing in the middle would advance a half-armed transition
+ * and paint a frame from mixed state.
+ *
+ * The writers therefore share one short critical section. Nothing inside it
+ * blocks (ease_out_permille is integer arithmetic), and ESP-IDF's portMUX is
+ * the SMP-correct primitive for the two cores.
+ *
+ * The readers are deliberately left alone: active/weight/zoom/opacity each
+ * read a single naturally aligned scalar, so the worst case is one frame drawn
+ * from the previous value - invisible next to a 260 ms animation, and cheaper
+ * than taking the lock every frame.
+ *
+ * Host builds compile the section out. scripts/test_nest_transition.c links
+ * this file with no FreeRTOS and drives everything from one thread, where there
+ * is nothing to race - and the module stays testable because of it. */
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+
+static portMUX_TYPE s_clock_lock = portMUX_INITIALIZER_UNLOCKED;
+#define CLOCK_LOCK()   taskENTER_CRITICAL(&s_clock_lock)
+#define CLOCK_UNLOCK() taskEXIT_CRITICAL(&s_clock_lock)
+#else
+#define CLOCK_LOCK()   do { } while (0)
+#define CLOCK_UNLOCK() do { } while (0)
+#endif
+
 /* Cubic ease-out on a permille scale: e(t) = 1 - (1-t)^3. Integer only, so the
  * host test and the firmware produce the same curve to the last permille. */
 static int32_t ease_out_permille(uint32_t elapsed_ms, uint32_t total_ms)
@@ -27,17 +56,20 @@ static uint32_t s_cooldown_ms;
 
 void nest_transition_init(void)
 {
+    CLOCK_LOCK();
     memset(&s_context, 0, sizeof(s_context));
     s_context.phase = NEST_TRANSITION_PHASE_IDLE;
     s_context.direction = NEST_TRANSITION_DIR_NONE;
     s_active = false;
     s_elapsed_ms = 0;
     s_cooldown_ms = 0;
+    CLOCK_UNLOCK();
 }
 
 void nest_transition_begin(nest_page_t from, nest_page_t to,
                            nest_transition_direction_t direction)
 {
+    CLOCK_LOCK();
     s_context.from_page = from;
     s_context.to_page = to;
     s_context.direction = direction;
@@ -48,32 +80,40 @@ void nest_transition_begin(nest_page_t from, nest_page_t to,
     s_active = true;
     s_elapsed_ms = 0;
     s_cooldown_ms = 0;
+    CLOCK_UNLOCK();
 }
 
 bool nest_transition_tick(uint32_t dt_ms)
 {
+    bool running;
+
+    CLOCK_LOCK();
     if (s_cooldown_ms > 0U) {
         s_cooldown_ms = dt_ms >= s_cooldown_ms ? 0U : s_cooldown_ms - dt_ms;
     }
 
     if (!s_active) {
-        return false;
-    }
+        running = false;
+    } else {
+        s_elapsed_ms += dt_ms;
+        s_context.progress_permille =
+            (int16_t)ease_out_permille(s_elapsed_ms, NEST_TRANSITION_DURATION_MS);
 
-    s_elapsed_ms += dt_ms;
-    s_context.progress_permille =
-        (int16_t)ease_out_permille(s_elapsed_ms, NEST_TRANSITION_DURATION_MS);
-
-    if (s_elapsed_ms >= NEST_TRANSITION_DURATION_MS) {
-        s_context.progress_permille = NEST_PAGE_PROGRESS_PERMILLE_FULL;
-        s_context.phase = s_context.phase == NEST_TRANSITION_PHASE_CANCELLED
-                              ? NEST_TRANSITION_PHASE_CANCELLED
-                              : NEST_TRANSITION_PHASE_COMMITTED;
-        s_active = false;
-        s_cooldown_ms = NEST_TRANSITION_COOLDOWN_MS;
-        return false;
+        if (s_elapsed_ms >= NEST_TRANSITION_DURATION_MS) {
+            s_context.progress_permille = NEST_PAGE_PROGRESS_PERMILLE_FULL;
+            s_context.phase = s_context.phase == NEST_TRANSITION_PHASE_CANCELLED
+                                  ? NEST_TRANSITION_PHASE_CANCELLED
+                                  : NEST_TRANSITION_PHASE_COMMITTED;
+            s_active = false;
+            s_cooldown_ms = NEST_TRANSITION_COOLDOWN_MS;
+            running = false;
+        } else {
+            running = true;
+        }
     }
-    return true;
+    CLOCK_UNLOCK();
+
+    return running;
 }
 
 bool nest_transition_active(void)

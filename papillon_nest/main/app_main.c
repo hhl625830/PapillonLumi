@@ -626,6 +626,10 @@ void app_main(void)
 
     ESP_ERROR_CHECK(nest_lcd_init());
     nest_ui_init();
+    /* T2: the transition clock must exist before any switch can arm it -
+     * commit_page() calls nest_transition_begin(), and the first world change
+     * can arrive from a touch as soon as the main loop starts. */
+    nest_transition_init();
     /* Page manager adopts whatever world nest_ui came up on, then owns every
      * subsequent switch. */
     nest_page_manager_init();
@@ -792,6 +796,22 @@ void app_main(void)
              * and a veil nobody could see would swallow the first tap. Moving
              * the layer to the screen removed the reason for the gate. */
             nest_ui_set_screensaver(nest_saver_active());
+        }
+
+        /* T2: advance the world-transition clock and paint it.
+         *
+         * tick() runs every iteration, not only while a transition is live -
+         * the 80 ms cooldown that follows SETTLING is counted down inside it,
+         * and that countdown is what T4 reads to keep swallowing taps.
+         *
+         * The paint is edge-triggered: every frame while the clock runs, plus
+         * the single frame after it stops. That trailing frame is the one that
+         * hides the outgoing page and resets both pages' zoom and opacity, so
+         * skipping it would leave two live worlds and the next world faded. */
+        const bool transition_was_running = nest_transition_active();
+        const bool transition_running = nest_transition_tick(saver_dt_ms);
+        if (transition_running || transition_was_running) {
+            nest_ui_apply_transition();
         }
         /* Sampled far more often than the status refresh on purpose: the NO_MEM
          * abort lands ~3 s after power-up, so only a sub-second trace shows the
