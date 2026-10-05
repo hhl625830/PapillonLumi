@@ -4,6 +4,7 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
+#include "nest_transition.h"
 #include "nest_ui.h"
 #endif
 
@@ -95,8 +96,11 @@ const char *nest_page_name(nest_page_t page)
     }
 }
 
-/* T01 only migrates the context contract. The commit remains instantaneous
- * until T02 installs the 260 ms transition engine. */
+/* T01 migrated the context contract; T02 now installs the clock. The commit is
+ * no longer instantaneous: nest_transition_begin() arms the 260 ms engine and
+ * nest_ui_set_page() raises the entering page *without* hiding the one being
+ * left, so nest_ui_apply_transition() has two live pages to cross-fade. Order
+ * matters - the clock must be running before the UI decides what is visible. */
 static void commit_page(nest_page_t to, const transition_context_t *gesture,
                         int8_t step)
 {
@@ -129,6 +133,14 @@ static void commit_page(nest_page_t to, const transition_context_t *gesture,
              (int)s_context.direction, (int)s_context.progress_permille,
              (long)s_context.velocity_px_s, (int)s_context.phase,
              (int)s_context.interruptible);
+    /* Every real switch animates, whether a swipe or a programmatic request
+     * (RHYTHM's HOLD-3s exit). A same-page commit is a no-op for the clock -
+     * arming it with from == to would leave the UI cross-fading a page against
+     * itself. s_context.from_page still holds the page being left: it was
+     * captured above, before s_page moved on. */
+    if (s_context.from_page != to) {
+        nest_transition_begin(s_context.from_page, to, direction);
+    }
     nest_ui_set_page(to);
 #endif
 }
