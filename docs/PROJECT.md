@@ -237,4 +237,4 @@ PapillonLumi/
 
 12:00 复查确认 USB-C CC1/D+ 网络错误和 `GND_A` 孤立已经修正。
 
-当前阻塞项：BOM 与 Allegro 网表位号不一致；共享 `NC` 网络误用；`VDD_SPI` 单点；Y1 pin mapping 高风险；原理图标题栏仍有占位内容；工程命名仍需统一。详见 `ai/Review/SchematicBOMReview-2026-07-13-1200.md` 和 `ai/Review/NamingConsistencyReview-2026-07-13.md`。
+当前阻塞项：BOM 与 Allegro 网表位号不一致；共享 `NC` 网络误用；`VDD_SPI` 单点；Y1 pin mapping 高风险；原理图标题栏仍有占位内容；工程命名仍需统一。详见 `papillon_board/docs/SchematicBOMReview-2026-07-13-1200.md` 和 `ai/Review/NamingConsistencyReview-2026-07-13.md`。

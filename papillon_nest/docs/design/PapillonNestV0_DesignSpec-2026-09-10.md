@@ -474,7 +474,7 @@ V0 表盘基态 = **时间 + 温湿度 + Wi-Fi 图标 + 5 个小白点 + V1 时�
 **行星素材已就绪**（9 张真实 NASA 公共领域影像，已处理为透明 PNG）
 
 ```
-ai/Design/PapillonNestScreensV1/assets/planets/
+papillon_nest/docs/design/PapillonNestScreensV1/assets/planets/
   mercury / venus / earth / mars / jupiter
   saturn（128×82 横长，保留完整光环）
   uranus / neptune / pluto
@@ -1514,8 +1514,8 @@ T+2s    自动恢复
 
 | 资源 | 路径 | 用途 |
 |---|---|---|
-| 九大行星透明 PNG（9 张）| `ai/Design/PapillonNestScreensV1/assets/planets/` | §3 九星页素材 |
-| 彩蝶 / 白蝶 PNG | `ai/Design/PapillonNestScreensV1/butterfly-color.png`、`butterfly-white.png` | 开机动画与律动页素材 |
+| 九大行星透明 PNG（9 张）| `papillon_nest/docs/design/PapillonNestScreensV1/assets/planets/` | §3 九星页素材 |
+| 彩蝶 / 白蝶 PNG | `papillon_nest/docs/design/PapillonNestScreensV1/butterfly-color.png`、`butterfly-white.png` | 开机动画与律动页素材 |
 
 ### 10.3 保留的相关文档
 

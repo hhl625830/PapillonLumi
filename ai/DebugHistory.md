@@ -157,8 +157,8 @@
 
 实现：
 
-- 新增 `ai/Design/UIReferenceStudy-2026-08-22.md`，整理本轮 UI 学习资料和 Papillon Lumi 设计判断尺。
-- 更新 `ai/Design/PapillonMiniProgramUIDesignSystem.md`，加入 Coursera、Learn UI Design、Dribbble 等参考原则。
+- 新增 `wechat_miniprogram/docs/design/UIReferenceStudy-2026-08-22.md`，整理本轮 UI 学习资料和 Papillon Lumi 设计判断尺。
+- 更新 `wechat_miniprogram/docs/design/PapillonMiniProgramUIDesignSystem.md`，加入 Coursera、Learn UI Design、Dribbble 等参考原则。
 - 温湿度显示从黑色仪表条调整为浅色环境数据条，温度使用浅珊瑚语义，湿度使用浅薄荷语义。
 - 色盘中心确认色板增加按压反馈，强化“点击中心同步颜色”的可感知性。
 - 保持 BLE 协议和固件命令不变。
@@ -457,7 +457,7 @@
 - 快捷色板改为 PAPILLON 主题色：珊瑚、蜜桃、薄荷、湖蓝、紫藤、月白。
 - 视觉风格调整为珍珠白底、细边框、浅阴影、左翼珊瑚、右翼薄荷和深色板载舞台。
 - 保留 BLE 协议和已验证功能，不改固件。
-- 新增设计系统文档 `ai/Design/PapillonMiniProgramUIDesignSystem.md`，把“电子蝴蝶、光翼、精致硬件、温柔科技”的作品灵魂固定为后续 UI 迭代依据。
+- 新增设计系统文档 `wechat_miniprogram/docs/design/PapillonMiniProgramUIDesignSystem.md`，把“电子蝴蝶、光翼、精致硬件、温柔科技”的作品灵魂固定为后续 UI 迭代依据。
 
 验证：
 
@@ -562,7 +562,7 @@
 - `VDD_SPI` 是单点网络。
 - Y1 的 VDC/OUTPUT/ENABLE 与 XTAL_P/XTAL_N/GND 连接高风险。
 
-结论：本轮不能直接进入 PCB 定稿或打样，应先按 `ai/Review/SchematicBOMReview-2026-07-13.md` 修正。
+结论：本轮不能直接进入 PCB 定稿或打样，应先按 `papillon_board/docs/SchematicBOMReview-2026-07-13.md` 修正。
 
 ## 2026-07-13 12:00 - 原理图 PDF 和网表复查
 
@@ -585,7 +585,7 @@
 - Y1 标注为无源晶振，但 symbol pin name 仍像有源 oscillator，需确认 footprint pin mapping。
 - 原理图 PDF 标题栏仍是占位内容。
 
-详细报告：`ai/Review/SchematicBOMReview-2026-07-13-1200.md`。
+详细报告：`papillon_board/docs/SchematicBOMReview-2026-07-13-1200.md`。
 
 ## 2026-07-13 12:30 - 命名规范和一致性复查
 

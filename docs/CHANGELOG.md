@@ -78,16 +78,16 @@
 - 小程序界面优化：加入实物蝴蝶板仿真背景、24 颗 WS2812 编号状态点和 HSV 调色盘；点位参考 `papillonv100.htm` 与贴片坐标文件。
 - 修正小程序蝴蝶仿真坐标：按 Gerber 外框修正 PCB Y 方向映射，并将圆点替换为透明背景的实物 WS2812C-2020 灯珠图标。
 - 小程序 UI 继续优化为 PAPILLON 光翼主题：参考 Material/WeUI/LED 控制器和移动应用设计案例，重排首屏为连接、光翼仿真、温湿度和灯光控制；新增左右光翼色系、主题化灯效命名、快捷色板和更轻量的校准/日志层级。
-- 新增 `ai/Design/PapillonMiniProgramUIDesignSystem.md`，正式定义 PAPILLON 小程序首页的作品灵魂、参考边界、信息优先级、色系、字体层级、组件样式和交互状态。
+- 新增 `wechat_miniprogram/docs/design/PapillonMiniProgramUIDesignSystem.md`，正式定义 PAPILLON 小程序首页的作品灵魂、参考边界、信息优先级、色系、字体层级、组件样式和交互状态。
 - 默认状态更新为轻呼吸灯：任意 BLE 交互后重新计时，5 分钟无交互自动回到 DEFAULT；DEFAULT 按九组星系感配色低亮度交替呼吸，小程序仿真同步该效果。
 - 小程序九星轻呼吸同步修复：当前行星、行星名称颜色和蝴蝶仿真灯色改为共用同一个呼吸帧和行星索引，避免星球显示与灯色错位。
 - 蝶巢 V0 进入 LVGL 9 主状态页：当前设备只在首次发现或用户显式选择时确定，BLE 连接/状态上报不再自动切换当前设备；圆屏独立显示完整 MAC 后缀，并固定左侧温度、右侧湿度和底部多设备告警点。
 - 蝶巢 V0.1 接入 CST816 触摸：左右滑切换当前蝴蝶，上下滑调整当前蝴蝶亮度，点击/双击/长按刷新当前状态；实机 UI 微调顶部 MAC 后缀字号和底部安全区。
 - 蝶巢 V0.2 收敛为单蝴蝶双页交互：第一页保持温湿度，第二页迁移小程序核心灯控；沿用 `01/02/03/04/05/06/07/08/09` BLE 命令，支持场景点、快捷色点和小程序同款亮度环拖动。
 - 蝶巢 V0.3 将圆屏交互拆成温湿度、灯效、颜色亮度三页循环，并新增纯 LVGL 对象实现的蝴蝶飞过开机动画。
-- 控制终端逐屏原型 V1（`ai/Design/PapillonNestScreensV1/prototype.html`）：360x360 圆屏，4 页 + 30s 开机动画 + 侧栏规格 + 环境模拟。开机动画改用贝塞尔弧线飞入 + 路径切线姿态跟随 + 振翅快慢变化（参考蓝蝴蝶 alpha 视频的动作节奏）。
+- 控制终端逐屏原型 V1（`papillon_nest/docs/design/PapillonNestScreensV1/prototype.html`）：360x360 圆屏，4 页 + 30s 开机动画 + 侧栏规格 + 环境模拟。开机动画改用贝塞尔弧线飞入 + 路径切线姿态跟随 + 振翅快慢变化（参考蓝蝴蝶 alpha 视频的动作节奏）。
 - 九星灯效页重制为太阳系轨道布局：中心发光太阳 + 五条同心圆轨道 + 九大行星按距离分布（带中文标签），点选后底部显示 MODE/名称/描述。
-- 新增 `ai/Design/PapillonNestScreensV1/prototype.html`：控制终端逐屏可交互原型 V1。含 30 秒开机动画（白蝶飞入 → 落表盘渐变彩蝶 → 飞出 → 首页滑入，可跳过）、黑底三针表盘首页（左温右湿 + 电量 + 日期）、九星灯效页（mode 6-14 与固件命令对齐）、HSL 色盘页（色环取色 + 亮度）、MP3 双源播放页（SD/在线）；支持左右滑/键盘翻页与侧栏环境模拟。
+- 新增 `papillon_nest/docs/design/PapillonNestScreensV1/prototype.html`：控制终端逐屏可交互原型 V1。含 30 秒开机动画（白蝶飞入 → 落表盘渐变彩蝶 → 飞出 → 首页滑入，可跳过）、黑底三针表盘首页（左温右湿 + 电量 + 日期）、九星灯效页（mode 6-14 与固件命令对齐）、HSL 色盘页（色环取色 + 亮度）、MP3 双源播放页（SD/在线）；支持左右滑/键盘翻页与侧栏环境模拟。
 - 控制终端九星灯效页行星改用真实影像素材（Wikimedia Commons / NASA 公共领域）：水星/金星/地球/火星/木星/天王星/海王星/冥王星居中裁圆并羽化边缘，土星保留完整光环并抠黑底；行星显示尺寸整体放大，选中仍放大并发光。
 - 修复控制终端九星页土星选中时的黑底白框：重新用 floodfill 连通区域 + 形态学闭运算处理土星 PNG，彻底去除黑色太空背景；去掉 `.planet-dot` 点击后的 focus outline 与选中白边，仅保留行星色外发光。
 - 控制终端开机动画总时长由 30 秒缩短为 18 秒：各阶段按比例压缩（0–7s 飞入 / 7–12s 落定渐变 / 12–14.5s 呼吸刻度 / 14.5–17s 飞出 / 17–18s 黑场淡出），同步更新侧栏描述与 NOTES。
@@ -98,8 +98,8 @@
 - 色盘页外环彻底只调亮度：`currentHex` 不再把亮度计入颜色值（V 固定为 1），拖动外环时圆心 HEX 不再变暗/变亮，仅亮度数值（0–255）变化。
 - 色盘页圆心改为选中颜色实心圆：背景实时显示当前色相颜色，HEX 文字按亮度自动切换黑/白保证可读，下方加「点按同步」提示；点击圆心即把当前颜色发送同步到电子蝴蝶（未连接时 toast 提示）。
 - 色盘圆心颜色随亮度联动：拖动外环调亮度时，圆心背景色同步变暗/变亮（HSV 的 V 随亮度走），文字黑/白随圆心明暗自动切换；HEX 文字仍保持纯色值不变。
-- 归档控制终端逐屏设计文档 `ai/Design/PapillonNestScreensV1/DESIGN.md`：硬件约束、设计原则与令牌、信息架构、逐屏规格（含九星 mode/BLE 命令映射表与轨道半径）、色盘双层环定稿参数、素材清单与来源、原型使用说明、LVGL 移植注意事项。V1 原型冻结待移植。
-- 开机动画蝴蝶替换为用户提供的真实 PNG 素材：`ai/Design/PapillonNestScreensV1/butterfly-white.png` + `butterfly-color.png`，SVG 手绘版移除；彩色图自动抠除白底并羽化边缘，保留 30 秒弧线飞入/落定/渐变/飞出流程。
+- 归档控制终端逐屏设计文档 `papillon_nest/docs/design/PapillonNestScreensV1/DESIGN.md`：硬件约束、设计原则与令牌、信息架构、逐屏规格（含九星 mode/BLE 命令映射表与轨道半径）、色盘双层环定稿参数、素材清单与来源、原型使用说明、LVGL 移植注意事项。V1 原型冻结待移植。
+- 开机动画蝴蝶替换为用户提供的真实 PNG 素材：`papillon_nest/docs/design/PapillonNestScreensV1/butterfly-white.png` + `butterfly-color.png`，SVG 手绘版移除；彩色图自动抠除白底并羽化边缘，保留 30 秒弧线飞入/落定/渐变/飞出流程。
 - 归档通信协议设计文档 `ai/Design/PapillonNestCommV0/DESIGN.md`：确定终端↔蝴蝶控制链路走 ESP-NOW（广播/组播，一控多）、BLE 保留给小程序/配网/OTA；定义通用帧格式（magic/ver/seq/group/device/cmd/CRC8）、复用 BLE 命令 0x01–0x16 并新增 0x40+ 同步与编排命令、时钟同步（<10ms，最小 offset 法）、音乐节拍「未来时间戳 + BPM 自由跑」同步机制、5 种群体编排场景、配对流程、信道锁定与共存约束、P1–P4 实现路线。
 - 控制终端首页新增 Wi-Fi 配置（方案 A 屏上软键盘为主，方案 C 小程序 BLE 代配网为辅）：顶栏电量右侧加 Wi-Fi 图标，未联网灰、已联网亮白辉光；点击弹起全屏配置层（SSID 扫描列表 + 信号格/锁标 + 屏上 QWERTY/数字软键盘输密码，0.9s 模拟握手后写入 state.wifi/ssid 并 toast 已连接）；弹层打开屏蔽左右滑与键盘翻页；在线音源未联网时不可用。DESIGN.md §01 与 Wi-Fi 配置小节已同步，原型内 `renderWifi()` 接入初始化。修复 `$` 定义在 WiFi 事件绑定之后导致的 TDZ 崩溃。
 - 控制终端固件修复九星页中文不显示：开启 LVGL 压缩字体支持（`CONFIG_LV_USE_FONT_COMPRESSED=y`，行星字体为 RLE 压缩位图）；修复生成素材火星/海王星 C 数组内容互换（mars.c 实为海王星蓝色图、neptune.c 实为火星红色图，两文件对调并逐像素校验全部九星素材）。
@@ -140,7 +140,7 @@
 
 - 检查更新后的原理图导出 BOM、Excel BOM、Allegro pst 网表。
 - 确认项目已从 `esp32c3-mini` 模块方案推进到裸 ESP32-C3 方案。
-- 更新 `papillon_hardware/BOM/current_netlist_bom.md`，并新增审查报告 `ai/Review/SchematicBOMReview-2026-07-13.md`。
+- 更新 `papillon_hardware/BOM/current_netlist_bom.md`，并新增审查报告 `papillon_board/docs/SchematicBOMReview-2026-07-13.md`。
 
 发现：
 
@@ -158,7 +158,7 @@
 
 - 检查新生成的原理图 PDF 和 12:00 网表。
 - 复查上轮阻塞项状态。
-- 新增复查报告 `ai/Review/SchematicBOMReview-2026-07-13-1200.md`。
+- 新增复查报告 `papillon_board/docs/SchematicBOMReview-2026-07-13-1200.md`。
 
 结果：
 

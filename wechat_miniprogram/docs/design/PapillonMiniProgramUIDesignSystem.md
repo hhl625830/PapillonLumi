@@ -4,7 +4,7 @@
 阶段：阶段五闭环后 UI 优化  
 范围：微信小程序首页，包含蓝牙连接、光翼仿真、温湿度、灯效、调色盘、亮度和校准
 
-本轮 UI 参考学习沉淀见：`ai/Design/UIReferenceStudy-2026-08-22.md`。
+本轮 UI 参考学习沉淀见：`wechat_miniprogram/docs/design/UIReferenceStudy-2026-08-22.md`。
 后续案例批量读取方法见：`ai/Design/UICaseReadingMethod.md`。
 第一批 UI 案例库见：`ai/Design/UICaseLibrary-2026-08-22-Batch01.md`。
 
