@@ -66,7 +66,6 @@
 
 /* The white butterflies: 128 px of artwork shown at 32 px. */
 #define SLOT_ZOOM 64
-#define SLOT_SIZE_PX 32
 
 /* Row ④: how each butterfly is tilted where it rests. Tenths of a degree for
  * lv_img_set_angle(). A butterfly at rest is not square to the screen, and
@@ -108,7 +107,20 @@ static void place_butterfly(lv_obj_t *img, uint8_t slot, uint32_t drift_ms)
     if (!nest_rhythm_layout_at(slot, drift_ms, &roost)) {
         return;
     }
-    lv_obj_set_pos(img, roost.x - (SLOT_SIZE_PX / 2), roost.y - (SLOT_SIZE_PX / 2));
+    /* The image object keeps the source's 128 px box; SLOT_ZOOM only scales
+     * what is drawn INSIDE that box, around its centre. lv_obj_set_pos() moves
+     * the box itself, so "roost minus half the visible butterfly" parked every
+     * box 48 px up-left of its roost and drew every butterfly 48 px down-right
+     * of where the layout table says. The old hand-tuned table hid this by
+     * being eyeballed ~45 px inward on the bench; a geometry-derived table
+     * does not, and the whole ring visibly sagged toward the bottom-right.
+     *
+     * The box is centred on the page once at creation (lv_obj_center, same as
+     * the centre butterfly), and the roost is applied as a translation from
+     * the page centre. That is correct for any source size or zoom, and it is
+     * the convention the boot butterflies already use (set_image_position()). */
+    lv_obj_set_style_translate_x(img, roost.x - NEST_RHYTHM_LAYOUT_CENTER_X_PX, 0);
+    lv_obj_set_style_translate_y(img, roost.y - NEST_RHYTHM_LAYOUT_CENTER_Y_PX, 0);
 }
 
 /* An unconnected butterfly is present but withheld: 32 % opacity, so you can
@@ -574,8 +586,11 @@ void nest_world_rhythm_create(lv_obj_t *parent)
         lv_image_set_src(img, &butterfly_white);
         lv_image_set_scale(img, SLOT_ZOOM);
         /* LVGL 9 names this lv_img_set_angle and takes tenths of a degree. It
-         * rotates about the object centre, so the position is set from the
-         * roost point minus half the butterfly. */
+         * rotates about the object centre, so the tilt needs the box centred
+         * first: place_butterfly() positions by translating from the page
+         * centre, which is only correct if the box starts centred - same
+         * convention as the centre butterfly and the boot butterflies. */
+        lv_obj_center(img);
         lv_img_set_angle(img, s_roost_tilt[i]);
         place_butterfly(img, i, 0U);
         lv_obj_set_style_img_opa(img, SLOT_IDLE_OPA, 0);
