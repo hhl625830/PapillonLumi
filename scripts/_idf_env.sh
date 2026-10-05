@@ -37,11 +37,22 @@
 # layout that a future `idf_tools.py uninstall` will happily delete). It now
 # lives here so there is exactly one place to fix when the toolchain moves.
 
-# IDF_PATH is deliberately hard-coded (not `${IDF_PATH:-default}`): the build
-# script name pins the toolchain version, and an inherited IDF_PATH pointing at
-# e.g. v5.5 would silently compile this project against the wrong SDK.
+# IDF_PATH and IDF_TOOLS_PATH are both hard-coded rather than `${VAR:-default}`,
+# for the same reason: an inherited value silently moves the ground under the
+# build. An inherited IDF_PATH pointing at e.g. v5.5 compiles against the wrong
+# SDK; an inherited IDF_TOOLS_PATH moves the venv.
+#
+# That second one is not hypothetical. The ESP-IDF Installation Manager drops
+# ~/.espressif/tools/activate_idf_v6.0.2.sh, which exports
+#     IDF_TOOLS_PATH=~/.espressif/tools
+#     IDF_PYTHON_ENV_PATH=~/.espressif/tools/python/v6.0.2/venv   (!)
+# Source it - or let an IDE source it for you - and export.sh goes looking for
+# ~/.espressif/tools/python_env/idf6.0_py3.14_env, which has never existed here,
+# and dies naming that path. On this machine the real venvs live in
+# ~/.espressif/python_env/. Trusting the environment is what breaks it, so do
+# not: the version this repo builds against is not negotiable, and ${HOME} is.
 export IDF_PATH="/Users/huhonglin/.espressif/v6.0.2/esp-idf"
-export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-${HOME}/.espressif}"
+export IDF_TOOLS_PATH="${HOME}/.espressif"
 export IDF_PYTHON_CHECK_CONSTRAINTS=0
 
 # Component manager: enable it only for projects that actually use managed
