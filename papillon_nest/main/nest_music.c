@@ -20,10 +20,11 @@
 
 #include "esp_log.h"
 #include "lvgl.h"
+#include "nest_audio_source.h"
 #include "nest_lcd.h"
 #include "nest_player.h"
 
-#include "demos/music/lv_demo_music.h"
+extern const lv_font_t nest_font_16;
 
 static const char *TAG = "nest_music";
 
@@ -99,7 +100,9 @@ typedef struct {
     lv_obj_t *album_img; /* cover image inside the clip, animated for bass pulse */
     lv_obj_t *title;
     lv_obj_t *artist;
+    lv_obj_t *prev_btn;
     lv_obj_t *play_btn;
+    lv_obj_t *next_btn;
     lv_obj_t *slider;
     lv_obj_t *time_label;
     lv_timer_t *sec_timer;
@@ -108,9 +111,10 @@ typedef struct {
     uint32_t spectrum_i;
     uint32_t bar_ofs;
     uint32_t bar_rot;
-    uint32_t time_act;
     uint32_t track_id;
+    uint32_t cover_id;
     bool playing;
+    bool player_available;
     bool visible;
     bool ready;
 } nest_music_state_t;
@@ -121,6 +125,26 @@ static nest_music_state_t s_music;
 static void stop_spectrum_anim(void);
 static void start_spectrum_anim(void);
 static void set_playing(bool playing);
+static void set_player_available(bool available);
+
+static bool playback_available(void)
+{
+    return nest_audio_source_is_available(NEST_AUDIO_SOURCE_SD) &&
+           nest_player_is_ready();
+}
+
+static void show_unavailable_status(void)
+{
+    const size_t tracks = nest_player_get_track_count();
+    lv_obj_set_style_text_font(s_music.title, &nest_font_16, 0);
+    lv_label_set_text(s_music.title, "音频输出不可用");
+    lv_label_set_text_fmt(s_music.artist, "%u tracks on SD", (unsigned)tracks);
+    lv_label_set_text(s_music.time_label, "");
+    lv_slider_set_range(s_music.slider, 0, 1);
+    lv_slider_set_value(s_music.slider, 0, LV_ANIM_OFF);
+    lv_obj_add_flag(s_music.slider, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_music.time_label, LV_OBJ_FLAG_HIDDEN);
+}
 
 static const uint16_t s_rnd_array[30] = {
     994, 285, 553, 11, 792, 707, 966, 641, 852, 827, 44, 352, 146, 581, 490,
@@ -376,20 +400,13 @@ static lv_anim_t s_spectrum_anim;
 static void track_load(uint32_t id)
 {
     s_music.spectrum_i = 0;
-    s_music.time_act = 0;
-    lv_slider_set_value(s_music.slider, 0, LV_ANIM_OFF);
-    lv_label_set_text(s_music.time_label, "0:00");
 
-    if (id == s_music.track_id) {
+    if (id == s_music.cover_id) {
         return;
     }
 
-    bool next = ((s_music.track_id + 1) % NEST_MUSIC_TRACK_CNT) == id;
-    s_music.track_id = id;
-    lv_slider_set_range(s_music.slider, 0, (int32_t)lv_demo_music_get_track_length(id));
-
-    lv_label_set_text(s_music.title, lv_demo_music_get_title(id));
-    lv_label_set_text(s_music.artist, lv_demo_music_get_artist(id));
+    bool next = ((s_music.cover_id + 1) % NEST_MUSIC_TRACK_CNT) == id;
+    s_music.cover_id = id;
 
     /* Fade and slide the old album out. Opacity and scale act on the cover
      * image; sliding moves the whole clip container.
@@ -452,29 +469,33 @@ static void sec_timer_cb(lv_timer_t *t)
 {
     (void)t;
 
-    /* Real playback mode: mirror nest_player state onto the visuals. */
-    if (nest_player_is_ready()) {
-        nest_player_state_t state = nest_player_get_state();
-        if (state != NEST_PLAYER_STATE_PLAYING) {
-            if (s_music.playing) {
-                set_playing(false);
-            }
-            return;
-        }
-        if (!s_music.playing) {
-            set_playing(true);
-        }
+    /* Mirror real player state only while both the output source and media are
+     * available. No demo progress is allowed in the degraded state. */
+    if (playback_available()) {
+        set_player_available(true);
 
         size_t index = nest_player_get_current_index();
         if (index != s_music.track_id) {
             s_music.track_id = index;
             lv_label_set_text(s_music.title, nest_player_track_name(index));
             lv_label_set_text(s_music.artist, "SD Card");
-            /* Album art keeps cycling through the three demo covers. */
             track_load(index % NEST_MUSIC_TRACK_CNT);
             if (s_music.playing && s_music.visible) {
                 start_spectrum_anim();
             }
+        }
+
+        nest_player_state_t state = nest_player_get_state();
+        if (state != NEST_PLAYER_STATE_PLAYING) {
+            if (s_music.playing) {
+                set_playing(false);
+            }
+            lv_label_set_text(s_music.time_label, "0:00");
+            lv_slider_set_value(s_music.slider, 0, LV_ANIM_OFF);
+            return;
+        }
+        if (!s_music.playing) {
+            set_playing(true);
         }
 
         uint32_t pos_s = nest_player_get_position_s();
@@ -489,13 +510,8 @@ static void sec_timer_cb(lv_timer_t *t)
         return;
     }
 
-    if (!s_music.ready || !s_music.playing) {
-        return;
-    }
-    s_music.time_act++;
-    lv_label_set_text_fmt(s_music.time_label, "%" LV_PRIu32 ":%02" LV_PRIu32, s_music.time_act / 60,
-                          s_music.time_act % 60);
-    lv_slider_set_value(s_music.slider, (int32_t)s_music.time_act, LV_ANIM_ON);
+    set_player_available(false);
+    show_unavailable_status();
 }
 
 static void stop_spectrum_anim(void)
@@ -505,9 +521,6 @@ static void stop_spectrum_anim(void)
     lv_obj_invalidate(s_music.spectrum);
     if (s_music.album_img) {
         lv_image_set_scale(s_music.album_img, NEST_MUSIC_ALBUM_SCALE);
-    }
-    if (s_music.sec_timer) {
-        lv_timer_pause(s_music.sec_timer);
     }
 }
 
@@ -525,10 +538,6 @@ static void start_spectrum_anim(void)
     lv_anim_set_playback_duration(a, 0);
     lv_anim_set_completed_cb(a, spectrum_end_cb);
     lv_anim_start(a);
-
-    if (s_music.sec_timer) {
-        lv_timer_resume(s_music.sec_timer);
-    }
 }
 
 static void set_playing(bool playing)
@@ -549,21 +558,30 @@ static void set_playing(bool playing)
     }
 }
 
-static void album_next(bool next)
+static void set_player_available(bool available)
 {
-    uint32_t id = s_music.track_id;
-    if (next) {
-        id = (id + 1) % NEST_MUSIC_TRACK_CNT;
-    } else if (id == 0) {
-        id = NEST_MUSIC_TRACK_CNT - 1;
-    } else {
-        id--;
+    if (available == s_music.player_available) {
+        return;
     }
 
-    track_load(id);
-    if (s_music.playing) {
-        /* track_load reset the spectrum index; restart from the top. */
-        start_spectrum_anim();
+    s_music.player_available = available;
+    if (available) {
+        lv_obj_clear_flag(s_music.prev_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_music.play_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_music.next_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_music.slider, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_music.time_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_font(s_music.title, &lv_font_montserrat_14, 0);
+        size_t index = nest_player_get_current_index();
+        s_music.track_id = index;
+        lv_label_set_text(s_music.title, nest_player_track_name(index));
+        lv_label_set_text(s_music.artist, "SD Card");
+        track_load(index % NEST_MUSIC_TRACK_CNT);
+    } else {
+        set_playing(false);
+        lv_obj_add_flag(s_music.prev_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_music.play_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_music.next_btn, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -575,6 +593,7 @@ void nest_music_create(lv_obj_t *parent)
 
     s_music.visible = true;
     s_music.track_id = 0;
+    s_music.cover_id = 0;
     select_track_data(0);
 
     /* Full-screen spectrum canvas; the album art lives inside it. */
@@ -591,19 +610,19 @@ void nest_music_create(lv_obj_t *parent)
     s_music.title = lv_label_create(parent);
     lv_obj_set_style_text_font(s_music.title, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_music.title, lv_color_hex(NEST_MUSIC_TITLE_COLOR), 0);
-    lv_label_set_text(s_music.title, lv_demo_music_get_title(0));
+    lv_label_set_text(s_music.title, "");
     lv_obj_align(s_music.title, LV_ALIGN_TOP_MID, 0, NEST_MUSIC_TITLE_Y);
 
     s_music.artist = lv_label_create(parent);
     lv_obj_set_style_text_font(s_music.artist, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_music.artist, lv_color_hex(NEST_MUSIC_ARTIST_COLOR), 0);
-    lv_label_set_text(s_music.artist, lv_demo_music_get_artist(0));
+    lv_label_set_text(s_music.artist, "");
     lv_obj_align_to(s_music.artist, s_music.title, LV_ALIGN_OUT_BOTTOM_MID, 0, 6);
 
     /* Control row: previous / play-pause / next. */
-    lv_obj_t *prev = lv_image_create(parent);
-    lv_image_set_src(prev, &img_lv_demo_music_btn_prev);
-    lv_obj_set_pos(prev, NEST_MUSIC_PREV_X - img_lv_demo_music_btn_prev.header.w / 2,
+    s_music.prev_btn = lv_image_create(parent);
+    lv_image_set_src(s_music.prev_btn, &img_lv_demo_music_btn_prev);
+    lv_obj_set_pos(s_music.prev_btn, NEST_MUSIC_PREV_X - img_lv_demo_music_btn_prev.header.w / 2,
                    NEST_MUSIC_CTRL_ROW_Y - img_lv_demo_music_btn_prev.header.h / 2);
 
     s_music.play_btn = lv_imagebutton_create(parent);
@@ -614,9 +633,9 @@ void nest_music_create(lv_obj_t *parent)
     lv_obj_set_pos(s_music.play_btn, NEST_MUSIC_PLAY_X - img_lv_demo_music_btn_play.header.w / 2,
                    NEST_MUSIC_CTRL_ROW_Y - img_lv_demo_music_btn_play.header.h / 2);
 
-    lv_obj_t *next = lv_image_create(parent);
-    lv_image_set_src(next, &img_lv_demo_music_btn_next);
-    lv_obj_set_pos(next, NEST_MUSIC_NEXT_X - img_lv_demo_music_btn_next.header.w / 2,
+    s_music.next_btn = lv_image_create(parent);
+    lv_image_set_src(s_music.next_btn, &img_lv_demo_music_btn_next);
+    lv_obj_set_pos(s_music.next_btn, NEST_MUSIC_NEXT_X - img_lv_demo_music_btn_next.header.w / 2,
                    NEST_MUSIC_CTRL_ROW_Y - img_lv_demo_music_btn_next.header.h / 2);
 
     /* Progress slider (display only) and elapsed time. */
@@ -625,7 +644,7 @@ void nest_music_create(lv_obj_t *parent)
     lv_obj_remove_flag(s_music.slider, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_set_size(s_music.slider, NEST_MUSIC_SLIDER_W, 3);
     lv_obj_set_pos(s_music.slider, (NEST_LCD_H_RES - NEST_MUSIC_SLIDER_W) / 2, NEST_MUSIC_SLIDER_Y);
-    lv_slider_set_range(s_music.slider, 0, (int32_t)lv_demo_music_get_track_length(0));
+    lv_slider_set_range(s_music.slider, 0, 1);
     lv_obj_set_style_bg_image_src(s_music.slider, &img_lv_demo_music_slider_knob, LV_PART_KNOB);
     lv_obj_set_style_bg_opa(s_music.slider, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_set_style_pad_all(s_music.slider, 12, LV_PART_KNOB);
@@ -637,28 +656,30 @@ void nest_music_create(lv_obj_t *parent)
     s_music.time_label = lv_label_create(parent);
     lv_obj_set_style_text_font(s_music.time_label, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_music.time_label, lv_color_hex(NEST_MUSIC_TIME_COLOR), 0);
-    lv_label_set_text(s_music.time_label, "0:00");
+    lv_label_set_text(s_music.time_label, "--:--");
     lv_obj_align(s_music.time_label, LV_ALIGN_TOP_MID, 0, NEST_MUSIC_TIME_Y);
 
     s_music.sec_timer = lv_timer_create(sec_timer_cb, 1000, NULL);
-    if (nest_player_is_ready()) {
-        /* Keep the timer running so the page tracks real player state. */
-        size_t index = nest_player_get_current_index();
-        s_music.track_id = index;
-        lv_label_set_text(s_music.title, nest_player_track_name(index));
-        lv_label_set_text(s_music.artist, "SD Card");
+    if (playback_available()) {
+        set_player_available(true);
         set_playing(nest_player_get_state() == NEST_PLAYER_STATE_PLAYING);
     } else {
-        lv_timer_pause(s_music.sec_timer);
+        show_unavailable_status();
+        lv_obj_add_flag(s_music.prev_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_music.play_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_music.next_btn, LV_OBJ_FLAG_HIDDEN);
     }
 
     s_music.ready = true;
-    ESP_LOGI(TAG, "music page ready (ported from LVGL music demo)");
+    ESP_LOGI(TAG, "music page ready; LVGL assets are visuals, playback uses SD player");
 }
 
 nest_music_control_t nest_music_control_at(uint16_t x, uint16_t y)
 {
     if (!s_music.ready) {
+        return NEST_MUSIC_CONTROL_NONE;
+    }
+    if (!playback_available()) {
         return NEST_MUSIC_CONTROL_NONE;
     }
 
@@ -690,38 +711,20 @@ nest_music_control_t nest_music_control_at(uint16_t x, uint16_t y)
 
 void nest_music_handle_control(nest_music_control_t control)
 {
-    if (!s_music.ready) {
-        return;
-    }
-
-    if (nest_player_is_ready()) {
-        /* Real playback: let the player own the track, UI follows via timer. */
-        switch (control) {
-        case NEST_MUSIC_CONTROL_PREV:
-            nest_player_prev();
-            break;
-        case NEST_MUSIC_CONTROL_NEXT:
-            nest_player_next();
-            break;
-        case NEST_MUSIC_CONTROL_PLAY_TOGGLE:
-            nest_player_toggle();
-            set_playing(nest_player_get_state() != NEST_PLAYER_STATE_PLAYING);
-            break;
-        default:
-            break;
-        }
+    if (!s_music.ready || !playback_available()) {
         return;
     }
 
     switch (control) {
     case NEST_MUSIC_CONTROL_PREV:
-        album_next(false);
+        nest_player_prev();
         break;
     case NEST_MUSIC_CONTROL_NEXT:
-        album_next(true);
+        nest_player_next();
         break;
     case NEST_MUSIC_CONTROL_PLAY_TOGGLE:
-        set_playing(!s_music.playing);
+        nest_player_toggle();
+        set_playing(nest_player_get_state() != NEST_PLAYER_STATE_PLAYING);
         break;
     default:
         break;
@@ -736,6 +739,9 @@ void nest_music_set_visible(bool visible)
     s_music.visible = visible;
 
     if (visible) {
+        if (s_music.sec_timer) {
+            lv_timer_resume(s_music.sec_timer);
+        }
         if (s_music.playing) {
             start_spectrum_anim();
         }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -26,6 +28,11 @@ extern "C" {
 
 esp_err_t nest_espnow_init(void);
 bool nest_espnow_is_ready(void);
+
+/* Send already-serialized Papillon command bytes. Continuous frames bypass the
+ * two-second reliability burst used for discrete commands. */
+esp_err_t nest_espnow_send_command(const uint8_t *command, size_t command_len,
+                                   bool continuous);
 
 /* Broadcast a simple command (effect / off / request status ...). */
 esp_err_t nest_espnow_send_simple(nest_papillon_command_id_t id);

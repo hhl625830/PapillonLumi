@@ -8,6 +8,22 @@ idf_component_register(
         "nest_device_store.c"
         "nest_effect.c"
         "nest_radio.c"
+        "nest_pair.c"
+        "nest_rhythm_layout.c"
+        # STEP 07 T02 (Batch 0, no hardware gate): the global interaction layer.
+        # Unlike nest_beat/nest_beat_synth these are NOT inert - app_main.c calls
+        # nest_gesture_feed() for every touch event and reads
+        # nest_transition_input_locked(), so leaving them out breaks the link,
+        # not just the feature. They are the N1-N5 gesture arbitration (V-10..14),
+        # the T2-T6 page transition clock (V-15..18), the S1-S6 saver (V-19..22)
+        # and the E1-E6 silent boot self-test (V-23). All four are pure C or
+        # depend only on modules already required below, so nothing new is added
+        # to PRIV_REQUIRES. Host tests: scripts/test_nest_{gesture,transition,
+        # saver,selftest}.c
+        "nest_gesture.c"
+        "nest_transition.c"
+        "nest_saver.c"
+        "nest_selftest.c"
         "nest_page_manager.c"
         "nest_music_profile.c"
         "nest_papillon_protocol.c"

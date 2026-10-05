@@ -22,14 +22,19 @@ void nest_page_manager_init(void);
 nest_page_t nest_page_manager_get_page(void);
 
 /* Step to the neighbouring world. `direction` > 0 moves forward through the
- * world list, < 0 backward, and the list wraps. Returns false only for
- * direction == 0. Equivalent to request_next_ex(dir, NULL). */
+ * world list, < 0 backward. The list is linear (N5), so this returns false at
+ * the two edges. Equivalent to request_next_ex(dir, NULL). */
 bool nest_page_manager_request_next(int8_t direction);
 
-/* Same as above but carrying the gesture that triggered it: velocity, how far
- * the finger went past the commit distance, whether the gesture was cut short
- * and whether it reverses the previous one. Pass NULL for a keyboard/menu
- * style switch with no gesture attached. */
+/* N5 (§10.6): the world list is linear and does not wrap, so stepping past
+ * either end is not a switch. Returns false at the two edges - the caller gives
+ * the single edge rebound. `direction` > 0 moves forward through the world
+ * list, < 0 backward. */
+bool nest_page_manager_can_step(int8_t direction);
+
+/* Same as above but carrying the seven-field T1 transition context. Returns
+ * false (and changes nothing) when the step would leave the list. Pass NULL for
+ * a keyboard/menu style switch with no gesture attached. */
 bool nest_page_manager_request_next_ex(int8_t direction, const transition_context_t *gesture);
 
 /* Jump straight to a world. Returns false if `page` is out of range. */

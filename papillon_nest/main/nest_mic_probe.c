@@ -492,9 +492,10 @@ static bool step1_scan(scan_result_t *out, char *line, size_t line_size)
          * context. It is NOT a RHYTHM finding - the playback codec answering is
          * a different subsystem's problem. */
         ESP_LOGW(TAG, "0x%02X (ES8311 playback codec) did not ACK although %d other device(s) "
-                      "did - the bus is alive, ES8311 specifically does not answer. Its address "
-                      "is not in doubt: CE is grounded, which the vendor header pins to 0x18. "
-                      "This is a MUSIC-side finding, not a RHYTHM one.",
+                      "did - the bus is alive, but no response was observed at the expected "
+                      "address. CE is grounded, corresponding to 0x18 per the vendor header; "
+                      "this does not prove the codec is physically fitted or functional. This is "
+                      "a MUSIC-side finding, not a RHYTHM one.",
                  k_es8311_addr_7bit, r.acks);
     }
     if (!r.es7210_acked) {
@@ -508,8 +509,8 @@ static bool step1_scan(scan_result_t *out, char *line, size_t line_size)
          * (3.3 V on the supply pins, CDATA/CCLK continuity to IO11/IO10,
          * AD0/AD1 grounded => 0x40) leaves that conclusion unsupported.
          * Step 1b is what decides between them. */
-        ESP_LOGE(TAG, "         the bus works and the part IS on it - it does not answer. "
-                      "See Step 1b for a full-transaction read at the same address");
+        ESP_LOGE(TAG, "         the bus works, but no response was observed at the expected "
+                      "address. See Step 1b for register-read attempts");
         *out = r;
         return false;
     }
@@ -568,9 +569,23 @@ static void step1b_try_address(uint8_t addr_7bit, const char *name, const uint8_
                       "and treat the scan's silence as a probe limitation, not as an absent chip.",
                  addr_7bit, name);
     } else {
-        ESP_LOGI(TAG, "  0x%02X %s: no response to a full transaction either - electrically not "
-                      "talking on this bus",
+        ESP_LOGI(TAG, "  0x%02X %s: no response to a combined register-read transaction",
                  addr_7bit, name);
+    }
+}
+
+static void step1b_try_es8311_split_read(void)
+{
+    uint8_t value = 0;
+    const esp_err_t err =
+        nest_i2c_read_reg_split(NEST_I2C_BUS_MAIN, 0x18, 0x0D, &value, 1);
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "  0x18 ES8311 STOP-separated read reg 0x0D = 0x%02X; combined "
+                      "repeated-START reads are not compatible with this response",
+                 value);
+    } else {
+        ESP_LOGI(TAG, "  0x18 ES8311 STOP-separated read reg 0x0D: %s",
+                 esp_err_to_name(err));
     }
 }
 
@@ -585,6 +600,7 @@ static void step1b_read_attempt(const scan_result_t *scan)
     if (!scan->es8311_acked) {
         step1b_try_address(0x18, "ES8311", k_es8311_regs,
                            sizeof(k_es8311_regs) / sizeof(k_es8311_regs[0]));
+        step1b_try_es8311_split_read();
     }
     if (!scan->es7210_acked) {
         step1b_try_address(0x40, "ES7210", k_es7210_regs,
@@ -1139,7 +1155,7 @@ void nest_mic_probe_run(void)
                           "(0 devices ACKed), so no statement about the microphone is possible");
         } else {
             ESP_LOGE(TAG, "VERDICT: MIC_ABSENT - the I2C MAIN bus is alive (%d device(s) ACKed) "
-                          "but no ES7210 answers at 0x40/0x41; this part is not on the bus",
+                          "but there was no response at expected ES7210 addresses 0x40/0x41",
                      scan.acks);
         }
         /* The unresolved address is investigated even on the way out. The

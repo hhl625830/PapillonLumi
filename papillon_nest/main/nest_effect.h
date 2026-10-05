@@ -22,11 +22,13 @@ bool nest_effect_current_ready(void);
 /* The semantic entry point: worlds describe a response, this translates it. */
 esp_err_t nest_effect_apply_response(const butterfly_response_t *response);
 
-esp_err_t nest_effect_apply_simple(nest_papillon_command_id_t id);
-esp_err_t nest_effect_apply_brightness(uint8_t brightness);
-esp_err_t nest_effect_apply_color(uint8_t r, uint8_t g, uint8_t b);
-esp_err_t nest_effect_apply_music_active(bool active);
-esp_err_t nest_effect_apply_music_energy(uint8_t energy);
+/* Per-source transition weights. Values are clamped so the configured total
+ * never exceeds 1000 permille. An unset source preserves pre-T02 full-weight
+ * behavior until the transition engine explicitly supplies its weight. */
+void nest_effect_set_response_weight(butterfly_response_source_t source,
+                                     uint16_t permille);
+uint16_t nest_effect_get_response_weight(butterfly_response_source_t source);
+
 
 #ifdef __cplusplus
 }

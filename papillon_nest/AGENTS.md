@@ -1,379 +1,374 @@
-# PAPILLON Nest — 固件工程指引（AGENTS.md）
+# AGENTS.md — PAPILLON Nest 工程铁律
 
-> 给在此目录工作的 AI 助手与工程师的本地规则。**动代码前先读完本文件。**
-> 仓库级通用规则见 `../AI/AGENTS.md`（协作分工、四类资料、事实源优先级）。本文件只写
-> papillon_nest 特有的部分；与之冲突时以本文件为准。
-
----
-
-## 0. 项目快照
-
-| 项 | 值 |
-|---|---|
-| MCU | ESP32-S3R8，`CONFIG_IDF_TARGET="esp32s3"`，8MB PSRAM |
-| Flash | 16MB QSPI NOR；单一 `factory` app 分区（`0xF00000`） |
-| 板卡 | ESP32-S3-Touch-LCD-1.85（V2），360×360 圆屏（ST77916 QSPI） |
-| 框架 | ESP-IDF **v6.0.2** + LVGL 9.x（`managed_components/lvgl__lvgl`） |
-| 语言 | **纯 C（C11）**。不引入 C++ |
-| 规模 | `main/` 26 个 `.c` TU、约 2 万行 |
-| 产品容量 | **9 只蝴蝶同时存在**（手册 §5.2/§5.9/§6.8）。传输分工见 §8.2 |
-
-这是一个**固件**项目，不是桌面程序。时序、内存占用、引脚归属是一等约束。
-
-配套固件 `../papillon-wing`（ESP32-C3 蝴蝶外设）：与本项目共用 BLE/ESP-NOW 协议，
-并共用仓库根的 `../scripts/_idf_env.sh` 工具链引导脚本。改协议要两边同步。
+> 本文件是 `papillon_nest` 固件的**工程规则事实源**。任何在本仓库写代码、改配置、跑构建的人，先读完本文件。
+>
+> 修订原则：**规则与实现冲突时，先判定谁是缺陷，不许静默绕规则**。若某条规则被合理违反，必须在此文件里写明「例外 + 理由 + 到期条件」，而不是在代码注释里暗示。
+>
+> 语言与本作者约定无关：本文件用中文撰写，代码注释可用英文（现有模块多为英文注释），但**注释里出现的数字、GPIO、文件名必须真实**。
 
 ---
 
-## 1. 事实源与冲突处理
+## 1. 项目快照
 
-优先级从高到低：
+| 项             | 事实                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| MCU           | **ESP32-S3R8**（Xtensa dual-core，`CONFIG_IDF_TARGET=esp32s3`）                                      |
+| Flash / PSRAM | **16 MB Flash / 8 MB Octal PSRAM**                                                                |
+| ESP-IDF       | **v6.0.2**（`dependencies.lock` 锁定）                                                                |
+| LVGL          | **9.2.2**（`dependencies.lock` + `main/idf_component.yml` 锁定；来源 components.espressif.com）          |
+| 语言            | **纯 C11。禁止 C++。** 不许出现 `.cpp`、类、`extern "C"` 之外的 C++ 语法、`<string>`/STL                            |
+| 显示            | 360×360 圆屏，**ST77916 QSPI**（`main/lcd_driver/esp_lcd_st77916/`）                                   |
+| 触摸            | **CST816S**，独占 I2C（`SDA=IO1 / SCL=IO3`，INT=IO4，复位经 TCA9554 **EXIO1**）                             |
+| 板型            | **`ESP32-S3-Touch-LCD-1.85`（非 C 版）**。注意：绝大多数厂商样例、以及 `docs/` 下的 Arduino 例程都是 **C 版**，两者音频链路不同，不可照抄 |
+| 分区            | `partitions.csv` 单 app：`nvs 0x6000 / phy_init 0x1000 / factory 0x10000 0xF00000`                  |
+| 第三方           | 仅 `lvgl/lvgl` + 本地 vendored `components/libhelix_mp3`（MP3 解码）                                     |
 
-1. **实测数据 / 用户确认** —— 真机现象、串口日志、示波器
-2. `docs/FINAL/PAPILLON_Nest_V2.0_产品开发手册_定版_v2.md` —— 已冻结的产品规格。
-   代码注释里引用的 `§4.1`、`§6.3`、`§14` 都指向它，**改行为前先查它**
-3. `docs/PLAN/architecture_and_tasks_2026-09-18.md` —— 任务书、批次划分、硬门禁
-4. **当前代码 + 构建配置** —— `sdkconfig.defaults`、`main/CMakeLists.txt`
-5. `README.md` —— **只是原理图/接口分析文档，不是行为规格**。不要拿它当"当前功能说明"
-6. `docs/ARCHIVE/` —— 历史资料，可能已过期
+### 1.1 已确认为「板上不存在」的器件（不要再为它们写代码）
 
-硬性要求：
-
-- 未确认的信息必须写「待确认」，**不得写成已验证结论**。
-- 资料冲突时：**记录矛盾 + 给修正建议**，不要静默选一个了事。
-- 改行为前先判断：这是「手册规定」还是「当前实现的巧合」？后者改动要显式说明。
+- **ES8311**（播放 Codec）、**ES7210**（录音 ADC）、**NS4150B**（功放）——三者均**不在本板上**。
+- 现有 `main/nest_audio.c` 仍是一整套 ES8311 寄存器序列，这是**已知待迁移项**，不是可以照抄的范本。
+- 严禁为了「让 ES8311 初始化通过」去改 I2C 时序、上拉、总线速率。它不应答是正确的硬件反馈。
 
 ---
 
-## 2. 分层与依赖方向（架构硬规则）
+## 2. 事实源优先级
+
+冲突时**自高向低**裁定，不得反向抬升：
 
 ```text
-L4 APP        app_main、nest_page_manager
-L3 UI/WORLD   nest_ui、nest_music、nest_world_nature、nest_wifi_ui
-L2 SERVICE    nest_effect、nest_radio、nest_audio_source、nest_season、
-              nest_music_profile、nest_player
-L1 DOMAIN     nest_page_state、nest_response、nest_device_store
-L0 HAL        nest_i2c、nest_lcd、nest_touch、nest_audio、nest_sd、nest_rtc、
-              nest_wifi、nest_wifi_prov、nest_ble_central、nest_espnow
+1. 真机实测与用户确认（串口日志 / 逻辑分析仪 / 万用表 / 目视）
+       ↓
+2. 对应 PCB 版本的原理图、BOM 与器件 datasheet
+       ↓
+3. V3.0 FROZEN 手册
+   docs/PLAN/PAPILLON_Nest_V3.0_产品开发手册_FROZEN_2026-10-05.md
+       ↓
+4. 决策记录（T18_product_v3_hardware_redefinition_2026-10-04.md 等 docs/PLAN/T*.md）
+       ↓
+5. 本文件 AGENTS.md（工程规则；只管规则，不管产品定义）
+       ↓
+6. 当前代码与构建配置（sdkconfig / CMakeLists / Kconfig）
+       ↓
+7. README.md（已知滞后，见第 11 节）
+       ↓
+8. docs/ARCHIVE/** —— 只读归档，**禁止据此新增或恢复功能**
+       ↓
+9. 厂商样例、社区代码、网络资料（只能参考，不得直接复制）
 ```
 
-依赖**只允许向下**（L3 → L2 → L1 → L0）。违反分层是缺陷，不是风格偏好。
+三条派生规则：
 
-四条最容易踩的：
+1. **版本号大 ≠ 可信**：较新的草案不因其文件名就压过较旧的已确认结论。
+2. **代码存在 ≠ 产品需求**：不许因为某个函数已经存在，就把它当作应该保留的功能。
+3. **未确认一律标「待确认 / UNVERIFIED」**：未验证的 GPIO 路由、音频格式、寄存器值、阈值、协议字段与时序，**不准写成常量进固件**；先写成带 `TODO(门禁编号)` 的显式占位并登记到 `docs/PLAN/`。
 
-1. **世界层不碰传输。** 世界的输出只能是 `butterfly_response_t`（L1 语义契约），
-   由 `nest_effect_apply_response()` 翻译成硬件动作。世界层**不得**直接调
-   `nest_radio_*`、BLE、ESP-NOW。
-2. **BLE / ESP-NOW 回调里禁止调 LVGL。** 先写 device store，由 `nest_ui` 的定时器刷新。
-3. **HAL 之间不得反向借用。** RTC / Codec 取 I2C 一律走 `nest_i2c`，**不要再 include
-   `nest_lcd.h`**（T13 刚解掉这个反向依赖，别引回来）。
-4. **音源所有权只归仲裁器。** 只有 `nest_audio_source.c` 可以调
-   `nest_audio_start/write/stop`。`nest_player.c` 已**不** include `nest_audio.h` ——
-   请保持，这样「解码任务绕过仲裁器」会直接编译失败，而不是在真机上静默。
+当前未闭环的硬件门禁：**H1**（实物板型 / BOM 目视）、**H2**（麦克风选配电阻 + GPIO + I2S 格式）。门禁未过之前，**不进入麦克风采集与 IMU 运动交互的产品化 Coding**；纯算法与宿主侧模拟测试可继续。
 
-自查手段（改完分层相关代码后跑一遍）：
+---
+
+## 3. 分层与依赖方向
+
+```text
+L4  APP         app_main · nest_page_manager · nest_gesture
+        ↓
+L3  UI / WORLD  nest_ui · nest_music · nest_world_nature · nest_world_rhythm · nest_wifi_ui
+        ↓
+L2  SERVICE     nest_audio_source · nest_beat · nest_radio · nest_effect · nest_player
+                nest_music_profile · nest_season · nest_lunar · nest_pair · nest_saver · nest_selftest
+        ↓
+L1  DOMAIN      纯类型与纯算法，无 SDK 依赖：
+                nest_page_state · nest_response · nest_device_store · nest_papillon_protocol · nest_rhythm_layout
+        ↓
+L0  HAL         nest_i2c · nest_lcd · nest_touch · nest_audio · nest_sd · nest_rtc · nest_time
+                nest_ble_central · nest_espnow · nest_wifi · nest_wifi_prov · nest_mic_probe（诊断）
+```
+
+**只许向下依赖。** L1 头文件只允许包含 C 标准库；L0 不得知道任何上层概念。
+
+### 3.1 四条最容易踩的禁令
+
+| 编号     | 禁令               | 说明                                                                                                                                                                                                           |
+| ------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **R1** | **世界层（L3）不碰传输**  | `nest_ui.c` / `nest_music.c` / `nest_world_*.c` 不得出现 `nest_radio_*`、`nest_espnow_*`、`nest_ble_central_*`、`esp_now_send`、`ble_gatt*`。世界只产出 `butterfly_response_t` 交给 L2 的 `nest_effect`。**L2 及以上**均不得出现传输原生符号 |
+| **R2** | **传输回调禁调 LVGL**  | NimBLE 回调、ESP-NOW 接收回调、任何 task 的非 UI 路径，不得调用 `lv_*` 或直接改 UI 状态。UI 更新走队列 / `lv_timer` 到 LVGL 任务执行                                                                                                             |
+| **R3** | **HAL 之间不得反向借用** | 任何需要 I2C 的设备（RTC、触摸、IMU、扩展 IO）**一律走 `nest_i2c`**，不许 `include "nest_lcd.h"` 去蹭 `nest_lcd_i2c_*_reg()`。同理 `nest_player` 不得 `#include "nest_audio.h"`，必须经 `nest_audio_source`                                   |
+| **R4** | **音源所有权唯一**      | I2S TX / RX 的启停与所有权判定**只归 `nest_audio_source`**。页面与世界只发「我要哪个音源」的请求，不许自行判断另一条路径状态，不许直接 `i2s_*` 操作另一条路径                                                                                                        |
+
+补充约定（来自 V3.0 架构设计）：
+
+- **R5** L2 不得反向调用 L3。跨层的「权重/状态同步」必须由**上层 push 给下层**（例如转场权重由 L3 `nest_transition` push 给 L2 `nest_effect`）。
+- **R6** 硬件副作用（NVS 写、I2C、I2S、BLE 回合）**不得在 LVGL 锁内进行**。见第 6 节。
+
+### 3.2 L0 传输所有者清单
+
+以下三个文件是**唯一**允许出现 NimBLE / ESP-NOW 原生符号的 TU（它们各自持有一份传输的所有权）：
+
+| 文件                   | 持有的传输                                                   |
+| -------------------- | ------------------------------------------------------- |
+| `nest_ble_central.c` | Butterfly central GATT（同时也是唯一的 `nimble_port_init()` 入口） |
+| `nest_espnow.c`      | Butterfly 组播（ESP-NOW）                                   |
+| `nest_wifi_prov.c`   | Wi-Fi 配网 GATT 表（由 `nest_ble_central_init()` 内部注册）       |
+
+> 这份清单是**枚举**，不是特权：三者依然不得引用 LVGL 或任何 L2/L3 状态。
+
+**关于「调用点数量」**：第 4 节的三条自检**只约束符号出现在哪一层，不统计出现几次**。同一个 L0 文件内新增一个直发路径（例如 `nest_espnow.c` 里 burst 队列之外的单帧直发 `send_frame_once()`）是**允许的**，只要它：
+
+1. 在同一个 L0 传输所有者文件内；
+2. 是具名函数而不是散落的裸调用；
+3. 没有把「谁该被下发、什么时候下发」这类策略搬进 L0。
+
+刻意不去数调用点：一旦 CI 断言了次数，每次合法重构都会红，最后必然被 `|| true` 掉，规则反而失效。
+
+**L0 表面积规则（新）**：L0 对外**只接受字节流**（`const uint8_t *payload, size_t len`），不得再新增**命令级**入口。命令 id 与线格式的组装属于 L1（`nest_papillon_protocol`）的纯函数职责，这样线格式可以在 host 上单测。既有命令级 L0 入口（`nest_ble_central_set_current_brightness/color/send_current_simple`、`nest_espnow_send_simple/brightness/color/music_energy`）列为**待废弃**，新代码不得调用。
+
+### 3.3 已知存量例外（不许新增，只能由指定任务消除）
+
+| 例外                                                                              | 位置                         | 到期条件                                                            |
+| ------------------------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------- |
+| L4 `app_main.c` 直连 L0 `nest_ble_central_start_scan()` / `nest_wifi_prov_poll()` | `app_main.c:667,740`       | 由 `nest_pair`（L2）与配网服务收口后消除                                     |
+| L3 `nest_wifi_ui.c` 直连 L0 `nest_wifi_prov_set_mode()`                           | `nest_wifi_ui.c:1010,1027` | 随配网路径切换消除                                                       |
+| L0 `nest_lcd.c` 调用 `lv_*`                                                       | 全文                         | **永久例外**：它是 LVGL 显示端口的宿主                                        |
+| L0 诊断 `nest_mic_probe.c` 读 `nest_beat.h`                                        | 全文                         | **临时例外**：`CONFIG_PAPILLON_NEST_MIC_PROBE=n` 时整 TU 编译为空，随 T05 删除 |
+
+新增代码若需要违反分层，必须先把例外写进 3.3 并注明到期条件，否则视为缺陷。
+
+---
+
+## 4. 分层自检三条 grep（每次提交前必跑，输出必须为空）
 
 ```bash
 cd main
-# 1. 全模块的跨模块 include，人工核对有无向上依赖
-grep -H '^#include "nest_' *.c
-# 2. 三个具体禁令（都无输出 = 通过）
-grep -nE 'nest_audio_(start|write|stop)' nest_player.c   # 应空：只能用 nest_audio_source_*
-grep -n 'nest_lcd' nest_rtc.c nest_audio.c               # 应空：只能走 nest_i2c
-grep -n 'nest_radio\|nest_ble_central' nest_world_*.c nest_ui.c   # 应空：世界层不碰传输
+
+# A. L2 及以上不得出现传输原生符号（R1 下半段）
+A=$(grep -nE 'esp_now_send|ble_gatt|ble_gap_|nimble_port|protocomm|wifi_prov_mgr' \
+      nest_audio_source.c nest_beat.c nest_effect.c nest_radio.c nest_music_profile.c \
+      nest_player.c nest_season.c nest_page_manager.c \
+      nest_ui.c nest_music.c nest_world_nature.c nest_world_rhythm.c app_main.c \
+    | grep -vE ':[0-9]+:[[:space:]]*(\*|/\*|//)' || true)   # 尾段剥掉注释行
+
+# B. 传输 / HAL 不得触碰 LVGL（R2 的镜像方向）
+#    nest_lcd.c 是 LVGL 显示端口宿主，属既定例外，不在扫描列表内
+B=$(grep -lE '\blv_[a-z_]+\(' \
+      nest_ble_central.c nest_espnow.c nest_wifi_prov.c \
+      nest_i2c.c nest_audio.c nest_sd.c nest_rtc.c nest_touch.c || true)
+
+# C. 世界层不得出现任何传输调用（R1 正体）
+C=$(grep -nE 'nest_radio_|nest_espnow_|nest_ble_central|esp_now_send|ble_gatt' \
+      nest_ui.c nest_music.c nest_world_nature.c nest_world_rhythm.c \
+    | grep -vE ':[0-9]+:[[:space:]]*(\*|/\*|//)' || true)
+
+if [ -z "$A" ] && [ -z "$B" ] && [ -z "$C" ]; then
+    echo "LAYER CHECK OK (R1/R2 clean)"
+else
+    echo "LAYER CHECK FAILED - fix before committing:"
+    printf '%s\n%s\n%s\n' "$A" "$B" "$C" | sed '/^$/d'
+    exit 1
+fi
 ```
 
----
+说明：
 
-## 3. 模块清单（现状）
-
-| 模块 | 层 | 职责 / 现状 |
-|---|---|---|
-| `app_main` | L4 | 唯一策略点。触摸事件分发、页面切换、Wi-Fi 状态轮询 |
-| `nest_page_manager` | L4 | 页面切换与过渡上下文（`transition_context_t`） |
-| `nest_page_state.h` | L1 | `nest_page_t`：`TIME / COSMOS / NATURE / MUSIC / RHYTHM` |
-| `nest_response.h` | L1 | `butterfly_response_t` 跨世界语义契约 + source 枚举 |
-| `nest_device_store` | L1 | 蝴蝶设备快照（容量 `CONFIG_PAPILLON_NEST_MAX_DEVICES`，原型 3 / 目标 9）；BLE 回调只写这里 |
-| `nest_ui` | L3 | LVGL 全部界面：5 页 + 调色盘覆盖层 + boot 动画 + toast |
-| `nest_music` | L3 | MUSIC 世界：曲目列表、播放控件 |
-| `nest_world_nature` | L3 | NATURE 世界：360×360 粒子场（Layer A）+ 信息提示浮层（Layer D，T16）。私有 50ms 定时器，离屏暂停 |
-| `nest_effect` | L2 | 把 `butterfly_response_t` 翻译成输出动作（含节流） |
-| `nest_radio` | L2 | 传输统一出口：单蝶 BLE 单播 / 多蝶 ESP-NOW 广播（§8.2） |
-| `nest_audio_source` | L2 | **音源仲裁器**，唯一持有 `s_owner` |
-| `nest_season` | L2 | 纯算法：Meeus 太阳黄经 → 24 节气 / 72 候、连续插值、候名查询。**不含 ESP-IDF/LVGL** |
-| `nest_season_table.h` | — | **生成物**（`scripts/gen_solar_term_table.py`），勿手改 |
-| `nest_season_microseason_table.h` | — | **生成物**（`scripts/gen_microseason_table.py`），72 候名，勿手改 |
-| `nest_music_profile` | L2 | 曲目元数据 |
-| `nest_i2c` | L0 | 共享 I2C 总线（MAIN / TOUCH 两个实例） |
-| `nest_lcd` / `nest_touch` | L0 | 屏与触摸。屏经 TCA9554 扩展 IO |
-| `nest_audio` | L0 | I2S TX → ES8311 → PA。仅由仲裁器调用 |
-| `nest_sd` | L0 | TF 卡挂载（SDMMC 1-bit） |
-| `nest_player` | L2 | MP3/WAV 解码任务，经仲裁器取音频输出 |
-| `nest_rtc` / `nest_wifi` / `nest_wifi_prov` | L0 | PCF85063；Wi-Fi 连接与配网 |
-| `nest_wifi_ui` | L3 | 配网界面（含 LVGL） |
-| `nest_ble_central` | L0 | 单蝶 BLE 链路（central + GATT 订阅） |
-| `nest_espnow` | L0 | 多蝶 ESP-NOW 广播（无连接，不占 BLE 连接槽） |
-
-**RHYTHM 仍是占位页**（等 H1 门禁）。`nest_beat`、`nest_pair`、`nest_saver`、
-`nest_world_time/cosmos` 尚未创建，别在代码里假设它们存在。
+- **不要写成裸 `grep` + `set -e`**： grep 无命中时退出码是 1，`set -e` 会把「干净」误判成「失败」。上面的写法用命令替换 + `|| true` + 显式 `exit 1`，干净时退出码为 0。
+- 三段均输出为空时打印 `LAYER CHECK OK`；有任一段非空即 FAIL 并列出命中行。
+- 2026-10-05 实测：三段干净，脚本退出码 0。新增/**重命名** `.c` 文件时记得把它加进对应列表，否则这条自检会失效。
 
 ---
 
-## 4. 硬件事实与门禁
+## 5. 硬件红线（写错就是板砖）
 
-### 4.1 已确认
+### 5.1 绝对不可动的 GPIO
 
-| 项 | 值 |
-|---|---|
-| I2C MAIN | `I2C_NUM_0`，SDA=GPIO11 / SCL=GPIO10，400kHz。挂 TCA9554(0x20)、PCF85063、ES8311(0x18) |
-| I2C TOUCH | `I2C_NUM_1`，SDA=GPIO1 / SCL=GPIO3，400kHz。**独占**，只挂 CST816 |
-| 触摸 | CST816，INT=GPIO4，reset 走 TCA9554 EXIO1；8ms 轮询 |
-| LCD QSPI | D0–D3=GPIO46/45/42/41，CLK=GPIO40，CS=GPIO21，BL=GPIO5，reset 走 TCA9554 EXIO2 |
-| RTC INT | GPIO9 |
-| I2S | MCK=GPIO2，BCK=GPIO48，WS=GPIO38，DOUT=GPIO47，PA=GPIO15（使能后延时 40ms） |
+| 引脚              | 归属                            | 红线                                                   |
+| --------------- | ----------------------------- | ---------------------------------------------------- |
+| **IO8**         | `BAT_ADC`（网络上带 **100 nF 对地**） | **禁作 I2C SCL / 任何数字外设**。电容会把边沿吃掉，表现为「总线时好时坏」这种最难查的故障 |
+| **IO19 / IO20** | USB OTG (D-/D+)               | 禁复用；同时它们是 USB-serial-JTAG 下载/监控通道                    |
+| **IO26–IO32**   | SPI Flash                     | 禁动                                                   |
+| **IO33–IO37**   | Octal PSRAM                   | 禁动（8 MB PSRAM 的生命线）                                  |
 
-**不要**把 RTC / 传感器挪到触摸总线上 —— 板子就是这么分的。
+### 5.2 已确认的外设资源
 
-### 4.2 ⛔ H1 / H2 门禁（未闭合前禁止开工）
+| 资源                                            | 归属                                                                                                                         |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| **I2C MAIN**（`NEST_I2C_BUS_MAIN`，I2C_NUM_0）   | `SDA=IO11 / SCL=IO10`；挂载 **TCA9554(0x20) · PCF85063 RTC(0x51) · QMI8658C IMU(0x6B)**                                       |
+| **I2C TOUCH**（`NEST_I2C_BUS_TOUCH`，I2C_NUM_1） | `SDA=IO1 / SCL=IO3`，**独占**给 CST816，400 kHz。不许往这条总线上挂第二个设备                                                                  |
+| **I2S0 播放**                                   | `BCK=IO48 / LRCK(WS)=IO38 / DOUT=IO47`，44.1 kHz / stereo / 16-bit 默认                                                       |
+| **PCM5101A + APA2068A**                       | 播放链；**无 I2C 配置环节**，DAC 由 I2S 时钟自同步。2026-10-05 起：MCK 不接（旧 `MCK=IO2` 与 `MIC_WS=IO2` 冲突）、PA 使能脚待 H1 裁定，**未裁定前不许硬编码任何功放 GPIO** |
+| **MIC 网络**                                    | `WS=IO2 / SCK=IO15 / SD=IO39`（对应 MSM261S4030H0R，走 I2S1）                                                                    |
 
-详见 `docs/PLAN/H1_H2_硬件门禁结论_2026-09-19.md`。
+### 5.3 待确认资源（**H1 / H2 未闭环，禁止硬编码**）
 
-- **H1 —— 未闭合，硬门禁。** 原理图标注录音数据入 ESP32 的网络是 `NLI2S0DINNLIO47`，
-  且 `IO39` 是 `MIC_SD` **使能脚而非数据脚**；但当前固件把 `IO47` 当**播放 DOUT**。
-  两者不可能同时成立，必须实测裁定。判定动作：查 ES7210 pin11(SDOUT1) 网络标签；
-  播 1kHz 正弦看 IO47 相对 BCK 有无跳变。
-  → **T10（`nest_beat` + I2S RX）与 T11（RHYTHM）在裁定前禁止 Coding。**
-- **H2 —— 已降级**为选型决策，不阻塞。默认 Standard I2S / 16kHz / 16bit / mono；
-  `nest_beat` 只吃能量包络，将来切 TDM 也不用推翻边界定义。
+- 麦克风采样格式：slot 宽度、位宽、有效对齐方式、采样率、`MIC_EN` 有效电平 —— **H2 才行**。
+- R30 / R64 / R46 等选配电阻实装与连通性、`MIC_SD` 有效电平 —— **H2 才行**。
+- APA2068A 是否有 SD/MUTE 使能脚 —— **H1 才行**。
+- ~~QMI8658C 的 INT1/INT2 经 TCA9554 EXIO4/EXIO5~~ **已闭环（2026-10-05，微雪官方「内部硬件连接」表）**：**`IMU_INT1 = EXIO5`、`IMU_INT2 = EXIO4`**，IO 扩展器官方型号 **TCA9554PWR**。中断**极性**仍需实测。
+  ⚠ 官方写 QMI8658（无尾缀 C），项目沿用的 QMI8658C 待实物丝印复核；官方另有「不同型号兼容性不同、依赖库不可通用」的提示，选型不要想当然。
+  ⛔ FAQ 只列了板载地址 0x15/0x20/0x51，**没有 0x6B** —— 那是 FAQ 不全，**不得据此推断 IMU 不存在**；官方资源清单明确列出 QMI8658。完整厂商事实见 `docs/PLAN/H0_vendor_facts_waveshare_2026-10-05.md`。
 
-因此 `nest_audio_source` 里请求 MIC 是 **编译期错误**（`sizeof(char[-1])` 守卫）。
-**H1 裁定前不要拆掉这个守卫** —— 编译失败优于真机静默无声。
-
----
-
-## 5. 构建与验证
-
-### 5.1 完整构建
-
-```bash
-bash scripts/build_v6_0_2.sh          # 内部 source ../scripts/_idf_env.sh 后 idf.py build
-```
-
-`_idf_env.sh` 负责把 `IDF_PYTHON_ENV_PATH` 钉到真实存在的 venv（否则 IDE 注入的
-Python shim 会让 IDF 去找不存在的 `idf6.0_py3.13_env` 并直接失败），并清掉
-`PYTHONPATH` 污染。**不要**绕过它去手写 `source export.sh`。
-
-构建后确认 `.bin` 真的生成、体积合理，不只看到 `Project build complete` 就收工。
-
-### 5.2 单文件编译检查（完整构建被环境挡住时的替代手段）
-
-从 `build/compile_commands.json` 取真实参数（去掉 `-o`、`-c` 与源文件），追加
-`-Wall -Wextra -Werror -fsyntax-only` 逐个 TU 检查。这能验证语法与告警，
-**但不能替代链接与 E2E 构建** —— 汇报时必须说清是哪一种。
-
-> 若构建卡在最后 staging 阶段（`esptool elf2image` 参数不认 / `ldgen` 报
-> `load_deprecated`），那是 Python 包版本问题，不是代码问题。处置见
-> `docs/PLAN/T08_nature_2026-09-18.md` §4。
-
-### 5.3 纯算法模块的宿主单测
-
-`nest_season` 这类不依赖 ESP-IDF/LVGL 的模块**必须能在宿主机上测**：
-
-```bash
-cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
-   scripts/test_nest_season.c main/nest_season.c -lm -o /tmp/t && /tmp/t
-
-# 跨固件的协议编解码（0x0a-0x0d 带参命令）
-cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
-   scripts/test_nest_papillon_protocol.c main/nest_papillon_protocol.c -o /tmp/t2 && /tmp/t2
-```
-
-新增纯算法模块时请沿用这个模式（保持 TU 无 ESP-IDF 依赖），并在 `docs/PLAN/`
-记录跑过的用例与结论。协议编解码是跨固件契约，不要只断言"返回了 7 字节"——
-要像 `test_nest_papillon_protocol.c` 那样把接收侧解析器镜像进来做 round trip，
-否则字节序错了照样能通过。
-
-### 5.4 验收纪律
-
-- 无法完整验证时，**明确写出「检查了什么、什么仍未验证」**，不要含糊成"已验证"。
-- 真机相关改动（初始化顺序、时序、引脚）需烧录确认。构建通过 ≠ 硬件正确。
-- 编译后检查新引入的 warning。
+这些项的固件侧正确写法是：**集中在单个 HAL 文件顶部的 `#define` 常量 + 注释标明「待 H2 确认」**，不许散落到调用点，也不许因为「样例工程这么写」就固化。
 
 ---
 
-## 6. 编码规范
+## 6. 内存与实时红线
 
-- 沿用 `nest_*` C 模块风格：**头文件薄、模块私有状态放 `.c`**。
-- 静态分配优先。**RTOS 任务启动后不再 malloc**；需要缓冲则在初始化期用
-  `heap_caps_malloc` 一次性分配并持有。
-- 栈大小要算，不要猜；上线前用 `uxTaskGetStackHighWaterMark()` 校核。
-- ⛔ **`app_main()` 调用链上禁止任何 KB 级局部数组**（`CONFIG_ESP_MAIN_TASK_STACK_SIZE=3584`，
-  单位是**字节**）。2026-10-03 实测：`nest_mic_probe` 里一个 `char line[1536]` 的局部数组
-  就把板子打进重启循环，探针一段输出都打不出来。同一个文件里已经因为"要把 3.4 KB 工作区
-  挪上堆"而写过正确注释，转头又在同一文件里犯了同一个错 —— **凡超过几百字节的缓冲一律
-  `heap_caps_malloc`，在初始化期分配一次并持有。**
-- **禁止无超时阻塞**：不用 `portMAX_DELAY`，等锁/等队列一律给明确超时
-  （现有代码统一 500ms）。卡死的任务往往表现为"没反应"，最难定位。
-- 所有 ESP-IDF API 返回值必须检查（`esp_err_t`）。
-- ISR 保持简短，用 `FromISR` 变体，把活丢给队列/任务。
-- 日志用 `ESP_LOGI/W/E`，`TAG` 按模块命名 —— 串口日志是本项目第一诊断面。
-- 硬件副作用（codec 上电、PA 开关、I2C 传输）**不要放在 LVGL 锁内**，也不要在
-  LVGL 事件回调里同步做耗时操作（一次 codec 关断约 40ms，会明显卡顿）。
-
-### 6.1 性能相关的构建配置（改动等同改行为）
-
-`sdkconfig.defaults` 里这些项都带着注释理由，**不是为了好看，是被坑过**：
-
-| 配置 | 为什么不能退 |
-|---|---|
-| `CONFIG_COMPILER_OPTIMIZATION_PERF=y` | LVGL 软件渲染，`-Og` 会让像素循环慢 2–4 倍，直接体现为触摸延迟 |
-| `CONFIG_ESP32S3_DATA_CACHE_64KB=y` + `LINE_64B` | 4k 字形的 CJK 字库在 flash，缓存小则字形查询命中率下降 |
-| `CONFIG_LV_DEF_REFR_PERIOD=10` | 10ms 才能让按键在下一帧就出现，而不是最多晚 33ms |
-| `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1=y` | 主任务钉到核 1，避免与 Wi-Fi/BLE 抢核 0 |
-| `CONFIG_FREERTOS_HZ=1000` | 1ms tick；改小会破坏既有的超时与节流粒度 |
-| `CONFIG_SPIRAM_MODE_OCT=y` / `SPEED_80M` | 板载 PSRAM 是八线 80MHz |
-
-调这些值之前先在真机上量触摸延迟，不要凭感觉"优化"。
-
----
-
-## 7. 生成物与资源（禁止手改）
-
-`main/assets/*.c`、`main/nest_season_table.h`、`main/nest_season_microseason_table.h`
-都是**生成物**。
-
-| 目标 | 做法 |
-|---|---|
-| 中文字库 `nest_font_16.c` | 改 `scripts/nest_font_16_symbols.txt` → 跑 `bash scripts/gen_nest_font_16.sh`。工具版本已固定 `lv_font_conv@1.5.3`，换版本会整体改变输出 |
-| 节气/候表 `nest_season_table.h` | 跑 `scripts/gen_solar_term_table.py` |
-| 72 候名 `nest_season_microseason_table.h` | 改 `scripts/microseason_72.txt` → 跑 `python3 scripts/gen_microseason_table.py` |
-| 调色盘 `color_palette.c` | 跑 `scripts/gen_color_palette.py` |
-| 缺字审计 | `python3 scripts/audit_font_glyphs.py`（`--fix` 追加缺字到字集文件） |
-
-新增文案涉及生僻字时，**先跑审计再生成字库**，否则真机上会渲染成空白方块。
-`gen_nest_font_16.sh` 里的 `--lv-include lvgl.h` 不能省（本工程未定义
-`LV_LVGL_H_INCLUDE_SIMPLE`，省略会生成编译不过的 include 分支）。
-
-### ⚠ 候索引的起点差（改候名相关代码前必读）
-
-两张表对「一年从哪开始」的约定不同：
-
-- `nest_season` 的 `microseason`（0–71）以**小寒初候**为 0（节气表第一个黄经 285°）。
-- `scripts/microseason_72.txt` 的行号以**立春初候**为 1（传统七十二候顺序）。
-
-**相差 6 个索引**，直接把行号当索引用会把「大寒三候·水泽腹坚」显示成
-「小寒三候」。换算只发生在 `scripts/gen_microseason_table.py` 里，它会在换算前
-逐组核对节气名与 `nest_season` 的顺序并校验字库覆盖；**不要手工换算**，改数据
-文件后重跑生成脚本即可。
-
----
-
-## 8. 协议与联动
-
-- 改命令字节、包结构、状态解码 → **同步更新** `README.md` 与相关文档，并同步
-  `../papillon-wing` 对应实现。
-
-### 8.1 目标容量：**9 只蝴蝶**
-
-产品终态是 9 只蝴蝶同时存在（手册 §5.2 星系形成、§5.9「一个主注意力 + 八个背景生命」、
-§6.8、§8.5 编号 `01–09`）。
-
-⚠ **`CONFIG_PAPILLON_NEST_MAX_DEVICES=3` 与 `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4`
-是原型阶段的取值，不是目标值。** 别把它们当作设计容量去推导结论。
-设备表容量（`MAX_DEVICES`）终态要扩到 9。
-
-### 8.2 传输分工：多蝶为什么必须走 ESP-NOW
-
-手册 §8.4 已冻结分工：
+### 6.1 栈
 
 ```text
-1 只   → BLE Unicast
-2–9 只 → ESP-NOW Broadcast（无连接）
+CONFIG_ESP_MAIN_TASK_STACK_SIZE = 3584  字节（sdkconfig:2105 / 3745，务必不要调大来掩盖问题）
+CONFIG_FREERTOS_ISR_STACKSIZE   = 1536
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在内部 DRAM
 ```
 
-这不是风格偏好，是被 **ESP32-S3 的连接数上限**逼出来的：
+- **`app_main()` 调用链上禁止 KB 级局部数组**。超过几百字节一律：`heap_caps_malloc()` 在初始化期申请一次并长期持有，或改为 `static`。
+- 用运行环境
+  ```c
+  ESP_LOGI(TAG, "stack left: %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+  ```
+  核查，而不是等到 Guru Meditation 才回头查。
+- **PSRAM 不是解的万能药**：上面那条 `ALWAYSINTERNAL=16384` 意味着小分配必定落在内部 DRAM。实测参考：Wi-Fi 建链前内部约 117 KB / max_blk 73 KB，关联后约 61 KB / max_blk 31 KB。**BLE controller 必须在 Wi-Fi 起来之前初始化**（这是本项目历史上反复踩过的坑，见第 7 节）。
 
-| 限制 | S3 上的值 | 依据 |
-|---|---|---|
-| NimBLE 主机并发连接 | **最大 9** | `BT_NIMBLE_MAX_CONNECTIONS` 的 `range 1 9`。S3 **没有**定义 `SOC_ESP_NIMBLE_CONTROLLER`（只有 c2/c5/c61/h2/c6 有），拿不到那条 `range 1 70` |
-| 控制器 BLE 活动实例 | **最大 10**（默认 6） | `BT_CTRL_BLE_MAX_ACT`，`range 1 10`。**连接、扫描、adv 都占实例**，每个 828 字节 |
+### 6.2 阻塞与超时
 
-所以「9 只蝴蝶全用 BLE 连接」= 9 连接 + 1 扫描 = **10，正好顶到控制器天花板**，
-且没给手机 GATT 留位置 —— 这条路不成立。ESP-NOW 广播不占连接槽，是唯一可行解。
+- **禁用 `portMAX_DELAY`**。统一用有界等待，项目默认值 **500 ms**（`nest_audio_source.c` 的锁语义即此值）。确有理由要长等待的，写成具名常量并注释理由。
+- ISR 内只用 `xQueueSendFromISR` / `xSemaphoreGiveFromISR` 等 `FromISR` 变体，末尾带 `portYIELD_FROM_ISR()`。
+- 每个任务的等待都必须回答：满了怎么办 / 超时按什么降级。
 
-推论：终态下 BLE 连接需求反而**降到** 1（单蝶）+ 1（手机）= 2。
+### 6.3 返回值
 
-### 8.3 实现现状与边界
+- **所有 `esp_err_t` 必须检查。** 只有两类写法允许：
+  1. 显式处理：`if (ret != ESP_OK) { ... }`；
+  2. 初始化期的 `ESP_RETURN_ON_ERROR` / `ESP_ERROR_CHECK`（后者**只**用于致命、无法降级的初始化）。
+- **可降级外设（IMU / SD / RTC / 音频 / 触摸）绝不许 `ESP_ERROR_CHECK`**——失败写降级位 + `ESP_LOGW`，不许重启、不许阻塞启动。唯一例外：`nest_i2c_init()`（总线全局失败属致命）。
 
-`nest_radio` 是统一出口（手册 §5.15 明令：页面层不得直接操作 BLE / ESP-NOW）：
+### 6.4 锁顺序
 
-- `nest_radio_send_current_*` —— 当前是**双发**：ESP-NOW 就绪时先广播一次（返回值忽略），
-  再走 BLE 单播给 current 设备。**这是过渡形态，不是终态语义**，改它之前先读手册 §8.4。
-- `nest_radio_broadcast_*` —— 纯 ESP-NOW 广播，即多蝶路径。
-- `nest_espnow` 目前只有 `simple / brightness / color / music_energy / wave` 几种
-  广播帧（`NEST_ESPNOW_MAX_PAYLOAD=16`），**还没有按蝶寻址与编号**；
-  手册 §8.5 的编号属于 RHYTHM 的连接管理状态，尚未落地。
+- **硬件副作用不得在 LVGL 锁内进行**：NVS 写、I2C 事务、I2S 读写、BLE 回合**都不许**包在 `nest_lcd_lock()` 里（历史坑：一次配网写在 LVGL 锁里导致整屏卡住）。
+- 先取锁的外 Orthodox —— 本项目既定锁等待上限：LVGL 锁 **1000 ms**、仲裁锁 **500 ms**；先取 LVGL 锁再取仲裁锁的顺序**不存在**，反序即死锁。
 
-### 8.4 BLE 角色与链路
+### 6.5 静态优先
 
-- **BLE 是多角色并存**，`sdkconfig.defaults` 把四个角色全部显式钉住
-  （CENTRAL / OBSERVER / PERIPHERAL / BROADCASTER）。用途划分：
-  central 连蝴蝶、peripheral + broadcaster 做配网 GATT server、observer 供扫描。
-  别删这些 pin —— 注释里写了原因：NimBLE 默认值一变就会静默失去 GATT server 能力。
-- **链路操作是串行的**：`nest_ble_central.c` 用 `s_connecting` / `s_scanning` 互斥，
-  同一时刻只允许一个连接或扫描流程；可同时持有的连接数由设备表容量
-  （`nest_device_store_connection_count() < MAX_DEVICES`）约束，每个设备各带 `conn_handle`。
-
-### 8.5 协议债务
-
-蝴蝶协议尚不能承载 `breath` / `flow` / `spread` / `group_sync`，所以 NATURE 目前只下发
-颜色且**不动亮度**（见 `docs/PLAN/T08` 遗留项 G15）。在协议扩展前不要"顺手"把亮度
-写进 NATURE 通道。多蝶群组语义同样要等这套扩展。
-
-**status 包版本不同步（T15 发现，P2，暂不修）**：蝴蝶侧 `PAPILLON_BLE_STATUS_VERSION`
-已是 **v4 / 20 字节**（`papillon-wing/main/papillon_ble.c:202`，多出 `wifi_status` /
-固件 semver / `battery_percent`），本侧仍钉 `NEST_PAPILLON_STATUS_VERSION 3` 且
-`STATUS_PACKET_LEN` 为 15，于是 v4 包被 `nest_papillon_decode_status()` 拒掉，
-`has_status` 恒为 false（双重拦截：缓冲区不足 + 版本不等，见 `nest_ble_central.c:369`）。
-
-影响面已核实：只在 UI（`nest_ui.c` 那行 MAC 后缀与读数），**不影响连接与命令**——
-`nest_radio_current_ready()` 判的是 `device->state`，由连接事件驱动，与状态包无关；
-而按手册 §4.1「TIME 只负责时间」，那行显示本就违反冻结条款、待随页面迁移删除。
-**因此暂不修**；将来要用到电量 / 固件版本时，必须先把包长放到 20 并同时接受
-v3/v4 两种 `version`。`scripts/test_nest_papillon_protocol.c` 有一条用例在演示它。
+- 优先静态分配（含 `static` 缓冲），动态分配集中在初始化期。
+- 所有 ≥ 256 B 的缓冲必须是 `static` 或初始化期一次分配，并在文件顶部注释**标注字节数与所在内存域**（internal DRAM / DMA-capable / PSRAM）。
+- DMA 可达的缓冲必须在内部 DRAM；不许把 PSRAM 缓冲直接交给 I2S/LCD DMA。
 
 ---
 
-## 9. 文档与提交纪律
+## 7. I2C 诊断铁律（踩一次坑记一次，这里是全集）
 
-- **不擅自提交、推送、合并、打标签** —— 除非用户明确要求。
-- 每完成一个任务，在 `docs/PLAN/T<NN>_<slug>_<日期>.md` 写施工记录：
-  决策与理由、改动文件清单、验证方式与结果、遗留项。图放 `docs/PLAN/assets/`。
-- 提交前 `git checkout -- dependencies.lock` —— 借用环境产生的版本降级是噪声，
-  不要跟着提交。
-- 提交信息用 `feat(nest):` / `fix(nest):` / `docs(plan):` / `refactor(nest):` 前缀。
-- 作者身份须为 `HuHonglin <344712093@qq.com>`；本机 git 默认会取 hostname
-  生成错误身份，提交后核对 `git log -1 --format="%an <%ae>"`。
-- **git 锁竞争的真实成因是沙箱，不是外部 IDE**（2026-09-20 实测订正）：沙箱内执行
-  **任何** git 命令——包括只读的 `git status`——都会在 `.git/` 留下 `index.lock`。
-  git 刷新索引后要 unlink 掉自己的锁，这个 unlink 被沙箱拒绝：
-  `warning: unable to unlink '.git/index.lock': Operation not permitted`。
-  规避：把 git 读写整段放进**同一个关沙箱脚本**里一次跑完（输出里出现
-  `⚠️ Sandbox bypassed` 才算真的关掉，没打印就是没生效）。
-  详见 skill `git-lock-and-github-push`。
+1. **扫总线必须带阴性对照**。只看到一个设备答应，不能推断总线正常；必须是「已知在位者答应 + 已知不在位者不答应」同时成立。**一个设备不答应 ≠ 总线死了**（ historically 因为播放 Codec 不 ACK，一次运行把整个总线判成 dead，导致真正需要跑的扫址一步没跑）。
+2. **命中必须验 chip id**，不是验 ACK。读出来是 `0xFF` / `0x00` / 常数值，几乎一定是「这条总线有上拉但器件不在」，按**不在位**处理。
+3. **地址要用 7 位形式**。datasheet 与 espressif 组件常常给 8 位写法（`ES7210_CODEC_DEFAULT_ADDR = 0x80` 实为 7 位 `0x40`）。本项目一切入参均为 7 位，见 `nest_i2c_probe()` 的注释。
+4. \** ACK 要连续 3 次稳定\*\*才判定在位；单次 ACK 可能是总线噪声或残留电荷。
+5. **不要把 I2C 的成功当成功能成功**。Codec ACK 了只说明它在位，不代表时钟/格式/采样正确。
+6. **不要在 Arduino `setup()` 里长阻塞**（厂商样例常见）。固件里等价的法则是：**任何自检 / 探针都不许阻塞正常启动流程超过必要时间**；需要 `yield()` / `vTaskDelay()` 让出。
+7. **总线速率不要为了"让某个器件答应"而调」。**：`CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ` 只影响寄存器事务，不影响 `i2c_master_probe()`（IDF v6.0.2 把探测时序写死 100 kHz）。「扫在 400 kHz 所以某器件不答应」这个解释**从来不成立**。
+
+
+## 9. 模块清单（`main/` 现状，2026-10-05 实测）
+
+层标注取自各文件头自述；「状态」列记的是**是否已满足 V3.0 手册要求**，不是「文件是否存在」。
+
+### L4 APP
+
+| 模块                       | 职责                                                 | 状态                                         |
+| ------------------------ | -------------------------------------------------- | ------------------------------------------ |
+| `app_main.c`             | 启动编排、触摸派发、主循环、看门狗式状态刷新                             | 存在待整理项：音源策略与触摸几何将迁出至各自 Service/手势模块（见 3.3） |
+| `nest_page_manager.c/.h` | 世界切换的唯一出口，持有 `transition_context_t`                | **缺陷**：世界列表环绕，与 N5（线性不循环）冲突                |
+| `nest_gesture`（**待建**）   | 手势几何判定（N1/N4）、HOLD 五态机（§10.4）、按页绑定垂直滑与 HOLD（N2/N3） | 占位，归入 Batch 0                              |
+
+### L3 UI / WORLD
+
+| 模块                       | 职责                                               | 状态                                                                                                                                                                                                                  |
+| ------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nest_ui.c/.h`           | 主 UI、表盘、Wi-Fi 图标、屏保（sleep_layer）、色盘 overlay、页面容器 | **缺陷**：屏保只在 TIME 生效（违反 S1/S5）；色盘 overlay 与 §9.3 冲突，待产品裁定                                                                                                                                                            |
+| `nest_music.c`           | MUSIC 页（基于 LVGL music demo 移植）                   | 2026-10-05 T01/P4-a 已落地音频不可用态：`playback_available() = nest_audio_source_is_available(SD) && nest_player_is_ready()`，不可用时标题「音频输出不可用」+ 真实曲目数 + 隐藏 slider/time_label，无 ES8311 字样。控件与文案归属本文件，`nest_ui.c:1790-1797` 只做转发 |
+| `nest_world_nature.c/.h` | NATURE 24 节气 / 72 候四层语义                          | **世界层范本**：正确的分层写法，照它写新世界                                                                                                                                                                                            |
+| `nest_world_rhythm.c/.h` | RHYTHM 世界（五态、编号 01–09、HOLD 3/5 s）                | **占位 + 待建**：Beat 帧靠外部注入（`set_frame()`），§8.5.2 七项视觉与真机 MIC 均待接                                                                                                                                                       |
+| `nest_wifi_ui.c`         | 自建 Wi-Fi 配置 UI（AP 列表 + 软键盘）                      | **缺陷**：属旧 BLE 配网路径残留，与 §4.1/H5-a 冲突；且 L3→L0 直连，见 3.3                                                                                                                                                                |
+
+### L2 SERVICE
+
+| 模块                                   | 职责                                     | 状态                                                                                                                                                  |
+| ------------------------------------ | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nest_audio_source.c/.h`             | **音源唯一仲裁者**（OFF / SD / MIC）            | 待建：MIC 所有权；现存违规：`portMAX_DELAY`、编译期 MIC 守卫待 H2 后拆除                                                                                                  |
+| `nest_beat.c/.h`                     | Beat 引擎纯算法（PCM→energy→onset→BPM/phase） | **已通过宿主单测 63 checks / 0 fail**，不要改字段                                                                                                                |
+| `nest_beat_synth.c/.h`               | 合成 PCM 注入源（无硬件时的验收通道）                  | **已通过 68 checks / 0 fail**                                                                                                                          |
+| `nest_effect.c/.h`                   | 语义 → 协议翻译、节流、降级                        | 待扩展：响应权重（T5 交叉淡化）                                                                                                                                   |
+| `nest_radio.c/.h`                    | 传输（BLE / ESP-NOW）选择与去抖                 | 待扩展：`nest_radio_send_effect()`（STEP 06 要求项）                                                                                                         |
+| `nest_player.c/.h`                   | 解码任务与播放状态机（libhelix MP3 + WAV 直通）      | **缺陷**：music-energy 常驻下发，与 §7.11 冲突                                                                                                                 |
+| `nest_music_profile.c/.h`            | 播放态 → `butterfly_response_t`           | 待扩展：前台活性门控                                                                                                                                          |
+| `nest_season.c/.h`、`nest_lunar.c/.h` | 节气 / 72 候 / 农历（纯算法）                    | 已完成，含生成表的 `_Static_assert` 自校验                                                                                                                      |
+| `nest_pair`                          | Butterfly 槽位 01–09 与配对状态机（§16）         | **已落地，未接线**：文件与宿主测试（72/0）就绪，**但没有任何生产路径调用它**——`app_main.c:667` 的 5 s 扫描轮询仍直连 `nest_ble_central_start_scan()`（C21）。接线安排在 C21/T06 收口时。**文件存在 ≠ 功能接通** |
+| `nest_saver`（**待建**）                 | 屏保仲裁（S1–S6 逐页计时 / 例外）                  | 占位，归入 Batch 0                                                                                                                                       |
+| `nest_selftest`（**待建**）              | 静默启动自检与降级位（E1–E6）                      | 占位，归入 Batch 0                                                                                                                                       |
+
+### L1 DOMAIN（纯类型 / 纯算法，只许依赖 C 标准库）
+
+| 模块                            | 职责                                                                 |                                                      |
+| ----------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------- |
+| `nest_page_state.h`           | 世界枚举 + `transition_context_t`（T1 七字段）                              |                                                      |
+| `nest_response.h`             | `butterfly_response_t` 跨世界语义契约（与手册 §9.2 一致，**不要加字段**）              |                                                      |
+| `nest_device_store.h/.c`      | 设备槽位与连接状态（transport-independent 地址）                                |                                                      |
+| `nest_papillon_protocol.h/.c` | Butterfly 协议编解码                                                    |                                                      |
+| `nest_rhythm_layout`          | RHYTHM 九白蝶栖息位纯算法（§8.5.2）与几何自检                                      | **已落地，未接线**：宿主测试 79/0，等 T03 接入 `nest_world_rhythm.c` |
+| `*_table.h`                   | 生成产物（`nest_season_table.h`、`nest_lunar_table.h` 等）—— **禁止手改，改生成器** |                                                      |
+
+### L0 HAL
+
+| 模块                                           | 职责                                   | 状态                                        |
+| -------------------------------------------- | ------------------------------------ | ----------------------------------------- |
+| `nest_i2c.c/.h`                              | **共享 I2C 总线唯一持有者**（MAIN / TOUCH 两条）  | 稳定；RTX→QMI8658C 待接入                       |
+| `nest_lcd.c/.h`                              | ST77916 QSPI + LVGL 端口 + LCD 互斥锁     | 稳定（`lv_*` 的既定例外）                          |
+| `nest_touch.c/.h`                            | CST816 轮询与事件合成                       | 稳定；不接手势语义（N1 属 L4）                        |
+| `nest_audio.c/.h`                            | I2S0 TX 播放                           | **待迁移**：整条 ES8311 序列要删（详见 1.1 与 5.2）      |
+| `nest_sd.c/.h`、`nest_rtc.c/.h`、`nest_time.c` | SD / PCF85063 / 时间 base              | 稳定                                        |
+| `nest_ble_central.c/.h`                      | NimBLE 唯一入口 + Butterfly central GATT | 稳定；R2 合规（无 `lv_*`）                        |
+| `nest_espnow.c/.h`                           | ESP-NOW 组播                           | 稳定                                        |
+| `nest_wifi.c/.h`、`nest_wifi_prov.c/.h`       | Wi-Fi + 配网 GATT                      | **路径待切换**至官方 `wifi_prov_mgr` SoftAP（§4.1） |
+| `nest_mic_probe.c/.h`                        | 一次性麦克风硬件探针（诊断）                       | **待重写**：仍建立在已证伪的 ES7210 假设上               |
+| `nest_mic`（**待建**）                           | MSM261S4030H0R I2S1 RX               | **H2 阻塞**                                 |
+| `nest_imu_qmi8658`（**待建**）                   | QMI8658C 驱动                          | **H1 阻塞**                                 |
+| `lcd_driver/esp_lcd_st77916/`                | 第三方 ST77916 实现                       | 不改，除非必要                                   |
 
 ---
 
-## 10. 安全与卫生
+## 10. 编码规范
 
-- 不提交密钥、Wi-Fi 密码、本地偏好、构建产物。
-- **Wi-Fi 凭据只写 `main/wifi_config_local.h`**（已 gitignore）。真正生效的宏是
-  `main/wifi_config.h` 里的 `PAPILLON_WIFI_*`，可被那个本地头覆盖。
-  `sdkconfig` / `sdkconfig.defaults` 里**不该**出现 SSID 或密码：历史上
-  `Kconfig.projbuild` 定义过一组同义的 `PAPILLON_NEST_WIFI_*` 项，在 `main/` 源码里
-  零引用（G-J），已于 T15 删除——填它们既不生效，又有跟随 `sdkconfig` 泄露的风险。
-- `components/lvgl/` 视为第三方 vendored 代码，**不要编辑**；确需改动请显式说明。
-- 不做与任务无关的重构。改动尽量小且局限在正在处理的模块内。
-- 不改 `sdkconfig.defaults` 里与硬件/构建故事相关的项，除非任务明确要求。
-- UI 设计护栏见 `../AI/AGENTS.md` §5.1：避免通用 AI 视觉，标题层级清楚，
-  不把说明文案泄漏进主操作 UI，多设备界面不自动切换用户选中的设备。
+1. **命名**：文件 `nest_<模块>.c/.h`；公开符号 `nest_<模块>_<动词/名词>`；私有静态 `s_` 前缀；宏/常量 `NEST_<模块>_<语义>_<单位后缀>`（如 `NEST_TRANSITION_REVERSE_BOUNDARY_PERMILLE`）。
+2. **头文件要薄**：放类型、对外函数、必要的内联查询；**不放私有状态**。私有状态一律进 `.c` 的 `static`。
+3. **头文件必须自洽可编译**：`#pragma once` + `#ifdef __cplusplus extern "C" {` 守卫，只 include 它自己需要的最小集合。L1 头文件**只能** include C 标准库。
+4. **注释写「为什么」，不写「做了什么」**，但凡涉及以下四类必须写清来源与门禁状态：GPIO 引脚、采样率/格式、阈值、协议的逐字段含义。写不下就引文档章节号。
+5. **日志**：`ESP_LOGI/W/E` + 模块 TAG（`static const char *TAG = "nest_xxx";`，≤16 字符）。禁止裸 `printf`。同一次 change 里 TAG 不要改名，串口日志是别人的调试依据。
+6. **单位进变量名或宏名**：`_ms` / `_us` / `_hz` / `_px_s` / `_permille`。混用 px 与 permille 是本项目转场逻辑的真实隐患。
+7. **静态优先**，见 6.5。
+8. **不得引入新第三方依赖**。要加组件，先在 `docs/PLAN/` 写清楚为什么现有能力不够，并走 team-lead 确认。
+9. **配置集中在指定处**：`nest_ui.c` 顶部（屏保/呼吸参数）、`app_main.c`（无操作时长）、`Kconfig.projbuild`（跟踪设备等）。改之前先确认改动点是文档里记载的「调参位置」。
+10. **不删既有失败日志**。看着碍眼的 `ESP_LOGE` 大概率是上一次值机的证据，要到 CHANGELOG 里说明为何可以移除。
+
+---
+
+## 11. 文档纪律
+
+- **README.md 已滞后**（COSMOS 描述仍是旧版「行星灯效选择，当前只控制 1 只 Butterfly」）。以 `docs/PLAN/PAPILLON_Nest_V3.0_产品开发手册_FROZEN_2026-10-05.md` §2.1 为准。发现不一致时**改 README**，不要反过来改产品理解。
+- **变更需登记**：每轮实质改动在 `docs/PLAN/T<编号>_<主题>_<日期>.md` 写明决策 / 理由 / 修改文件 / 验证方式 / 待办，禁止把未经解释的行为直接覆盖上去。
+- **`docs/ARCHIVE/**` 只读**。不许从归档文档恢复已废弃的功能（历史教训：`nest_overlay_color`）。
+- 决策类产品变更需 **team-lead / 用户确认**后才进代码； engineering-only 的改动也应在 TD 文档留一行。
+
+---
+
+## 12. 提交前 checklist
+
+```text
+□ 构建：bash scripts/build_v6_0_2.sh 通过，且 build/*.bin 真实生成、体积合理
+□ 分层三条 grep（第 4 节）输出为空
+□ 没有新增 KB 级局部数组；新增任务的栈已登记并用 uxTaskGetStackHighWaterMark 核过
+□ 没有 portMAX_DELAY；所有等待有界且有降级路径
+□ 所有 esp_err_t 已处理；可降级外设没有用 ESP_ERROR_CHECK
+□ 没有在 LVGL 锁内做 NVS / I2C / I2S / BLE 副作用
+□ 没有触碰第 5.1 节的红线 GPIO；待确认项写在单个 HAL 顶部并标 TODO(门禁编号)
+□ 产品行为变更已映射到手册章节，并在 TD 文档登记决策与验证方式
+□ 串口日志里有可判红绿的关键行（不要只打 "done" 这种给眼睛看的行）
+```
+
+---
+
+*本文件由架构师于 2026-10-05 重写补齐（原文件被清空为 0 字节）。若发现规则与现实冲突，不要静默绕过——改规则或改实现，二选一，并把理由写在这里。*

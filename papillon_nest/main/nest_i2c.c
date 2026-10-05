@@ -210,6 +210,37 @@ esp_err_t nest_i2c_read_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t reg
     return ret;
 }
 
+esp_err_t nest_i2c_read_reg_split(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t reg_addr,
+                                  uint8_t *data, size_t data_len)
+{
+    i2c_master_bus_handle_t handle = bus_handle(bus);
+    if (handle == NULL || data == NULL || data_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    i2c_master_dev_handle_t device = NULL;
+    i2c_device_config_t dev_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = device_addr,
+        .scl_speed_hz = bus_speed_hz(bus),
+    };
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(handle, &dev_config, &device), TAG,
+                        "add I2C device failed");
+
+    /* Some device adapters insert a STOP after selecting a register rather
+     * than issuing a combined write/repeated-START/read transaction. */
+    esp_err_t ret = i2c_master_transmit(device, &reg_addr, 1, bus_timeout_ms(bus));
+    if (ret == ESP_OK) {
+        ret = i2c_master_receive(device, data, data_len, bus_timeout_ms(bus));
+    }
+
+    esp_err_t rm_ret = i2c_master_bus_rm_device(device);
+    if (ret == ESP_OK && rm_ret != ESP_OK) {
+        ret = rm_ret;
+    }
+    return ret;
+}
+
 esp_err_t nest_i2c_probe(nest_i2c_bus_t bus, uint8_t addr_7bit, int timeout_ms)
 {
     i2c_master_bus_handle_t handle = bus_handle(bus);

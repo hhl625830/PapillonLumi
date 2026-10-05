@@ -18,16 +18,14 @@ extern "C" {
  * it later means touching every caller. So exactly one source may hold it, and
  * this module is the only one allowed to take it away.
  *
- * AUDIO_SD  - TF card decode (the SD Owner)
- * AUDIO_MIC - ES7210 capture  (the Beat Wave participant)
+ * AUDIO_SD  - TF card decode owns I2S0 TX
+ * AUDIO_MIC - digital MEMS capture owns I2S1 RX (H2-gated)
  *
- * The rule is SD XOR MIC: never both, never half of each. SD alone is not enough
- * to make those two coprime either - they are connected by "whoever is not
- * silent owns the path", which is why ownership is granted here rather than
- * asserted by whoever happens to be talking.
+ * The rule is SD XOR MIC: never both, never half of each. Ownership is granted
+ * here rather than asserted by whichever producer happens to be active.
  *
- * Layer: L2 DOMAIN layer (services for upper layers). It may call the L0/HAL
- * audio driver; it may not include any UI/LVGL header.
+ * Layer: L2 SERVICE. It may call the L0/HAL audio driver; it may not include
+ * any UI/LVGL header.
  */
 
 typedef enum {
@@ -83,6 +81,11 @@ esp_err_t nest_audio_source_request(nest_audio_source_t source);
  */
 nest_audio_source_t nest_audio_source_current(void);
 bool nest_audio_source_is_granted(nest_audio_source_t source);
+
+/* Capability query for UI degradation. SD becomes available only after the
+ * playback HAL and arbiter initialized successfully; MIC remains unavailable
+ * until the H2-gated capture owner is implemented. */
+bool nest_audio_source_is_available(nest_audio_source_t source);
 
 const char *nest_audio_source_name(nest_audio_source_t source);
 

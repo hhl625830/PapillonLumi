@@ -1,33 +1,75 @@
 #include "nest_page_manager.h"
 
+#include <stddef.h>
+
+#ifdef ESP_PLATFORM
 #include "esp_log.h"
 #include "nest_ui.h"
+#endif
 
+#ifdef ESP_PLATFORM
 static const char *TAG = "nest_page_mgr";
+#endif
 
 static nest_page_t s_page = NEST_PAGE_TIME;
 static transition_context_t s_context = {
-    .from = NEST_PAGE_TIME,
-    .to = NEST_PAGE_TIME,
-    .progress_permille = NEST_PAGE_PROGRESS_PERMILLE_FULL,
+    .from_page = NEST_PAGE_TIME,
+    .to_page = NEST_PAGE_TIME,
+    .direction = NEST_TRANSITION_DIR_NONE,
+    .progress_permille = 0,
     .velocity_px_s = 0,
-    .interrupted = false,
-    .reversed = false,
+    .phase = NEST_TRANSITION_PHASE_IDLE,
+    .interruptible = false,
 };
-/* Last stepping direction, used to flag a gesture that turns back. */
-static int8_t s_last_direction = 0;
+
+static nest_transition_direction_t transition_direction_from_step(int8_t step)
+{
+    if (step > 0) {
+        return NEST_TRANSITION_DIR_LEFT;
+    }
+    if (step < 0) {
+        return NEST_TRANSITION_DIR_RIGHT;
+    }
+    return NEST_TRANSITION_DIR_NONE;
+}
+
+static int16_t normalize_progress(nest_transition_direction_t direction,
+                                  int16_t progress_permille)
+{
+    int32_t magnitude = progress_permille;
+    if (magnitude < 0) {
+        magnitude = -magnitude;
+    }
+    if (magnitude > NEST_PAGE_PROGRESS_PERMILLE_FULL) {
+        magnitude = NEST_PAGE_PROGRESS_PERMILLE_FULL;
+    }
+
+    if (direction == NEST_TRANSITION_DIR_LEFT) {
+        return (int16_t)-magnitude;
+    }
+    if (direction == NEST_TRANSITION_DIR_RIGHT) {
+        return (int16_t)magnitude;
+    }
+    return 0;
+}
 
 void nest_page_manager_init(void)
 {
+#ifdef ESP_PLATFORM
     s_page = nest_ui_get_page();
-    s_context.from = s_page;
-    s_context.to = s_page;
-    s_context.progress_permille = NEST_PAGE_PROGRESS_PERMILLE_FULL;
+#else
+    s_page = NEST_PAGE_TIME;
+#endif
+    s_context.from_page = s_page;
+    s_context.to_page = s_page;
+    s_context.direction = NEST_TRANSITION_DIR_NONE;
+    s_context.progress_permille = 0;
     s_context.velocity_px_s = 0;
-    s_context.interrupted = false;
-    s_context.reversed = false;
-    s_last_direction = 0;
+    s_context.phase = NEST_TRANSITION_PHASE_IDLE;
+    s_context.interruptible = false;
+#ifdef ESP_PLATFORM
     ESP_LOGI(TAG, "page manager ready on %s", nest_page_name(s_page));
+#endif
 }
 
 nest_page_t nest_page_manager_get_page(void)
@@ -53,50 +95,68 @@ const char *nest_page_name(nest_page_t page)
     }
 }
 
-/* Commits `to` and records the context.
- *
- * The commit is still instantaneous - exactly what the old in-UI paging helper
- * did before this module existed. That is deliberate: this batch moves the
- * *ownership* of paging, not the animation. An interruptible transition engine
- * will later read s_context and interpolate instead of cutting, but until it
- * lands, paging must stay as reliable as it is today. */
-static void commit_page(nest_page_t to, const transition_context_t *gesture, int8_t direction)
+/* T01 only migrates the context contract. The commit remains instantaneous
+ * until T02 installs the 260 ms transition engine. */
+static void commit_page(nest_page_t to, const transition_context_t *gesture,
+                        int8_t step)
 {
-    s_context.from = s_page;
-    s_context.to = to;
-    s_context.progress_permille = gesture ? gesture->progress_permille : NEST_PAGE_PROGRESS_PERMILLE_FULL;
-    s_context.velocity_px_s = gesture ? gesture->velocity_px_s : 0;
-    s_context.interrupted = gesture ? gesture->interrupted : false;
-    /* Reversed either by the caller's own flag or by stepping back against the
-     * direction of the previous gesture. */
-    s_context.reversed = (gesture && gesture->reversed) ||
-                         (s_last_direction != 0 && direction != 0 && direction == -s_last_direction);
-
-    s_page = to;
-    if (direction != 0) {
-        s_last_direction = direction;
+    nest_transition_direction_t direction = transition_direction_from_step(step);
+    if (gesture != NULL && gesture->direction != NEST_TRANSITION_DIR_NONE) {
+        direction = gesture->direction;
     }
 
-    ESP_LOGI(TAG, "%s -> %s (progress=%d velocity=%d interrupted=%d reversed=%d)", nest_page_name(s_context.from),
-             nest_page_name(s_context.to), s_context.progress_permille, s_context.velocity_px_s,
-             (int)s_context.interrupted, (int)s_context.reversed);
+    s_context.from_page = s_page;
+    s_context.to_page = to;
+    s_context.direction = direction;
+    s_context.progress_permille = gesture != NULL
+                                      ? normalize_progress(direction,
+                                                           gesture->progress_permille)
+                                      : normalize_progress(direction,
+                                                           NEST_PAGE_PROGRESS_PERMILLE_FULL);
+    s_context.velocity_px_s = gesture != NULL ? gesture->velocity_px_s : 0;
+    s_context.phase = gesture != NULL &&
+                              gesture->phase == NEST_TRANSITION_PHASE_CANCELLED
+                          ? NEST_TRANSITION_PHASE_CANCELLED
+                          : NEST_TRANSITION_PHASE_COMMITTED;
+    s_context.interruptible = gesture != NULL && gesture->interruptible;
 
+    s_page = to;
+
+#ifdef ESP_PLATFORM
+    ESP_LOGI(TAG,
+             "%s -> %s (direction=%d progress=%d velocity=%ld phase=%d interruptible=%d)",
+             nest_page_name(s_context.from_page), nest_page_name(s_context.to_page),
+             (int)s_context.direction, (int)s_context.progress_permille,
+             (long)s_context.velocity_px_s, (int)s_context.phase,
+             (int)s_context.interruptible);
     nest_ui_set_page(to);
+#endif
 }
 
-bool nest_page_manager_request_next_ex(int8_t direction, const transition_context_t *gesture)
+/* N5 (§10.6): the world list is linear, TIME <-> COSMOS <-> NATURE <-> MUSIC
+ * <-> RHYTHM, and it does not wrap. Stepping past either end is not a page
+ * change - the caller gives one edge rebound instead. */
+bool nest_page_manager_can_step(int8_t direction)
 {
     if (direction == 0) {
         return false;
     }
+    const int16_t index = (int16_t)s_page + (direction > 0 ? 1 : -1);
+    return index >= 0 && index < (int16_t)NEST_PAGE_COUNT;
+}
 
-    int16_t index = (int16_t)s_page + (direction > 0 ? 1 : -1);
-    if (index < 0) {
-        index = (int16_t)NEST_PAGE_COUNT - 1;
-    } else if (index >= (int16_t)NEST_PAGE_COUNT) {
-        index = 0;
+bool nest_page_manager_request_next_ex(int8_t direction,
+                                       const transition_context_t *gesture)
+{
+    if (!nest_page_manager_can_step(direction)) {
+#ifdef ESP_PLATFORM
+        ESP_LOGD(TAG, "edge of the world list (%s, step=%d): rebound, no page change",
+                 nest_page_name(s_page), (int)direction);
+#endif
+        return false;
     }
 
+    const int16_t index = (int16_t)s_page + (direction > 0 ? 1 : -1);
     commit_page((nest_page_t)index, gesture, direction);
     return true;
 }
@@ -108,12 +168,13 @@ bool nest_page_manager_request_next(int8_t direction)
 
 bool nest_page_manager_request_page(nest_page_t page)
 {
-    if (page >= NEST_PAGE_COUNT) {
+    if (page < NEST_PAGE_TIME || page >= NEST_PAGE_COUNT) {
+#ifdef ESP_PLATFORM
         ESP_LOGW(TAG, "request page out of range: %d", (int)page);
+#endif
         return false;
     }
 
-    /* A direct jump carries no gesture and is never a reversal. */
     commit_page(page, NULL, 0);
     return true;
 }

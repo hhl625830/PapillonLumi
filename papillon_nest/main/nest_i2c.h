@@ -94,6 +94,10 @@ esp_err_t nest_i2c_write_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t re
                              const uint8_t *data, size_t data_len);
 esp_err_t nest_i2c_read_reg(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t reg_addr,
                             uint8_t *data, size_t data_len);
+/* Register read with STOP after the register-address write, then a new read
+ * transaction. Use only for devices whose I2C protocol requires this shape. */
+esp_err_t nest_i2c_read_reg_split(nest_i2c_bus_t bus, uint8_t device_addr, uint8_t reg_addr,
+                                  uint8_t *data, size_t data_len);
 
 /*
  * Ask whether an address answers, without transferring data and without

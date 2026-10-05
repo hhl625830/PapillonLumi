@@ -11,6 +11,11 @@ extern "C" {
 #define NEST_PAPILLON_STATUS_VERSION 3
 #define NEST_PAPILLON_STATUS_PACKET_LEN 15
 
+/* nest_effect -> nest_radio is always expressed as one protocol-level effect
+ * document. The command byte is kept separate from its bounded parameters so
+ * the radio layer can serialize the same bytes for BLE and ESP-NOW. */
+#define NEST_BUTTERFLY_EFFECT_PAYLOAD_MAX 8
+
 #define NEST_PAPILLON_SERVICE_UUID_STR "9f7d0001-3d5a-4f6b-9f8d-8b6f3a2c0001"
 #define NEST_PAPILLON_STATUS_UUID_STR "9f7d0002-3d5a-4f6b-9f8d-8b6f3a2c0001"
 #define NEST_PAPILLON_COMMAND_UUID_STR "9f7d0003-3d5a-4f6b-9f8d-8b6f3a2c0001"
@@ -61,6 +66,23 @@ typedef enum {
     NEST_PAPILLON_CMD_MUSIC_ENERGY = 0x1e,
     NEST_PAPILLON_CMD_WAVE = 0x1f,
 } nest_papillon_command_id_t;
+
+typedef struct {
+    nest_papillon_command_id_t command_id;
+    uint8_t payload[NEST_BUTTERFLY_EFFECT_PAYLOAD_MAX];
+    size_t payload_len;
+    uint8_t priority;
+} nest_butterfly_effect_t;
+
+/* T02-P0: the wire format of one effect document is a pure L1 function, so the
+ * same bytes can be produced on the host (see scripts/test_nest_effect_encode.c)
+ * and no transport needs to know any command semantics.
+ *
+ * Layout: out[0] = command id, out[1..] = payload bytes.
+ * Returns the encoded length (1 + payload_len), or 0 when `effect` is NULL /
+ * malformed or when `cap` is too small - the caller treats 0 as "not sendable". */
+size_t nest_butterfly_effect_encode(const nest_butterfly_effect_t *effect,
+                                    uint8_t *out, size_t cap);
 
 typedef struct {
     uint8_t version;

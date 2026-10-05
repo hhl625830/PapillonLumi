@@ -122,12 +122,21 @@ static nest_audio_state_t s_audio;
 
 static esp_err_t es_write(uint8_t reg, uint8_t value)
 {
-    return nest_i2c_write_reg(NEST_I2C_BUS_MAIN, NEST_AUDIO_ES8311_ADDR, reg, &value, 1);
+    esp_err_t ret = nest_i2c_write_reg(NEST_I2C_BUS_MAIN, NEST_AUDIO_ES8311_ADDR, reg, &value, 1);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "ES8311 I2C write reg 0x%02x failed: %s", reg, esp_err_to_name(ret));
+    }
+    return ret;
 }
 
 static esp_err_t es_read(uint8_t reg, uint8_t *value)
 {
-    return nest_i2c_read_reg(NEST_I2C_BUS_MAIN, NEST_AUDIO_ES8311_ADDR, reg, value, 1);
+    esp_err_t ret = nest_i2c_read_reg_split(NEST_I2C_BUS_MAIN, NEST_AUDIO_ES8311_ADDR,
+                                            reg, value, 1);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "ES8311 I2C read reg 0x%02x failed: %s", reg, esp_err_to_name(ret));
+    }
+    return ret;
 }
 
 static const es8311_coeff_t *find_coeff(uint32_t rate)
@@ -235,46 +244,41 @@ static esp_err_t es8311_open(void)
     /* PA pin exists but the amp stays off until the codec is running. */
     pa_set(false);
 
-    esp_err_t ret = es_read(ES8311_SYSTEM_REG0D, &regv);
+    ESP_RETURN_ON_ERROR(es_read(ES8311_SYSTEM_REG0D, &regv), TAG, "ES8311 open failed");
     if (regv != 0xFA) {
-        ret |= es_write(ES8311_SYSTEM_REG0D, 0xFA);
+        ESP_RETURN_ON_ERROR(es_write(ES8311_SYSTEM_REG0D, 0xFA), TAG, "ES8311 open failed");
     }
 
     /* Enhance ES8311 I2C noise immunity (written twice on purpose). */
-    ret |= es_write(ES8311_GPIO_REG44, 0x08);
-    ret |= es_write(ES8311_GPIO_REG44, 0x08);
+    ESP_RETURN_ON_ERROR(es_write(ES8311_GPIO_REG44, 0x08), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_GPIO_REG44, 0x08), TAG, "ES8311 open failed");
 
-    ret |= es_write(ES8311_CLK_MANAGER_REG01, 0x30);
-    ret |= es_write(ES8311_CLK_MANAGER_REG02, 0x00);
-    ret |= es_write(ES8311_CLK_MANAGER_REG03, 0x10);
-    ret |= es_write(ES8311_ADC_REG16, 0x24);
-    ret |= es_write(ES8311_CLK_MANAGER_REG04, 0x10);
-    ret |= es_write(ES8311_CLK_MANAGER_REG05, 0x00);
-    ret |= es_write(ES8311_SYSTEM_REG0B, 0x00);
-    ret |= es_write(ES8311_SYSTEM_REG0C, 0x00);
-    ret |= es_write(ES8311_SYSTEM_REG10, 0x1F);
-    ret |= es_write(ES8311_SYSTEM_REG11, 0x7F);
-    ret |= es_write(ES8311_RESET_REG00, 0x80); /* reset release, slave mode */
+    ESP_RETURN_ON_ERROR(es_write(ES8311_CLK_MANAGER_REG01, 0x30), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_CLK_MANAGER_REG02, 0x00), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_CLK_MANAGER_REG03, 0x10), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_ADC_REG16, 0x24), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_CLK_MANAGER_REG04, 0x10), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_CLK_MANAGER_REG05, 0x00), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_SYSTEM_REG0B, 0x00), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_SYSTEM_REG0C, 0x00), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_SYSTEM_REG10, 0x1F), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_SYSTEM_REG11, 0x7F), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_RESET_REG00, 0x80), TAG, "ES8311 open failed"); /* reset release, slave mode */
 
     /* Clock source for internal mclk: from MCLK pin (bit7=0), not inverted. */
     regv = 0x3F;
-    ret |= es_write(ES8311_CLK_MANAGER_REG01, regv);
+    ESP_RETURN_ON_ERROR(es_write(ES8311_CLK_MANAGER_REG01, regv), TAG, "ES8311 open failed");
 
     /* SCLK not inverted. */
-    ret |= es_read(ES8311_CLK_MANAGER_REG06, &regv);
+    ESP_RETURN_ON_ERROR(es_read(ES8311_CLK_MANAGER_REG06, &regv), TAG, "ES8311 open failed");
     regv &= (uint8_t)~0x20;
-    ret |= es_write(ES8311_CLK_MANAGER_REG06, regv);
+    ESP_RETURN_ON_ERROR(es_write(ES8311_CLK_MANAGER_REG06, regv), TAG, "ES8311 open failed");
 
-    ret |= es_write(ES8311_SYSTEM_REG13, 0x10);
-    ret |= es_write(ES8311_ADC_REG1B, 0x0A);
-    ret |= es_write(ES8311_ADC_REG1C, 0x6A);
+    ESP_RETURN_ON_ERROR(es_write(ES8311_SYSTEM_REG13, 0x10), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_ADC_REG1B, 0x0A), TAG, "ES8311 open failed");
+    ESP_RETURN_ON_ERROR(es_write(ES8311_ADC_REG1C, 0x6A), TAG, "ES8311 open failed");
     /* Internal reference signal enabled for the DAC. */
-    ret |= es_write(ES8311_GPIO_REG44, 0x58);
-
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "ES8311 open failed (check wiring / addr 0x%02x)", NEST_AUDIO_ES8311_ADDR);
-        return ESP_FAIL;
-    }
+    ESP_RETURN_ON_ERROR(es_write(ES8311_GPIO_REG44, 0x58), TAG, "ES8311 open failed");
     s_audio.codec_open = true;
     return ESP_OK;
 }

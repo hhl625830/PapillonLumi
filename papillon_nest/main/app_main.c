@@ -19,12 +19,17 @@
 #include "nest_page_manager.h"
 #include "nest_player.h"
 #include "nest_radio.h"
+#include "nest_rhythm_layout.h"
 #include "nest_sd.h"
 #include "nest_audio.h"
 #include "nest_audio_source.h"
+#include "nest_gesture.h"
 #include "nest_i2c.h"
 #include "nest_mic_probe.h"
+#include "nest_saver.h"
+#include "nest_selftest.h"
 #include "nest_time.h"
+#include "nest_transition.h"
 #include "sdkconfig.h"
 #include "nest_touch.h"
 #include "nest_ui.h"
@@ -66,8 +71,11 @@ static void log_heap(const char *step)
 #define NEST_TOUCH_TAP_MAX_PX 22
 #define NEST_TOUCH_LONG_PRESS_MS 700
 
-/* Manual §2.6: five minutes without a touch puts the dial to sleep. */
-#define NEST_SCREENSAVER_IDLE_MS (5 * 60 * 1000)
+/* The screensaver idle threshold no longer lives here. It moved into
+ * nest_saver (NEST_SAVER_IDLE_MS, manual §10.7 S2) because S1/S2 are *policy*:
+ * RHYTHM must never sleep and every world times itself, neither of which a
+ * single "time since last touch" counter in this file can express. Keeping a
+ * second copy here would let the two drift apart silently. */
 
 /* Touch samples are read on the app task (I2C, may block) and handed to the
  * LVGL task through this queue. Dispatching inside an lv_timer means the event
@@ -95,10 +103,12 @@ static uint16_t s_hold_start_x;
 static uint16_t s_hold_start_y;
 
 #define NEST_RHYTHM_HOLD_SLOP_PX 22
-/* Drives the screensaver idle timer. Seeded at start-up so the dial sleeps five
- * minutes after power-on if nobody touches it, not five minutes after the first
- * press that never comes. */
-static int64_t s_last_input_ms;
+/* S1/S2/S6 are nest_saver's job now: per-world timers, RHYTHM exempt, playback
+ * untouched. This variable only carries dt into the arbiter, so its seed value
+ * is deliberately 0 rather than "now" - holding the loop's own clock here too
+ * was what allowed the old version to disagree with the arbiter about how long
+ * a world had been idle. */
+static int64_t s_last_saver_tick_ms;
 static nest_wifi_state_t s_last_wifi_state = NEST_WIFI_STATE_DISABLED;
 /* Last world the audio policy has been reconciled against - see the loop. This
  * is why entering MUSIC is detected as an edge rather than as a poll: asking for
@@ -125,21 +135,14 @@ static bool is_tap_release(const nest_touch_event_t *event)
 
 /* Horizontal speed of the gesture, signed, px/s. Estimated from the fields
  * nest_touch already reports - the driver is deliberately left untouched. */
-static int16_t swipe_velocity_px_s(const nest_touch_event_t *event)
+static int32_t swipe_velocity_px_s(const nest_touch_event_t *event)
 {
     if (!event || event->duration_ms == 0) {
         return 0;
     }
 
-    int32_t dx = (int32_t)event->x - (int32_t)event->start_x;
-    int32_t velocity = dx * 1000 / (int32_t)event->duration_ms;
-    if (velocity > INT16_MAX) {
-        return INT16_MAX;
-    }
-    if (velocity < INT16_MIN) {
-        return INT16_MIN;
-    }
-    return (int16_t)velocity;
+    const int32_t dx = (int32_t)event->x - (int32_t)event->start_x;
+    return dx * 1000 / (int32_t)event->duration_ms;
 }
 
 /* How decisively the gesture was committed, 0..1000. */
@@ -168,14 +171,19 @@ static int16_t swipe_progress_permille(const nest_touch_event_t *event)
  * caused it. The manager - not this file - owns the world list and the order. */
 static void request_next_page(int8_t direction, const nest_touch_event_t *event)
 {
+    const nest_transition_direction_t transition_direction =
+        direction > 0 ? NEST_TRANSITION_DIR_LEFT : NEST_TRANSITION_DIR_RIGHT;
+    const int16_t progress = swipe_progress_permille(event);
     transition_context_t gesture = {
+        .from_page = nest_page_manager_get_page(),
+        .to_page = nest_page_manager_get_page(), /* manager resolves the target */
+        .direction = transition_direction,
+        .progress_permille = transition_direction == NEST_TRANSITION_DIR_LEFT
+                                 ? (int16_t)-progress
+                                 : progress,
         .velocity_px_s = swipe_velocity_px_s(event),
-        .progress_permille = swipe_progress_permille(event),
-        /* The driver reports a swipe only after the finger lifted, so a
-         * reported gesture is never interrupted mid-flight; the flag stays
-         * wired up for the future streaming gesture state machine. */
-        .interrupted = false,
-        .reversed = false,
+        .phase = NEST_TRANSITION_PHASE_SETTLING,
+        .interruptible = true,
     };
     (void)nest_page_manager_request_next_ex(direction, &gesture);
 }
@@ -192,17 +200,41 @@ static void request_status_if_ready(void)
     ESP_LOGW(TAG, "request current status failed: %s", esp_err_to_name(ret));
 }
 
+/* T02: the five nest_effect_apply_* companions are gone - world semantics go
+ * through nest_effect_apply_response() and everything else speaks effect
+ * documents straight to the radio, which is the transport's only public entry.
+ * The group mode comes from the radio itself: the device store is still the
+ * only wired source of "how many butterflies" until C21 lands. */
+static esp_err_t send_effect_document(const nest_butterfly_effect_t *effect,
+                                      const char *what)
+{
+    const esp_err_t ret = nest_radio_send_effect(effect, nest_radio_group_mode());
+    if (ret == ESP_OK) {
+        return ret;
+    }
+    if (ret == ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "%s not sent: no transport ready", what);
+    } else {
+        ESP_LOGW(TAG, "%s failed: %s", what, esp_err_to_name(ret));
+    }
+    return ret;
+}
+
 static void send_current_effect(const nest_ui_light_effect_t *effect)
 {
     if (!effect) {
         return;
     }
 
-    esp_err_t ret = nest_effect_apply_simple(effect->command_id);
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "set current effect mode=%u command=0x%02x", effect->mode, effect->command_id);
-    } else if (ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "set current effect failed: %s", esp_err_to_name(ret));
+    const nest_butterfly_effect_t document = {
+        .command_id = effect->command_id,
+        .payload = {0},
+        .payload_len = 0,
+        .priority = 0,
+    };
+    if (send_effect_document(&document, "effect") == ESP_OK) {
+        ESP_LOGI(TAG, "set current effect mode=%u command=0x%02x", effect->mode,
+                 effect->command_id);
     }
 }
 
@@ -212,7 +244,13 @@ static void send_current_color(const nest_ui_light_color_t *color, bool from_cen
         return;
     }
 
-    esp_err_t ret = nest_effect_apply_color(color->r, color->g, color->b);
+    const nest_butterfly_effect_t document = {
+        .command_id = NEST_PAPILLON_CMD_SET_COLOR,
+        .payload = {color->r, color->g, color->b},
+        .payload_len = 3,
+        .priority = 0,
+    };
+    const esp_err_t ret = send_effect_document(&document, "color");
     if (ret == ESP_OK) {
         char buf[48];
         snprintf(buf, sizeof(buf), from_center ? "颜色 #%02X%02X%02X 已同步到蝴蝶" : "颜色 #%02X%02X%02X 已同步",
@@ -221,14 +259,18 @@ static void send_current_color(const nest_ui_light_color_t *color, bool from_cen
         ESP_LOGI(TAG, "set current color #%02x%02x%02x", color->r, color->g, color->b);
     } else if (ret == ESP_ERR_INVALID_STATE) {
         nest_ui_show_toast("未连接 · 颜色未发送");
-    } else {
-        ESP_LOGW(TAG, "set current color failed: %s", esp_err_to_name(ret));
     }
 }
 
 static void send_current_brightness(uint8_t brightness)
 {
-    esp_err_t ret = nest_effect_apply_brightness(brightness);
+    const nest_butterfly_effect_t document = {
+        .command_id = NEST_PAPILLON_CMD_SET_BRIGHTNESS,
+        .payload = {brightness},
+        .payload_len = 1,
+        .priority = 0,
+    };
+    const esp_err_t ret = send_effect_document(&document, "brightness");
     if (ret == ESP_OK) {
         char buf[32];
         snprintf(buf, sizeof(buf), "亮度 %u 已同步", brightness);
@@ -236,14 +278,80 @@ static void send_current_brightness(uint8_t brightness)
         ESP_LOGI(TAG, "set current brightness %u", brightness);
     } else if (ret == ESP_ERR_INVALID_STATE) {
         nest_ui_show_toast("未连接 · 亮度未发送");
-    } else {
-        ESP_LOGW(TAG, "set current brightness failed: %s", esp_err_to_name(ret));
     }
 }
 
 static void handle_touch_event(const nest_touch_event_t *event)
 {
     if (!event || event->type == NEST_TOUCH_EVENT_NONE) {
+        return;
+    }
+
+    /* The screensaver reset happens in the polling loop, not here: this runs on
+     * the LVGL task and only ever sees events that loop forwarded, so resetting
+     * in both places would have two tasks writing the arbiter for one press. */
+
+    /* S3 (§2.6): asleep means the first touch only wakes the dial - dispatching
+     * it too would let a half-awake finger open Wi-Fi setup or change world.
+     * The polling loop already consumes that press; this second check closes
+     * the window where the veil came down between posting and dispatch. */
+    if (nest_ui_screensaver_active()) {
+        nest_ui_set_screensaver(false);
+        return;
+    }
+
+    /* T4: SETTLING swallows TAP and HOLD, and so do the 80 ms that follow.
+     * A reverse swipe is the one thing that must still get through - it is how
+     * a page change gets cancelled (T3). */
+    const bool is_press = event->type == NEST_TOUCH_EVENT_SINGLE_CLICK ||
+                          event->type == NEST_TOUCH_EVENT_LONG_PRESS ||
+                          event->type == NEST_TOUCH_EVENT_DOUBLE_CLICK;
+    if (is_press && nest_transition_input_locked()) {
+        ESP_LOGD(TAG, "input swallowed during transition/cooldown: type=%s",
+                 nest_touch_event_name(event->type));
+        return;
+    }
+
+    /* N1-N4 are decided by the gesture module; this function only acts on the
+     * verdict. The verdict is computed before the page-specific branching so a
+     * swipe can never be reinterpreted as a tap on whatever is underneath. */
+    const nest_page_t page = nest_page_manager_get_page();
+    const nest_gesture_verdict_t verdict = nest_gesture_feed(page, event);
+    const nest_gesture_event_t *gesture = nest_gesture_last_event();
+
+    if (verdict == NEST_GESTURE_PAGE_STEP && gesture != NULL) {
+        const int8_t step = gesture->direction == NEST_GESTURE_DIR_LEFT ? 1 : -1;
+        if (!nest_gesture_committed(gesture)) {
+            /* N4: neither far enough nor fast enough -> rebound, no switch. */
+            ESP_LOGI(TAG, "gesture: step %d rebounded (dx=%u velocity=%ld)",
+                     (int)step, (unsigned)gesture->displacement,
+                     (long)gesture->velocity_px_s);
+            return;
+        }
+        /* N5: the world list is linear. At either end there is no target, so
+         * the edge rebound is reported once and nothing moves. */
+        if (!nest_page_manager_can_step(step)) {
+            ESP_LOGI(TAG, "gesture: edge rebound on %s (step=%d)",
+                     nest_page_name(page), (int)step);
+            return;
+        }
+        request_next_page(step, event);
+        return;
+    }
+
+    /* N2: only COSMOS binds a vertical swipe. MUSIC deliberately does not -
+     * V-11 removed "swipe up/down changes track" for good. */
+    if (verdict == NEST_GESTURE_VERTICAL && page == NEST_PAGE_COSMOS &&
+        gesture != NULL) {
+        const int8_t dir = gesture->direction == NEST_GESTURE_DIR_UP ? 1 : -1;
+        send_current_effect(nest_ui_select_next_light_effect(dir));
+        return;
+    }
+
+    if (verdict == NEST_GESTURE_CIRCULAR_DRAG) {
+        /* COSMOS rotates its galaxy; T03 owns that animation. Nothing else in
+         * the app layer may turn a circular drag into a page change. */
+        ESP_LOGD(TAG, "gesture: circular drag arc=%u px", (unsigned)gesture->arc_px);
         return;
     }
 
@@ -492,6 +600,8 @@ void app_main(void)
     log_heap("boot");
 
     nest_device_store_init();
+    ESP_LOGI(TAG, "nest_rhythm_layout selfcheck: %s",
+             nest_rhythm_layout_selfcheck() ? "PASS" : "FAIL");
     /* I2C first: the LCD, RTC, codec and touch controller all hang off buses
      * owned by nest_i2c, so it must exist before any of them initialise. */
     ESP_ERROR_CHECK(nest_i2c_init());
@@ -520,6 +630,11 @@ void app_main(void)
      * subsequent switch. */
     nest_page_manager_init();
     s_last_page = nest_page_manager_get_page();
+    /* The saver starts on whatever world the UI came up on, so the first world
+     * gets a full five minutes too instead of inheriting whatever the previous
+     * one had left. */
+    nest_saver_init();
+    nest_saver_notify_page(s_last_page);
     log_heap("ui");
 
     /* BLE before Wi-Fi, on purpose.
@@ -601,21 +716,27 @@ void app_main(void)
     }
     esp_err_t sd_ret = nest_sd_init();
     if (sd_ret != ESP_OK) {
-        ESP_LOGW(TAG, "SD card init failed: %s; music page keeps demo visuals",
+        ESP_LOGW(TAG, "SD card init failed: %s; MUSIC reports 0 tracks",
                  esp_err_to_name(sd_ret));
-    } else if (audio_ret == ESP_OK) {
-        /* The arbiter must exist before the decode task: the player's very first
-         * open resolves against this module's ownership word, and without it the
-         * player would see "not ready" rather than "no grant". */
-        esp_err_t arbiter_ret = nest_audio_source_init();
-        if (arbiter_ret != ESP_OK) {
-            ESP_LOGW(TAG, "audio arbiter failed: %s; no source can be granted",
-                     esp_err_to_name(arbiter_ret));
+    } else {
+        if (audio_ret == ESP_OK) {
+            /* The arbiter only becomes ready after the playback HAL succeeds.
+             * Its availability bit is the P4-a source of truth used by MUSIC. */
+            esp_err_t arbiter_ret = nest_audio_source_init();
+            if (arbiter_ret != ESP_OK) {
+                ESP_LOGW(TAG, "audio arbiter failed: %s; no source can be granted",
+                         esp_err_to_name(arbiter_ret));
+            }
         }
+
+        /* Scan the SD even when audio output is unavailable. The MUSIC degraded
+         * state must report the real track count rather than hiding media behind
+         * the failed output path. Controls remain disabled by source availability. */
         esp_err_t player_ret = nest_player_init();
-        if (player_ret == ESP_OK && nest_player_get_track_count() > 0) {
-            ESP_LOGI(TAG, "SD ready with %u track(s); output path stays unclaimed until MUSIC",
-                     (unsigned)nest_player_get_track_count());
+        if (player_ret == ESP_OK && nest_player_get_track_count() > 0U) {
+            ESP_LOGI(TAG, "SD ready with %u track(s); audio output available=%d",
+                     (unsigned)nest_player_get_track_count(),
+                     (int)nest_audio_source_is_available(NEST_AUDIO_SOURCE_SD));
         } else if (player_ret != ESP_OK) {
             ESP_LOGW(TAG, "player init failed: %s", esp_err_to_name(player_ret));
         } else {
@@ -626,12 +747,17 @@ void app_main(void)
     log_heap("peripherals");
 
     int64_t last_status_refresh_ms = 0;
-    s_last_input_ms = esp_timer_get_time() / 1000;
     int64_t last_heap_log_ms = 0;
+    s_last_saver_tick_ms = esp_timer_get_time() / 1000;
     while (true) {
         nest_touch_event_t event;
         if (nest_touch_poll(&event)) {
-            s_last_input_ms = esp_timer_get_time() / 1000;
+            /* Any touch is user activity (§10.7 S2), including the one that is
+             * about to be swallowed as a wake-up press - without this reset the
+             * arbiter stays asleep and the very next tick puts the veil back
+             * down, so the dial would look impossible to wake. This is the
+             * single writer for that reset, deliberately on the app task. */
+            nest_saver_notify_input();
             /* §2.6: while asleep the first touch only wakes the dial. Dispatching
              * it as well would let a half-awake finger open the Wi-Fi setup or
              * jump worlds, so the wake-up press is consumed here. */
@@ -643,9 +769,32 @@ void app_main(void)
         }
 
         int64_t now_ms = esp_timer_get_time() / 1000;
-        if (!nest_ui_screensaver_active() &&
-            now_ms - s_last_input_ms >= NEST_SCREENSAVER_IDLE_MS) {
-            nest_ui_set_screensaver(true);
+
+        /* S1/S2: advance the per-world idle clock. dt is *measured*, not the
+         * nominal NEST_MAIN_LOOP_PERIOD_MS: this iteration also runs a BLE scan
+         * and a heap snapshot, so the real gap is regularly longer than 5 ms and
+         * a constant would make every five minutes drift slow.
+         * nest_saver_tick() returns true only on an asleep-state edge, so nothing
+         * below touches the UI while the state is steady. */
+        const uint32_t saver_dt_ms = (uint32_t)(now_ms - s_last_saver_tick_ms);
+        s_last_saver_tick_ms = now_ms;
+        if (nest_saver_tick(saver_dt_ms)) {
+            ESP_LOGI(TAG, "screensaver asleep=%d page=%s", (int)nest_saver_active(),
+                     nest_page_name(nest_page_manager_get_page()));
+        }
+        if (nest_saver_active() != nest_ui_screensaver_active()) {
+            /* Temporary gate, not policy: nest_ui has sleep visuals for the dial
+             * only (its sleeping butterfly is part of the TIME face), so putting
+             * the UI to sleep on COSMOS/NATURE/MUSIC would enter "first touch
+             * only wakes" with nothing asleep on screen - a tap that does
+             * nothing, every five minutes. Until S5 gives every world the same
+             * sleeping butterfly, visually meaningless worlds stay awake. S1's
+             * RHYTHM exemption still holds in full in the arbiter above. */
+            if (!nest_saver_active()) {
+                nest_ui_set_screensaver(false);
+            } else if (nest_page_manager_get_page() == NEST_PAGE_TIME) {
+                nest_ui_set_screensaver(true);
+            }
         }
         /* Sampled far more often than the status refresh on purpose: the NO_MEM
          * abort lands ~3 s after power-up, so only a sub-second trace shows the
@@ -706,6 +855,11 @@ void app_main(void)
         if (page != s_last_page) {
             ESP_LOGI(TAG, "world %s -> %s", nest_page_name(s_last_page), nest_page_name(page));
             s_last_page = page;
+            /* S2: the world we left is forgotten and the one we entered starts
+             * from zero, so a five-minute stint cannot be spread across two
+             * worlds. Entering is also user activity, which the arbiter applies
+             * when it clears the outgoing pages timer. */
+            nest_saver_notify_page(page);
             if (page == NEST_PAGE_MUSIC) {
                 esp_err_t src_ret = NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_SD);
                 if (src_ret != ESP_OK) {

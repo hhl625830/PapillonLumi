@@ -27,29 +27,32 @@ typedef enum {
     NEST_PAGE_COUNT,
 } nest_page_t;
 
-/* Fully committed transition, i.e. 1.000. Kept here so the app layer can cap
- * the gesture progress it reports without inventing its own scale. */
-#define NEST_PAGE_PROGRESS_PERMILLE_FULL 1000
+typedef enum {
+    NEST_TRANSITION_PHASE_IDLE = 0,
+    NEST_TRANSITION_PHASE_DRAGGING,
+    NEST_TRANSITION_PHASE_SETTLING,
+    NEST_TRANSITION_PHASE_COMMITTED,
+    NEST_TRANSITION_PHASE_CANCELLED,
+} nest_transition_phase_t;
 
-/* Hand-off record between the gesture owner (app layer) and the page manager.
- *
- * Manual §10.3 requires a transition to carry progress / velocity /
- * interruption / reverse so it can be driven, cut short and reversed by the
- * finger. Batch B records all four. The transition itself is still committed
- * instantly (see nest_page_manager.c), so nothing here changes the paging
- * behaviour yet - the fields exist so the animation engine can consume them
- * without another migration.
- *
- * Ownership: `from` / `to` are filled by the page manager. The app layer only
- * fills the four gesture fields and leaves `from` / `to` untouched. */
+typedef enum {
+    NEST_TRANSITION_DIR_LEFT  = -1,
+    NEST_TRANSITION_DIR_NONE  = 0,
+    NEST_TRANSITION_DIR_RIGHT = 1,
+} nest_transition_direction_t;
+
 typedef struct {
-    nest_page_t from;
-    nest_page_t to;
-    int16_t     progress_permille;   /* -1000..1000 */
-    int16_t     velocity_px_s;
-    bool        interrupted;
-    bool        reversed;
+    nest_page_t from_page;
+    nest_page_t to_page;
+    nest_transition_direction_t direction;
+    int16_t progress_permille;   /* -1000..1000；符号跟随 direction */
+    int32_t velocity_px_s;       /* 带符号 px/s。原实现用 int16_t，慢速大位移会溢出 */
+    nest_transition_phase_t phase;
+    bool interruptible;
 } transition_context_t;
+
+#define NEST_PAGE_PROGRESS_PERMILLE_FULL 1000
+#define NEST_TRANSITION_REVERSE_BOUNDARY_PERMILLE 500
 
 #ifdef __cplusplus
 }

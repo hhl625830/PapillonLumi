@@ -1,0 +1,195 @@
+#include "nest_transition.h"
+
+#include <string.h>
+
+/* Cubic ease-out on a permille scale: e(t) = 1 - (1-t)^3. Integer only, so the
+ * host test and the firmware produce the same curve to the last permille. */
+static int32_t ease_out_permille(uint32_t elapsed_ms, uint32_t total_ms)
+{
+    if (total_ms == 0U) {
+        return NEST_PAGE_PROGRESS_PERMILLE_FULL;
+    }
+    if (elapsed_ms >= total_ms) {
+        return NEST_PAGE_PROGRESS_PERMILLE_FULL;
+    }
+
+    const int64_t remaining = (int64_t)(total_ms - elapsed_ms);
+    int64_t eased = remaining * remaining * remaining; /* (1-t)^3 * total^3 */
+    const int64_t total_cube = (int64_t)total_ms * total_ms * total_ms;
+    eased = (eased * NEST_PAGE_PROGRESS_PERMILLE_FULL + total_cube / 2) / total_cube;
+    return NEST_PAGE_PROGRESS_PERMILLE_FULL - (int32_t)eased;
+}
+
+static transition_context_t s_context;
+static bool s_active;
+static uint32_t s_elapsed_ms;
+static uint32_t s_cooldown_ms;
+
+void nest_transition_init(void)
+{
+    memset(&s_context, 0, sizeof(s_context));
+    s_context.phase = NEST_TRANSITION_PHASE_IDLE;
+    s_context.direction = NEST_TRANSITION_DIR_NONE;
+    s_active = false;
+    s_elapsed_ms = 0;
+    s_cooldown_ms = 0;
+}
+
+void nest_transition_begin(nest_page_t from, nest_page_t to,
+                           nest_transition_direction_t direction)
+{
+    s_context.from_page = from;
+    s_context.to_page = to;
+    s_context.direction = direction;
+    s_context.progress_permille = 0;
+    s_context.velocity_px_s = 0;
+    s_context.phase = NEST_TRANSITION_PHASE_SETTLING;
+    s_context.interruptible = true;
+    s_active = true;
+    s_elapsed_ms = 0;
+    s_cooldown_ms = 0;
+}
+
+bool nest_transition_tick(uint32_t dt_ms)
+{
+    if (s_cooldown_ms > 0U) {
+        s_cooldown_ms = dt_ms >= s_cooldown_ms ? 0U : s_cooldown_ms - dt_ms;
+    }
+
+    if (!s_active) {
+        return false;
+    }
+
+    s_elapsed_ms += dt_ms;
+    s_context.progress_permille =
+        (int16_t)ease_out_permille(s_elapsed_ms, NEST_TRANSITION_DURATION_MS);
+
+    if (s_elapsed_ms >= NEST_TRANSITION_DURATION_MS) {
+        s_context.progress_permille = NEST_PAGE_PROGRESS_PERMILLE_FULL;
+        s_context.phase = s_context.phase == NEST_TRANSITION_PHASE_CANCELLED
+                              ? NEST_TRANSITION_PHASE_CANCELLED
+                              : NEST_TRANSITION_PHASE_COMMITTED;
+        s_active = false;
+        s_cooldown_ms = NEST_TRANSITION_COOLDOWN_MS;
+        return false;
+    }
+    return true;
+}
+
+bool nest_transition_active(void)
+{
+    return s_active;
+}
+
+bool nest_transition_reverse(void)
+{
+    if (!s_active || !s_context.interruptible) {
+        return false;
+    }
+
+    /* T3: past the boundary a reverse means "carry on to the other side", not
+     * "go back to where I came from". */
+    const nest_page_t from = s_context.from_page;
+    s_context.from_page = s_context.to_page;
+    s_context.to_page = from;
+    s_context.direction = s_context.direction == NEST_TRANSITION_DIR_LEFT
+                              ? NEST_TRANSITION_DIR_RIGHT
+                              : NEST_TRANSITION_DIR_LEFT;
+    s_elapsed_ms = NEST_TRANSITION_DURATION_MS - s_elapsed_ms;
+    return true;
+}
+
+bool nest_transition_input_locked(void)
+{
+    /* T4: the whole SETTLING phase plus the 80 ms that follow. */
+    return s_active || s_cooldown_ms > 0U;
+}
+
+uint16_t nest_transition_weight(nest_page_t page)
+{
+    if (!s_active) {
+        return page == s_context.to_page ? NEST_PAGE_PROGRESS_PERMILLE_FULL : 0;
+    }
+    if (page == s_context.from_page) {
+        return (uint16_t)(NEST_PAGE_PROGRESS_PERMILLE_FULL -
+                          s_context.progress_permille);
+    }
+    if (page == s_context.to_page) {
+        return (uint16_t)s_context.progress_permille;
+    }
+    return 0;
+}
+
+int16_t nest_transition_progress_permille(void)
+{
+    return s_context.progress_permille;
+}
+
+const transition_context_t *nest_transition_context(void)
+{
+    return &s_context;
+}
+
+static int32_t clamp_i32(int32_t value, int32_t low, int32_t high)
+{
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+/* T6: leaving page shrinks to 0.96 and fades out over the first 60% of the
+ * transition; the entering page starts at 1.04 and lands on 1.0. */
+static int32_t span_progress(uint32_t start_ms, uint32_t span_ms)
+{
+    if (s_elapsed_ms <= start_ms) {
+        return 0;
+    }
+    const uint32_t done = s_elapsed_ms - start_ms;
+    if (done >= span_ms) {
+        return NEST_PAGE_PROGRESS_PERMILLE_FULL;
+    }
+    return (int32_t)(done * NEST_PAGE_PROGRESS_PERMILLE_FULL / span_ms);
+}
+
+uint16_t nest_transition_zoom_permille(nest_page_t page)
+{
+    if (!s_active) {
+        return NEST_PAGE_PROGRESS_PERMILLE_FULL;
+    }
+    if (page == s_context.from_page) {
+        const int32_t p = span_progress(0U, NEST_TRANSITION_EXIT_MS);
+        return (uint16_t)(NEST_PAGE_PROGRESS_PERMILLE_FULL -
+                          ((NEST_PAGE_PROGRESS_PERMILLE_FULL -
+                            NEST_TRANSITION_EXIT_ZOOM_PM) *
+                           p / NEST_PAGE_PROGRESS_PERMILLE_FULL));
+    }
+    if (page == s_context.to_page) {
+        const int32_t p = span_progress(NEST_TRANSITION_ENTRY_START_MS,
+                                        NEST_TRANSITION_EXIT_MS);
+        return (uint16_t)(NEST_TRANSITION_ENTRY_ZOOM_PM -
+                          ((NEST_TRANSITION_ENTRY_ZOOM_PM -
+                            NEST_PAGE_PROGRESS_PERMILLE_FULL) *
+                           p / NEST_PAGE_PROGRESS_PERMILLE_FULL));
+    }
+    return NEST_PAGE_PROGRESS_PERMILLE_FULL;
+}
+
+uint8_t nest_transition_opacity(nest_page_t page)
+{
+    if (!s_active) {
+        return page == s_context.to_page ? 255 : 0;
+    }
+    const int32_t opa_permille =
+        page == s_context.from_page
+            ? NEST_PAGE_PROGRESS_PERMILLE_FULL - span_progress(0U, NEST_TRANSITION_EXIT_MS)
+            : (page == s_context.to_page ? span_progress(NEST_TRANSITION_ENTRY_START_MS,
+                                                         NEST_TRANSITION_EXIT_MS)
+                                         : 0);
+    const int32_t clamped = clamp_i32(opa_permille, 0,
+                                      NEST_PAGE_PROGRESS_PERMILLE_FULL);
+    return (uint8_t)(clamped * 255 / NEST_PAGE_PROGRESS_PERMILLE_FULL);
+}

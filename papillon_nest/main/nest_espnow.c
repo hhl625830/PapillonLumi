@@ -131,6 +131,37 @@ static esp_err_t enqueue_frame(const uint8_t *payload, size_t payload_len)
     return ESP_OK;
 }
 
+static esp_err_t send_frame_once(const uint8_t *payload, size_t payload_len)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (payload == NULL || payload_len == 0U ||
+        payload_len > NEST_ESPNOW_MAX_PAYLOAD) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint8_t frame[NEST_ESPNOW_MAX_PAYLOAD + 3] = {0};
+    frame[0] = 0x50; /* 'P' */
+    frame[1] = 0x4e; /* 'N' */
+    frame[2] = NEST_ESPNOW_FRAME_VERSION;
+    memcpy(&frame[3], payload, payload_len);
+
+    esp_err_t ret = esp_now_send(s_broadcast_addr, frame, payload_len + 3U);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "continuous command 0x%02x failed: %s", payload[0],
+                 esp_err_to_name(ret));
+    }
+    return ret;
+}
+
+esp_err_t nest_espnow_send_command(const uint8_t *command, size_t command_len,
+                                   bool continuous)
+{
+    return continuous ? send_frame_once(command, command_len)
+                      : enqueue_frame(command, command_len);
+}
+
 esp_err_t nest_espnow_send_simple(nest_papillon_command_id_t id)
 {
     uint8_t payload[NEST_ESPNOW_MAX_PAYLOAD];
@@ -163,32 +194,16 @@ esp_err_t nest_espnow_send_color(uint8_t r, uint8_t g, uint8_t b)
 
 esp_err_t nest_espnow_send_music_energy(uint8_t energy)
 {
-    if (!s_ready) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
     uint8_t payload[NEST_ESPNOW_MAX_PAYLOAD];
     size_t len = nest_papillon_encode_music_energy(energy, payload, sizeof(payload));
     if (len == 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    uint8_t frame[NEST_ESPNOW_MAX_PAYLOAD + 3];
-    frame[0] = 0x50; /* 'P' */
-    frame[1] = 0x4e; /* 'N' */
-    frame[2] = NEST_ESPNOW_FRAME_VERSION;
-    memcpy(&frame[3], payload, len);
-
     /* Energy is a continuous, best-effort stream. It deliberately bypasses
-     * the burst queue (18 frames x 110 ms) which is sized for discrete
-     * commands; a full burst would delay the beat by ~2 s and drop most
-     * updates. A single frame is enough once the butterfly has parked on this
-     * channel (it parks after the MUSIC_MODE burst). */
-    esp_err_t ret = esp_now_send(s_broadcast_addr, frame, len + 3);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "music energy send failed: %s", esp_err_to_name(ret));
-    }
-    return ret;
+     * the burst queue (18 frames x 110 ms), which is sized for discrete
+     * commands and would delay the beat by about two seconds. */
+    return nest_espnow_send_command(payload, len, true);
 }
 
 esp_err_t nest_espnow_send_wave(void)

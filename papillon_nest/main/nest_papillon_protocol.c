@@ -102,6 +102,38 @@ size_t nest_papillon_encode_music_energy(uint8_t energy, uint8_t *out, size_t ou
     return 2;
 }
 
+/* T02-P0: effect document -> wire bytes. Pure function, no SDK dependency.
+ * Returns 0 for every "cannot encode" case so callers have a single failure
+ * branch; see the header for the layout contract. */
+size_t nest_butterfly_effect_encode(const nest_butterfly_effect_t *effect,
+                                    uint8_t *out, size_t cap)
+{
+    if (effect == NULL || out == NULL) {
+        return 0;
+    }
+    if (effect->payload_len > NEST_BUTTERFLY_EFFECT_PAYLOAD_MAX) {
+        return 0;
+    }
+
+    /* The enum is checked through an int so the range test cannot be folded
+     * away by the compiler's knowledge of the enumerator set. */
+    const int command_id = (int)effect->command_id;
+    if (command_id < 0 || command_id > 0xff) {
+        return 0;
+    }
+
+    const size_t needed = effect->payload_len + 1U;
+    if (cap < needed) {
+        return 0;
+    }
+
+    out[0] = (uint8_t)command_id;
+    if (effect->payload_len > 0U) {
+        memcpy(&out[1], effect->payload, effect->payload_len);
+    }
+    return needed;
+}
+
 static void write_i16_le(uint8_t *data, int16_t value)
 {
     data[0] = (uint8_t)((uint16_t)value & 0xffu);

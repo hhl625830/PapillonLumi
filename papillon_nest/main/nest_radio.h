@@ -5,6 +5,7 @@
 
 #include "esp_err.h"
 #include "nest_papillon_protocol.h"
+#include "nest_response.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,11 +19,16 @@ extern "C" {
 bool nest_radio_broadcast_ready(void);
 bool nest_radio_current_ready(void);
 esp_err_t nest_radio_request_current_status(void);
-esp_err_t nest_radio_send_current_simple(nest_papillon_command_id_t id);
-esp_err_t nest_radio_send_current_brightness(uint8_t brightness);
-esp_err_t nest_radio_send_current_color(uint8_t r, uint8_t g, uint8_t b);
-esp_err_t nest_radio_broadcast_simple(nest_papillon_command_id_t id);
-esp_err_t nest_radio_broadcast_music_energy(uint8_t energy);
+
+/* Send one protocol-level effect through the transport selected by group mode:
+ * SOLO uses BLE unicast, everything else uses ESP-NOW broadcast. Routing is
+ * binary - the radio never reads the 1/2/3+ count semantics. */
+esp_err_t nest_radio_send_effect(const nest_butterfly_effect_t *effect,
+                                 butterfly_group_mode_t mode);
+
+/* Current group mode as seen by the transport layer, for callers that are not a
+ * world (UI light controls) and therefore have no response of their own. */
+butterfly_group_mode_t nest_radio_group_mode(void);
 
 #ifdef __cplusplus
 }

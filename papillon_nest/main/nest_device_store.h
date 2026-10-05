@@ -10,7 +10,11 @@ extern "C" {
 #endif
 
 #ifndef CONFIG_PAPILLON_NEST_MAX_DEVICES
-#define CONFIG_PAPILLON_NEST_MAX_DEVICES 3
+#define CONFIG_PAPILLON_NEST_MAX_DEVICES 9
+#endif
+
+#if CONFIG_PAPILLON_NEST_MAX_DEVICES < 1 || CONFIG_PAPILLON_NEST_MAX_DEVICES > 9
+#error "CONFIG_PAPILLON_NEST_MAX_DEVICES must be in the range 1..9"
 #endif
 
 /* Transport-independent device address (G-B).

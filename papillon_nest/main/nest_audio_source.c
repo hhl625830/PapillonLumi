@@ -176,6 +176,19 @@ bool nest_audio_source_is_granted(nest_audio_source_t source)
     return nest_audio_source_current() == source;
 }
 
+bool nest_audio_source_is_available(nest_audio_source_t source)
+{
+    switch (source) {
+    case NEST_AUDIO_SOURCE_OFF:
+        return true;
+    case NEST_AUDIO_SOURCE_SD:
+        return s_ready;
+    case NEST_AUDIO_SOURCE_MIC:
+    default:
+        return false;
+    }
+}
+
 const char *nest_audio_source_name(nest_audio_source_t source)
 {
     switch (source) {
