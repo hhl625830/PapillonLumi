@@ -70,6 +70,14 @@ papillon_nest/docs/ESP32-S3-Touch-LCD-1*/
 # Local asset/document backups dropped by tooling or earlier sessions.
 papillon_nest/docs/back/
 
+# Read-only history archive, kept on disk but deliberately outside version
+# control. papillon_nest/AGENTS.md already treats docs/ARCHIVE/** as read-only -
+# "禁止据此新增或恢复功能". Nobody checks out the repo to read V1.8.5 design
+# decks, and they carry 1.5 MB of docx/pptx that every clone would otherwise
+# pay for. The files stay in the working tree and remain in history.
+# Anchored on the leaf path so a rename of the parent tree cannot resurrect it.
+**/docs/ARCHIVE/
+
 # Hardware vendor libraries and 3D/mechanical assets are archived outside Git.
 # Anchored on the leaf names, not on the top-level directory: these rules were
 # written as papillon_hardware/... and silently stopped matching when that tree
