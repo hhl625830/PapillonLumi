@@ -26,8 +26,23 @@
 extern "C" {
 #endif
 
-/* S2: five minutes of stillness. */
-#define NEST_SAVER_IDLE_MS (5u * 60u * 1000u)
+/* S2: five minutes of stillness (V3.0 manual §10.7 S2).
+ *
+ * Tunable ONLY via CONFIG_PAPILLON_NEST_SAVER_IDLE_MS, because bench runs
+ * cannot afford five minutes of stillness per case while hard-editing this
+ * constant is exactly how a test value ships to production. The product number
+ * itself stays in sync with the manual; see Kconfig.projbuild for how to dial
+ * it down locally.
+ *
+ * The fallback must equal the Kconfig default: every host test builds without a
+ * generated sdkconfig header and asserts the five-minute figure (200 s awake,
+ * 301 s asleep, elapsed 200000 ms). Let the two drift and the firmware and its
+ * tests silently disagree about what "idle" means.
+ */
+#ifndef CONFIG_PAPILLON_NEST_SAVER_IDLE_MS
+#define CONFIG_PAPILLON_NEST_SAVER_IDLE_MS (5u * 60u * 1000u)
+#endif
+#define NEST_SAVER_IDLE_MS ((uint32_t)(CONFIG_PAPILLON_NEST_SAVER_IDLE_MS))
 
 void nest_saver_init(void);
 

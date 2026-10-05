@@ -53,6 +53,28 @@ menu "Papillon Nest Configuration"
         default 100 if PAPILLON_NEST_I2C_MAIN_FREQ_100K
         default 400 if PAPILLON_NEST_I2C_MAIN_FREQ_400K
 
+    config PAPILLON_NEST_SAVER_IDLE_MS
+        int "Screensaver idle timeout in milliseconds"
+        default 300000
+        range 1000 3600000
+        help
+          §10.7 S2 的产品默认值是 300000（5 分钟）。改小即偏离 FROZEN 手册
+          定义的产品行为，所以这里只作为**临时调节**的方式存在，而不是
+          让人脱离手册去重新定义它。
+
+          真机验证时每轮罚站 5 分钟不现实（S1/S2 要逐页验 4 个世界 +
+          RHYTHM 豁免），可以临时设成 60000：
+
+              idf.py menuconfig   # Papillon Nest Configuration
+
+          也可以直接改本地 sdkconfig（该文件已被 gitignore，不会入账）。
+
+          ⚠ 不要把这个值写进 sdkconfig.defaults —— 它是被跟踪的文件，
+          写进去等于把测试值提交成产品出厂默认值。
+
+          ⚠ 也要注意：删除 sdkconfig 后重新构建会从 sdkconfig.defaults
+          重新生成，临时值会丢失回到 300000。这是有意为之。
+
     config PAPILLON_NEST_MIC_PROBE
         bool "Run the one-shot microphone hardware probe at boot (STEP 05 T01)"
         default y

@@ -119,4 +119,51 @@ if (!nest_saver_active()) {
 3. **唤醒链路**：睡着后首次触摸应稳定唤醒且**不被重复吞掉**——这是本次特意加固的路径，需要真机确认没有「叫不醒」或「点一下没反应」；
 4. 主任务栈余量：主循环只新增一个 `uint32_t` 栈变量，量级可忽略，但仍需按 `AGENTS.md` §12 在串口核一次 `uxTaskGetStackHighWaterMark`。
 
+---
+
+## 6. 测试期的超时调节：`CONFIG_PAPILLON_NEST_SAVER_IDLE_MS`
+
+上面 V-19 要「每页静置 5 min」，加上 V-20 的切页、第 3 条的唤醒链路，一轮手动验证的罚站时间不可接受。所以 §5 的 S2 超时值做成了可配置项，**默认仍是产品定义**：
+
+| 项 | 值 | 位置 |
+|---|---|---|
+| 产品默认 | `300000`（5 min，§10.7 S2） | `main/Kconfig.projbuild` `PAPILLON_NEST_SAVER_IDLE_MS` 的 `default` |
+| 宿主测试兜底 | `(5u * 60u * 1000u)` | `main/nest_saver.h` 的 `#ifndef` 分支 |
+
+两者**必须一致**。宿主测试的编译不带 `sdkconfig.h`，走的是 `nest_saver.h` 的 fallback；而它的断言写死了产品值（200 s 未睡 / 301 s 已睡 / elapsed 200000 ms）。一旦 Kconfig default 改了而 fallback 没跟上，固件和它的测试就会对「idle 多久算 idle」产生静默分歧——测试全绿，产品行为已经变了。
+
+### 为什么不直接把 `#define` 改成 1 分钟
+
+5 min 是 FROZEN 手册定的产品数字，不是实现细节。硬改常量是最容易把测试值提交进出厂固件的做法：一个 `-28` 行的 diff 混在几批改动里，review 时看不出那是必须改回去的临时值。走 Kconfig 后，临时值只落在被 gitignore 的 `sdkconfig` 里，物理上进不了仓库。
+
+### 怎么用
+
+```
+idf.py menuconfig     # Papillon Nest Configuration → Screensaver idle timeout
+```
+
+或直接改本地 `sdkconfig`（已被 `.gitignore` 忽略），然后照常 `bash scripts/build_v6_0_2.sh`。
+
+两个注意点：
+
+- **不要写进 `sdkconfig.defaults`**——那是被跟踪的文件，写进去等于把测试值提为出厂默认。
+- 删掉 `sdkconfig` 重新构建会从 `sdkconfig.defaults` 重新生成，临时值丢失回到 300000。**这是有意为之**，不是 bug。
+
+### 该项的验证方式
+
+不是「编过了就算」，而是反向注入：
+
+```
+# A) 走 fallback 5 min —— 应 PASS
+cc -std=c11 -Wall -Wextra -Werror -O2 -I main \
+   scripts/test_nest_saver.c main/nest_saver.c -o /tmp/saver_default
+#   27 checks, 0 failures  PASS
+
+# B) 强行注入 60 s —— 应 FAIL，且饱和值必须是 60000
+cc ... -DCONFIG_PAPILLON_NEST_SAVER_IDLE_MS=60000 ...
+#   FAIL: 200 s is not yet idle
+#   FAIL: TIME counted 200 s (got 60000, want 200000)
+```
+
+B 的失败正是我们要的结果：它证明 Kconfig 值真的被 `nest_saver.h` 的宏转发采信并改变了行为，而不是只加了个写了没人看的选项。`got 60000` 同时说明 `nest_saver.c` 的饱和逻辑也换用了新阈值。以上 A / B 两条命令本次均实测跑过，不是推论。
 **后续顺序**（每项单独 commit）：转场引擎 `nest_transition` 接线（V-15…V-18）→ 启动自检 `nest_selftest` 接线（V-23）→ UI 侧 S5 统一睡眠彩蝶（解除 3.3 闸门）。
