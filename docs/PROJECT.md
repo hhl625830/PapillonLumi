@@ -57,19 +57,27 @@ PapillonLumi/
 
 ## 3. 已阅读资料
 
-硬件资料：
+硬件资料——**仓库内已归档**（`git ls-files papillon_board/wing_hardware` 可查到）：
 
-- `papillon_board/wing_hardware/SCH/PAPILLON_C3_WS2812_FPC.DSN`
-- `papillon_board/wing_hardware/SCH/PAPILLON_C3_WS2812_FPC.pdf`
-- `papillon_board/wing_hardware/SCH/PAPILLON_C3_WS2812_FPC.png`
-- `papillon_board/wing_hardware/SCH/allegro/pstchip.dat`
-- `papillon_board/wing_hardware/SCH/allegro/pstxprt.dat`
-- `papillon_board/wing_hardware/SCH/allegro/pstxnet.dat`
-- `papillon_board/wing_hardware/PCB/papillon.brd`
-- `papillon_board/wing_hardware/PCB/papillonv100.brd`
-- `papillon_board/wing_hardware/Mechaniacl/P1-1.dxf`
-- `Documents/Datasheet/` 下的主要 datasheet
-- `papillon_board/wing_hardware/Library/` 和 `papillon_board/wing_hardware/PCB/lib/` 下的器件库与封装资料
+- `papillon_board/wing_hardware/SCH/PAPILLON_C3_WS2812_FPC.DSN` —— 原理图源
+- `papillon_board/wing_hardware/PCB/papillonv100.brd` —— 当前布局
+- `papillon_board/wing_hardware/BOM/PAPILLON_C3_WS2812_FPC_BOM.xlsx`、`Papillon_c3_fpc_v1gerbers260727.zip`
+- `papillon_board/wing_hardware/BOM/SchematicBOMReview-2026-07-13.md`（及 `-1200` 版）—— 原理图/BOM 评审
+- `papillon_board/wing_hardware/Datasheet/` —— WS2812B/C、ESP32-C3、HDC1080 四份规格书
+
+硬件资料——**未入库**（只在本地或厂商渠道，clone 本仓库拿不到）：
+
+- `SCH/PAPILLON_C3_WS2812_FPC.pdf`、`.png` —— 原理图导出图
+- `SCH/allegro/pstchip.dat`、`pstxprt.dat`、`pstxnet.dat` —— Allegro 导出网表，**§5.1 的位号结论正是依据它们**
+- `SCH/papillon_c3_ws2812_fpc.opj` —— OrCAD 工程
+- `PCB/papillon.brd` —— 旧版布局
+- `Mechanical/` —— 机械图（原拼写 `Mechaniacl/`，2026-10-05 修正）
+- `Library/`、`PCB/lib/` —— 器件库与封装
+- `Documents/Datasheet/`
+
+> ⚠️ **§5.1 无法在本仓库内自证**：那张表的位号取自 `SCH/allegro/pst*.dat`，而该文件从未入库，
+> 仓库和磁盘上都找不到。要让结论可复核，需把 Allegro 导出的网表归档进
+> `papillon_board/wing_hardware/SCH/allegro/`。
 
 固件资料：
 
@@ -101,7 +109,7 @@ PapillonLumi/
 
 ### 5.1 当前网表 BOM 摘要
 
-依据：`papillon_board/wing_hardware/SCH/allegro/pstxprt.dat` 和 `papillon_board/wing_hardware/SCH/allegro/pstchip.dat`。
+依据：`SCH/allegro/pstxprt.dat` 和 `pstchip.dat`（⚠️ 二者未入库，见 §3，本表暂无法在仓库内复核）。
 
 | 类别 | 位号 | 数量 | 规格 |
 | --- | --- | ---: | --- |
@@ -114,9 +122,9 @@ PapillonLumi/
 | 天线 | E1 | 1 | `ANT-245-CHP-T` |
 | 40 MHz 时钟 | Y1 | 1 | 网表为 `TX22ED-12010S-40000-X-R`，Excel BOM 备注替代料 `XL3EL89CMI-111YLC-40M` |
 | BOOT/RESET 按键 | S1-S2 | 2 | `TS-1088-AR02016` |
-| 电阻/电容/电感 | R/C/L | 58 | 详见 `papillon_board/wing_hardware/BOM/current_netlist_bom.md` |
+| 电阻/电容/电感 | R/C/L | 58 | 位号明细见 `papillon_board/wing_hardware/BOM/SchematicBOMReview-2026-07-13.md` |
 
-当前 BOM/位号检查已整理到 `papillon_board/wing_hardware/BOM/current_netlist_bom.md`。
+当前 BOM/位号检查已整理到 `papillon_board/wing_hardware/BOM/SchematicBOMReview-2026-07-13.md`（早期引用的 `BOM/current_netlist_bom.md` 从未入库，已由该评审取代）。
 
 ### 5.2 当前网表连接关系
 
