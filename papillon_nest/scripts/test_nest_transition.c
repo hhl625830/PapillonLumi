@@ -184,24 +184,111 @@ static void test_transition_crossfade_weights(void)
 static void test_transition_reverse_boundary(void)
 {
     printf("test_transition_reverse_boundary\n");
+
+    /* T3's window is the first half of the run, counted on *elapsed* time.
+     * ease-out is front-loaded and crosses half its travel 54 ms in, and
+     * nest_gesture only emits a step on release - a boundary drawn on eased
+     * progress would leave a window no reverse gesture could arrive inside. */
     nest_transition_init();
     nest_transition_begin(NEST_PAGE_MUSIC, NEST_PAGE_RHYTHM, NEST_TRANSITION_DIR_LEFT);
+    (void)nest_transition_tick(NEST_TRANSITION_DURATION_MS / 2); /* right on the mark */
 
-    (void)nest_transition_tick(130); /* comfortably past 0.5 */
-    CHECK(nest_transition_progress_permille() > NEST_TRANSITION_REVERSE_BOUNDARY_PERMILLE,
-          "past the reverse boundary");
-    CHECK(nest_transition_reverse(), "T3: reverse is accepted while interruptible");
-    CHECK(nest_transition_context()->from_page == NEST_PAGE_RHYTHM,
-          "T3: past the boundary the swap flips target and origin");
-    CHECK(nest_transition_context()->to_page == NEST_PAGE_MUSIC, "target is the old page");
+    CHECK(!nest_transition_reverse(),
+          "T3: at the half-way mark the switch has committed and cannot be cancelled");
+    CHECK(nest_transition_context()->from_page == NEST_PAGE_MUSIC,
+          "a refused cancel moves nothing");
+    CHECK(nest_transition_context()->to_page == NEST_PAGE_RHYTHM, "target is unchanged");
 
     while (nest_transition_active()) {
         (void)nest_transition_tick(20);
     }
-    CHECK(nest_transition_weight(NEST_PAGE_MUSIC) == 1000, "reversed back to MUSIC");
+    CHECK(nest_transition_context()->phase == NEST_TRANSITION_PHASE_COMMITTED,
+          "the switch ran to completion");
+    CHECK(nest_transition_weight(NEST_PAGE_RHYTHM) == 1000, "arrived at RHYTHM");
+
+    /* Inside the window the cancel is accepted, and it unwinds rather than
+     * restarting the run in the other direction. */
+    nest_transition_init();
+    nest_transition_begin(NEST_PAGE_MUSIC, NEST_PAGE_RHYTHM, NEST_TRANSITION_DIR_LEFT);
+    (void)nest_transition_tick(40);
+
+    const uint16_t weight_before = nest_transition_weight(NEST_PAGE_MUSIC);
+    const uint16_t zoom_before = nest_transition_zoom_permille(NEST_PAGE_MUSIC);
+    const uint8_t opacity_before = nest_transition_opacity(NEST_PAGE_MUSIC);
+
+    CHECK(nest_transition_reverse(), "T3: accepted inside the window");
+    CHECK(nest_transition_context()->from_page == NEST_PAGE_MUSIC,
+          "T3: the cancel does not swap origin and target");
+    CHECK(nest_transition_context()->to_page == NEST_PAGE_RHYTHM,
+          "the target keeps its role");
+    CHECK(nest_transition_context()->phase == NEST_TRANSITION_PHASE_CANCELLED,
+          "T3: the cancel is recorded as CANCELLED");
+
+    /* Continuity is the whole point of unwinding: the frame after the cancel has
+     * to look like the frame before it. Swapping the roles, or mirroring the
+     * elapsed value, jumps both animated values to the far end of the curve. */
+    CHECK(nest_transition_weight(NEST_PAGE_MUSIC) == weight_before,
+          "T3: weight is continuous across the cancel (%u -> %u)", weight_before,
+          nest_transition_weight(NEST_PAGE_MUSIC));
+    CHECK(nest_transition_zoom_permille(NEST_PAGE_MUSIC) == zoom_before,
+          "zoom is continuous across the cancel (%u -> %u)", zoom_before,
+          nest_transition_zoom_permille(NEST_PAGE_MUSIC));
+    CHECK(nest_transition_opacity(NEST_PAGE_MUSIC) == opacity_before,
+          "opacity is continuous across the cancel (%u -> %u)", opacity_before,
+          nest_transition_opacity(NEST_PAGE_MUSIC));
+
+    (void)nest_transition_tick(1);
+    CHECK(nest_transition_weight(NEST_PAGE_MUSIC) > weight_before,
+          "the rewind moves towards the origin page");
+
+    /* Unwinding an unwind would only re-run the switch being undone. */
+    CHECK(!nest_transition_reverse(), "T3: no reverse while the rewind runs");
+
+    uint32_t steps = 0;
+    while (nest_transition_active() && steps < 100u) {
+        (void)nest_transition_tick(20);
+        ++steps;
+    }
+    CHECK(steps == 2u, "the rewind takes as long as the run it undoes (%u ticks)", steps);
+    CHECK(nest_transition_weight(NEST_PAGE_MUSIC) == 1000, "cancelled back to MUSIC");
+    CHECK(nest_transition_weight(NEST_PAGE_RHYTHM) == 0, "RHYTHM goes silent again");
+    CHECK(nest_transition_input_locked(), "a cancel earns the same 80 ms cooldown");
 
     /* A finished transition cannot be reversed any more. */
     CHECK(!nest_transition_reverse(), "no reverse after the clock ended");
+}
+
+static void test_manager_cancel(void)
+{
+    printf("test_manager_cancel\n");
+
+    /* The page manager owns world switching, so cancelling has to go through it:
+     * app_main only reports the gesture. With the clock now armed outside the
+     * platform guard this drives the real path, not a hand-built one. */
+    nest_transition_init();
+    nest_page_manager_init();
+    CHECK(nest_page_manager_request_next_ex(1, NULL), "step forward was rejected");
+    CHECK(nest_page_manager_get_page() == NEST_PAGE_COSMOS, "now on COSMOS (%d)",
+          (int)nest_page_manager_get_page());
+    CHECK(nest_transition_active(), "the step armed the clock");
+
+    (void)nest_transition_tick(40);
+    CHECK(nest_page_manager_reverse(), "T3: the manager cancels the switch");
+    CHECK(nest_page_manager_get_page() == NEST_PAGE_TIME,
+          "T3: the app reports the origin page again (%d)",
+          (int)nest_page_manager_get_page());
+    CHECK(nest_page_manager_context()->phase == NEST_TRANSITION_PHASE_CANCELLED,
+          "T3: the manager's own record says CANCELLED");
+
+    while (nest_transition_active()) {
+        (void)nest_transition_tick(20);
+    }
+    CHECK(nest_page_manager_get_page() == NEST_PAGE_TIME, "still on TIME after the rewind");
+    CHECK(nest_transition_weight(NEST_PAGE_TIME) == 1000, "TIME is the resting page");
+
+    /* Past the window there is nothing to cancel, and the page must not move. */
+    CHECK(!nest_page_manager_reverse(), "no cancel when nothing is running");
+    CHECK(nest_page_manager_get_page() == NEST_PAGE_TIME, "a refused cancel moves nothing");
 }
 
 static void test_transition_visual(void)
@@ -210,18 +297,22 @@ static void test_transition_visual(void)
     nest_transition_init();
     nest_transition_begin(NEST_PAGE_TIME, NEST_PAGE_NATURE, NEST_TRANSITION_DIR_RIGHT);
 
-    /* T6: leaving shrinks to 0.96 and fades out, entering starts at 1.04 and
-     * lands on 1.0, with roughly 40% overlap. */
+    /* T6: both pages stay opaque; the outgoing and incoming pages only change
+     * scale. Keeping the incoming page opaque avoids blending two scenes into
+     * the transient ghost reported during real page changes. */
     const uint16_t entry_zoom_start = nest_transition_zoom_permille(NEST_PAGE_NATURE);
     CHECK(entry_zoom_start == NEST_TRANSITION_ENTRY_ZOOM_PM,
           "entering page starts at 1.04 (%u)", entry_zoom_start);
-    CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 0, "entering page starts transparent");
+    CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 255, "entering page starts fully opaque");
     CHECK(nest_transition_opacity(NEST_PAGE_TIME) == 255, "leaving page starts opaque");
 
+    /* Both pages stay opaque in the middle too; only their zoom changes. */
     (void)nest_transition_tick(80);
     const uint16_t exit_zoom = nest_transition_zoom_permille(NEST_PAGE_TIME);
     CHECK(exit_zoom < 1000 && exit_zoom >= NEST_TRANSITION_EXIT_ZOOM_PM,
           "leaving page is shrinking (%u)", exit_zoom);
+    CHECK(nest_transition_opacity(NEST_PAGE_TIME) == 255, "leaving page stays opaque through the transition");
+    CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 255, "entering page stays opaque at 80 ms");
 
     uint32_t guard = 0;
     while (nest_transition_active() && guard < 100u) {
@@ -230,7 +321,19 @@ static void test_transition_visual(void)
     }
     CHECK(nest_transition_zoom_permille(NEST_PAGE_NATURE) == 1000, "entering page lands on 1.0");
     CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 255, "entering page ends opaque");
-    CHECK(nest_transition_opacity(NEST_PAGE_TIME) == 0, "leaving page ends transparent");
+    /* The clock has stopped, so this is the idle state naming its owner: the
+     * leaving page is hidden and reset to opaque by
+     * nest_ui_apply_transition()'s trailing frame. */
+    CHECK(nest_transition_opacity(NEST_PAGE_TIME) == 0, "once the clock stops only the arriving page owns the frame");
+
+    /* A second run, sampled near the end, verifies opacity remains stable for
+     * the full transition duration. */
+    nest_transition_init();
+    nest_transition_begin(NEST_PAGE_TIME, NEST_PAGE_NATURE, NEST_TRANSITION_DIR_RIGHT);
+    (void)nest_transition_tick(240);
+    CHECK(nest_transition_active(), "still running at 240 ms");
+    CHECK(nest_transition_opacity(NEST_PAGE_TIME) == 255, "leaving page stays opaque at 240 ms");
+    CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 255, "entering page stays opaque at 240 ms");
 }
 
 int main(void)
@@ -242,6 +345,7 @@ int main(void)
     test_transition_duration_and_phase();
     test_transition_crossfade_weights();
     test_transition_reverse_boundary();
+    test_manager_cancel();
     test_transition_visual();
 
     printf("\n%d checks, %d failures\n", s_checks, s_failures);

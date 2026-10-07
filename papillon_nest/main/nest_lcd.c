@@ -70,24 +70,19 @@
  * 20 lines gives back 28.8 KB.
  *
  * The cost is real: a full 360x360 refresh is 18 flushes instead of 9 and each
- * one waits for on_color_trans_done. Watch the "lvgl diag: flush_ready=+N"
- * counter - it should roughly double (was ~598 per 5 s at 40 lines). Far below
- * double means SPI turnaround has become the bottleneck and this must go up. */
+ * one waits for on_color_trans_done. */
 #define NEST_LVGL_DRAW_BUF_LINES 20
 #define NEST_LVGL_TICK_PERIOD_MS 2
 #define NEST_LVGL_TASK_MAX_DELAY_MS 500
 #define NEST_LVGL_TASK_MIN_DELAY_MS (1000 / CONFIG_FREERTOS_HZ)
-#define NEST_LVGL_TASK_STACK_SIZE (6 * 1024)
+/* 6 -> 10 KiB: the LVGL task also runs the worlds' draw events, and MUSIC's
+ * full-screen spectrum draws its bars through a deep call chain (draw event ->
+ * lv_draw_triangle -> mask + blend) that took the high-water mark to 540 bytes
+ * free of 6 KiB - close enough to overflow that any deeper artwork would crash.
+ * 10 KiB is the headroom the draw path actually needs; the 4 KiB costs little
+ * against the draw buffers this file already shrank to give back 28.8 KiB. */
+#define NEST_LVGL_TASK_STACK_SIZE (10 * 1024)
 #define NEST_LVGL_TASK_PRIORITY 2
-/* Boot diagnostics. `lv_timer_handler()` normally returns in a few ms; a long
- * run means it is stuck in `wait_for_flushing()` (spins on `disp->flushing`) or
- * the software renderer is the bottleneck. Both look identical from the outside
- * - "nothing on screen" - so they get separate counters: one counts how long
- * the handler ran, the other counts how many times `on_color_trans_done`
- * actually fired. */
-#define NEST_LVGL_TASK_SLOW_HANDLER_US (200 * 1000)
-#define NEST_LVGL_TASK_DIAG_PERIOD_US (5 * 1000 * 1000)
-
 #define LCD_OPCODE_READ_CMD (0x0BULL)
 
 static const char *TAG = "nest_lcd";
@@ -101,7 +96,6 @@ static lv_display_t *s_display;
  * esp_lvgl_port uses a recursive mutex for exactly the same reason. */
 static SemaphoreHandle_t s_lvgl_lock;
 static bool s_ready;
-static volatile uint32_t s_flush_ready_cnt;
 
 static const st77916_lcd_init_cmd_t s_vendor_init_new[] = {
     {0xF0, (uint8_t[]){0x28}, 1, 0},
@@ -464,9 +458,6 @@ static bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_
     (void)panel_io;
     (void)edata;
     lv_display_t *display = (lv_display_t *)user_ctx;
-    /* Runs in the SPI ISR, so no logging here - just count. Aligned 32-bit
-     * write, atomic on Xtensa. */
-    s_flush_ready_cnt++;
     lv_display_flush_ready(display);
     return false;
 }
@@ -492,60 +483,10 @@ static void lvgl_task(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG, "LVGL task started");
-    int64_t diag_last_us = esp_timer_get_time();
-    uint32_t diag_flush_last = s_flush_ready_cnt;
-    /* Splits a frame into the two halves that need different fixes: `handler`
-     * is render + waiting on the SPI flush, `loop` is the whole cycle including
-     * whatever else gets scheduled in between. handler ~= loop means the panel
-     * is the bottleneck; handler << loop means the LVGL task is being preempted
-     * and no drawing optimisation will help. */
-    uint32_t diag_runs = 0;
-    uint64_t diag_handler_us_total = 0;
-    int64_t diag_handler_max_us = 0;
-    int64_t diag_loop_last_us = esp_timer_get_time();
-    int64_t diag_loop_max_us = 0;
     while (true) {
-        int64_t loop_start_us = esp_timer_get_time();
-        int64_t loop_delta_us = loop_start_us - diag_loop_last_us;
-        diag_loop_last_us = loop_start_us;
-        if (loop_delta_us > diag_loop_max_us) {
-            diag_loop_max_us = loop_delta_us;
-        }
         xSemaphoreTakeRecursive(s_lvgl_lock, portMAX_DELAY);
-        int64_t handler_start_us = esp_timer_get_time();
         uint32_t wait_ms = lv_timer_handler();
-        int64_t handler_us = esp_timer_get_time() - handler_start_us;
         xSemaphoreGiveRecursive(s_lvgl_lock);
-        diag_runs++;
-        diag_handler_us_total += (uint64_t)handler_us;
-        if (handler_us > diag_handler_max_us) {
-            diag_handler_max_us = handler_us;
-        }
-
-        /* A stuck `while(disp->flushing)` pins the LVGL task and, because it
-         * still owns the recursive mutex, makes every later nest_lcd_lock()
-         * fail - which silently kills nest_ui_init()/nest_ui_show_boot(). */
-        if (handler_us > NEST_LVGL_TASK_SLOW_HANDLER_US) {
-            ESP_LOGW(TAG, "lv_timer_handler blocked %lld ms (flush_ready=%lu)", (long long)(handler_us / 1000),
-                     (unsigned long)s_flush_ready_cnt);
-        }
-
-        int64_t now_us = esp_timer_get_time();
-        if (now_us - diag_last_us >= NEST_LVGL_TASK_DIAG_PERIOD_US) {
-            ESP_LOGI(TAG,
-                     "lvgl diag: stack_free=%lu flush_ready=+%lu runs=%lu handler_avg=%llums "
-                     "handler_max=%llums loop_max=%lldms",
-                     (unsigned long)uxTaskGetStackHighWaterMark(NULL),
-                     (unsigned long)(s_flush_ready_cnt - diag_flush_last), (unsigned long)diag_runs,
-                     (unsigned long long)(diag_runs ? diag_handler_us_total / diag_runs / 1000 : 0),
-                     (unsigned long long)(diag_handler_max_us / 1000), (long long)(diag_loop_max_us / 1000));
-            diag_last_us = now_us;
-            diag_flush_last = s_flush_ready_cnt;
-            diag_runs = 0;
-            diag_handler_us_total = 0;
-            diag_handler_max_us = 0;
-            diag_loop_max_us = 0;
-        }
 
         wait_ms = MAX(wait_ms, NEST_LVGL_TASK_MIN_DELAY_MS);
         wait_ms = MIN(wait_ms, NEST_LVGL_TASK_MAX_DELAY_MS);

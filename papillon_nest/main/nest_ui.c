@@ -667,6 +667,14 @@ static void set_obj_transform(lv_obj_t *obj, int32_t angle, int32_t zoom)
     lv_obj_set_style_transform_zoom(obj, zoom, 0);
 }
 
+/* The colour the screen is painted, and the colour every world sits on.
+ *
+ * The two have to be the same, because the leaving page shrinks to 0.96 while
+ * the arriving one dissolves over it (T6), and the 7 px it uncovers at the four
+ * cardinal points is this colour - not the page's own. Any difference between
+ * them shows up as a rim chasing the edge of the panel for 260 ms. */
+#define NEST_UI_WORLD_BG_COLOR 0x04060A
+
 static lv_obj_t *make_fullscreen_panel(lv_obj_t *parent)
 {
     lv_obj_t *obj = lv_obj_create(parent);
@@ -674,7 +682,7 @@ static lv_obj_t *make_fullscreen_panel(lv_obj_t *parent)
     lv_obj_set_pos(obj, 0, 0);
     lv_obj_set_size(obj, NEST_LCD_H_RES, NEST_LCD_V_RES);
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(0x04060A), 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(NEST_UI_WORLD_BG_COLOR), 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
     return obj;
 }
@@ -703,6 +711,56 @@ static lv_obj_t *make_line(lv_obj_t *parent, uint32_t color_hex, int32_t width)
     lv_obj_set_style_line_rounded(line, true, 0);
     lv_obj_clear_flag(line, LV_OBJ_FLAG_SCROLLABLE);
     return line;
+}
+
+/* The dial centre, in page coordinates. */
+#define NEST_UI_CLOCK_CENTER_PX 180
+
+/* Hand lengths, in px. Only the second hand has a tail, so that it reads as
+ * passing through the centre rather than starting at it. */
+#define NEST_UI_CLOCK_HAND_HOUR_PX 82
+#define NEST_UI_CLOCK_HAND_MINUTE_PX 120
+#define NEST_UI_CLOCK_HAND_SECOND_PX 150
+#define NEST_UI_CLOCK_TAIL_SECOND_PX 20
+
+/* 1.0 degree, in tenths: a move smaller than this cannot be seen, so paying to
+ * repaint it buys nothing. */
+#define NEST_UI_CLOCK_HAND_MIN_STEP_TENTHS 10
+
+/* A hand is a line that reaches `reach` px from the centre.
+ *
+ * The obvious build - one lv_line sized to the whole dial with its points set to
+ * the current hour - is what this replaced, and its cost is easy to miss:
+ * lv_line_set_points() invalidates the OBJECT, not the line, so each of the three
+ * hands marked the entire 360x360 panel dirty. Twice a second that came to a
+ * full-screen repaint of ~250 ms, twice a second, forever, on every page - the
+ * page timer that drives it does not care which world is showing.
+ *
+ * The box is now only as large as the arc this hand can sweep, which is the
+ * smallest a redrawn line can be: the points stay in page-relative form, so the
+ * object has to cover the whole circle the hand describes. Its centre is the
+ * dial centre.
+ *
+ * Rotating a small object with transform_rotation was tried first and is worse -
+ * measured at flush_ready 658/5 s against 180/5 s for the original - because
+ * LVGL renders a transformed object through an intermediate layer. */
+static lv_obj_t *make_hand(lv_obj_t *parent, uint32_t color_hex, int32_t width,
+                           int32_t reach, lv_point_precise_t *points)
+{
+    lv_obj_t *hand = lv_line_create(parent);
+    lv_obj_set_size(hand, reach * 2, reach * 2);
+    lv_obj_set_pos(hand, NEST_UI_CLOCK_CENTER_PX - reach,
+                   NEST_UI_CLOCK_CENTER_PX - reach);
+    lv_obj_set_style_line_color(hand, lv_color_hex(color_hex), 0);
+    lv_obj_set_style_line_width(hand, width, 0);
+    lv_obj_set_style_line_rounded(hand, true, 0);
+    lv_obj_clear_flag(hand, LV_OBJ_FLAG_SCROLLABLE);
+    /* The dial centre is the middle of this box; update_clock_page() sets the
+     * real endpoints every time the hand moves. */
+    points[0] = (lv_point_precise_t){ .x = reach, .y = reach };
+    points[1] = (lv_point_precise_t){ .x = reach, .y = reach };
+    lv_line_set_points(hand, points, 2);
+    return hand;
 }
 
 static lv_obj_t *make_image(lv_obj_t *parent, const lv_image_dsc_t *src)
@@ -747,17 +805,25 @@ static void apply_color_overlay_locked(bool visible)
 
 static void set_page_visible_locked(nest_page_t page)
 {
-    /* T2/T6: while the 260 ms transition runs, the outgoing page has to stay
-     * visible - it is the other half of the cross-fade. Hiding it here is what
-     * made every switch a hard cut. Only the two participants are ever live:
-     * every other page is still hidden, so this does not leak a third world
-     * into the frame. */
+    /* T2/T6: while the 260 ms transition runs, the *other* participant has to
+     * stay visible - it is the other half of the cross-fade. Hiding it here is
+     * what made every switch a hard cut. Only the two participants are ever
+     * live: every other page is still hidden, so this does not leak a third
+     * world into the frame.
+     *
+     * Which one is "other" depends on direction, and taking whichever of the
+     * pair is not `page` covers both. On a forward run we are handed the
+     * entering page, so the survivor is from_page. On a T3 rewind the logical
+     * page has already been put back on the origin, so the survivor is to_page -
+     * keying on from_page there would hide the page being rewound away from. */
     const bool in_transition = nest_transition_active();
-    const nest_page_t from = nest_transition_context()->from_page;
+    const transition_context_t *context = nest_transition_context();
+    const nest_page_t other =
+        context->from_page == page ? context->to_page : context->from_page;
 
     for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_ui.pages); ++i) {
         const bool wants_visible = (i == (uint8_t)page) ||
-                                   (in_transition && i == (uint8_t)from);
+                                   (in_transition && i == (uint8_t)other);
         if (wants_visible) {
             lv_obj_clear_flag(s_ui.pages[i], LV_OBJ_FLAG_HIDDEN);
         } else {
@@ -765,12 +831,18 @@ static void set_page_visible_locked(nest_page_t page)
         }
     }
 
-    /* The entering page fades in over the leaving one, so it has to be on top.
+    /* The page being dissolved in has to be the one on top, and that is
+     * to_page - not `page`. They differ exactly when it matters: on a T3 rewind
+     * `page` is already the origin, so raising it would put the opaque page the
+     * user is returning to above the one that is supposed to be fading off, and
+     * the unwind would land as a hard cut. to_page keeps its role through a
+     * rewind, so raising it is right in both directions.
+     *
      * The colour overlay is deliberately re-raised after it: the overlay lives
      * above the worlds by design, and a page moved to the foreground would
      * otherwise bury it for the rest of the session. */
     if (in_transition) {
-        lv_obj_move_foreground(s_ui.pages[page]);
+        lv_obj_move_foreground(s_ui.pages[context->to_page]);
     }
 
     /* The palette floats above the worlds, so it never survives a switch. */
@@ -871,27 +943,55 @@ static void update_clock_date(void)
     ESP_LOGI(TAG, "clock date -> %s", lv_label_get_text(s_ui.clock_date));
 }
 
+/* How far each hand reaches, and therefore the half-width of its box. Index is
+ * hour, minute, second. */
+static const float s_hand_length[3] = {
+    NEST_UI_CLOCK_HAND_HOUR_PX,
+    NEST_UI_CLOCK_HAND_MINUTE_PX,
+    NEST_UI_CLOCK_HAND_SECOND_PX,
+};
+
+/* Last angle pushed to each hand, in tenths of a degree. INT32_MIN means nothing
+ * has been applied yet, so the first update always lands. */
+static int32_t s_hand_angle_tenths[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+
 static void update_clock_page(void)
 {
     struct tm timeinfo = { 0 };
     nest_time_get_local(&timeinfo);
-    float hour_angle = ((float)(timeinfo.tm_hour % 12) + (float)timeinfo.tm_min / 60.0f +
-                        (float)timeinfo.tm_sec / 3600.0f) * (2.0f * NEST_UI_PI / 12.0f) - NEST_UI_PI / 2.0f;
-    float minute_angle = ((float)timeinfo.tm_min + (float)timeinfo.tm_sec / 60.0f) *
-                         (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
-    float second_angle = (float)timeinfo.tm_sec * (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
+    const float hour_angle = ((float)(timeinfo.tm_hour % 12) + (float)timeinfo.tm_min / 60.0f +
+                              (float)timeinfo.tm_sec / 3600.0f) * (2.0f * NEST_UI_PI / 12.0f) - NEST_UI_PI / 2.0f;
+    const float minute_angle = ((float)timeinfo.tm_min + (float)timeinfo.tm_sec / 60.0f) *
+                               (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
+    const float second_angle = (float)timeinfo.tm_sec * (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
     const float angles[3] = { hour_angle, minute_angle, second_angle };
-    const float lengths[3] = { 82.0f, 120.0f, 150.0f };
 
     for (uint8_t i = 0; i < 3; ++i) {
-        float start_distance = i == 2 ? -20.0f : 0.0f;
+        const int32_t tenths = (int32_t)lroundf(angles[i] * 1800.0f / NEST_UI_PI);
+        const int32_t delta = tenths - s_hand_angle_tenths[i];
+        /* A hand that has not moved visibly is not worth repainting. The second
+         * hand advances once a second and the other two far more slowly, so
+         * without this test the 500 ms timer repainted all three twice a second
+         * for nothing. */
+        if (s_hand_angle_tenths[i] != INT32_MIN &&
+            delta < NEST_UI_CLOCK_HAND_MIN_STEP_TENTHS &&
+            -delta < NEST_UI_CLOCK_HAND_MIN_STEP_TENTHS) {
+            continue;
+        }
+        s_hand_angle_tenths[i] = tenths;
+
+        /* Points are relative to the hand's own box, whose centre is the dial
+         * centre - so the shared 180,180 of the old page-wide coordinate system
+         * becomes each hand's own half-width. */
+        const float cx = s_hand_length[i];
+        const float start = (i == 2) ? -(float)NEST_UI_CLOCK_TAIL_SECOND_PX : 0.0f;
         s_ui.clock_hand_points[i][0] = (lv_point_precise_t){
-            .x = (lv_coord_t)lroundf(180.0f + cosf(angles[i]) * start_distance),
-            .y = (lv_coord_t)lroundf(180.0f + sinf(angles[i]) * start_distance),
+            .x = (lv_coord_t)lroundf(cx + cosf(angles[i]) * start),
+            .y = (lv_coord_t)lroundf(cx + sinf(angles[i]) * start),
         };
         s_ui.clock_hand_points[i][1] = (lv_point_precise_t){
-            .x = (lv_coord_t)lroundf(180.0f + cosf(angles[i]) * lengths[i]),
-            .y = (lv_coord_t)lroundf(180.0f + sinf(angles[i]) * lengths[i]),
+            .x = (lv_coord_t)lroundf(cx + cosf(angles[i]) * s_hand_length[i]),
+            .y = (lv_coord_t)lroundf(cx + sinf(angles[i]) * s_hand_length[i]),
         };
         lv_line_set_points(s_ui.clock_hands[i], s_ui.clock_hand_points[i], 2);
     }
@@ -985,9 +1085,9 @@ static void page_timer_cb(lv_timer_t *timer)
 
 static lv_obj_t *make_page(lv_obj_t *parent)
 {
-    lv_obj_t *page = make_fullscreen_panel(parent);
-    lv_obj_set_style_bg_color(page, lv_color_hex(0x000000), 0);
-    return page;
+    /* Deliberately the same colour as the screen behind it: see
+     * NEST_UI_WORLD_BG_COLOR for what a mismatch costs during a switch. */
+    return make_fullscreen_panel(parent);
 }
 
 static void setup_pages(void)
@@ -1044,9 +1144,12 @@ static void setup_pages(void)
         lv_obj_align(s_ui.clock_numbers[i], LV_ALIGN_CENTER, x, y);
     }
 
-    s_ui.clock_hands[0] = make_line(s_ui.pages[NEST_PAGE_TIME], 0xD9D9DE, 7);
-    s_ui.clock_hands[1] = make_line(s_ui.pages[NEST_PAGE_TIME], 0x3A3A3F, 5);
-    s_ui.clock_hands[2] = make_line(s_ui.pages[NEST_PAGE_TIME], 0xFF8C2B, 2);
+    s_ui.clock_hands[0] = make_hand(s_ui.pages[NEST_PAGE_TIME], 0xD9D9DE, 7,
+                                    NEST_UI_CLOCK_HAND_HOUR_PX, s_ui.clock_hand_points[0]);
+    s_ui.clock_hands[1] = make_hand(s_ui.pages[NEST_PAGE_TIME], 0x3A3A3F, 5,
+                                    NEST_UI_CLOCK_HAND_MINUTE_PX, s_ui.clock_hand_points[1]);
+    s_ui.clock_hands[2] = make_hand(s_ui.pages[NEST_PAGE_TIME], 0xFF8C2B, 2,
+                                    NEST_UI_CLOCK_HAND_SECOND_PX, s_ui.clock_hand_points[2]);
 
     /* No butterfly environment on this world any more. The temperature /
      * humidity pair used to sit at (-68,-46) / (68,-46), but the values came

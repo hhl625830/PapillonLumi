@@ -21,12 +21,22 @@
 extern "C" {
 #endif
 
-/* T2: 260 ms total, ease-out. T3: 0.5 reverse boundary. T4: 80 ms cooldown. */
+/* T2: 260 ms total, ease-out. T3: the cancel window is the first half of the
+ * run, counted on elapsed time. T4: 80 ms cooldown.
+ *
+ * T3's boundary is measured in time, not in eased progress, and that is a
+ * revision of §10.9. Ease-out is front-loaded: it crosses half its travel 54 ms
+ * into the 260 ms. nest_gesture emits a page step only on release, so a reverse
+ * gesture cannot arrive inside a 54 ms window - the feature would never fire.
+ * Half the time is 130 ms, which a deliberate reverse flick does reach.
+ * NEST_TRANSITION_REVERSE_BOUNDARY_PERMILLE (500) stays the half marker. */
 #define NEST_TRANSITION_DURATION_MS 260
 #define NEST_TRANSITION_COOLDOWN_MS 80
-/* T6: the two halves overlap by ~40%, so each spans 60% of the total. */
+/* T6: the exit zoom spans the first 60% of the run. Both page layers remain
+ * opaque while the zoom runs; page-level alpha blending made different scenes
+ * overlap as a visible ghost. The alpha query therefore only reports layer
+ * visibility, not an animated fade. */
 #define NEST_TRANSITION_EXIT_MS 156
-#define NEST_TRANSITION_ENTRY_START_MS 104
 
 /* T6 zoom, in permille. */
 #define NEST_TRANSITION_EXIT_ZOOM_PM 960
@@ -43,8 +53,11 @@ bool nest_transition_tick(uint32_t dt_ms);
 
 bool nest_transition_active(void);
 
-/* T3: reverse a running transition (progress already past the boundary flips
- * the direction instead). Returns false when there is nothing to reverse. */
+/* T3: cancel a running switch. The clock unwinds towards where it started
+ * rather than restarting in the other direction, so progress and zoom retrace
+ * instead of jumping; from_page and to_page keep their roles, and the caller
+ * puts the logical page back on from_page itself. Returns false when
+ * there is nothing to cancel or the run is already past the window. */
 bool nest_transition_reverse(void);
 
 /* T4: SETTLING locks TAP/HOLD; the 80 ms that follow ignore new presses. */

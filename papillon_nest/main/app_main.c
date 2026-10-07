@@ -328,6 +328,20 @@ static void handle_touch_event(const nest_touch_event_t *event)
                      (long)gesture->velocity_px_s);
             return;
         }
+        /* T4: during SETTLING only a reverse swipe is accepted, and its single
+         * job is to cancel the switch (T3). A swipe the same way is left alone
+         * rather than stacked on top of the running one - a second transition
+         * would restart the clock mid-flight and both pages would jump. */
+        if (nest_transition_active()) {
+            const nest_transition_direction_t wanted =
+                step > 0 ? NEST_TRANSITION_DIR_LEFT : NEST_TRANSITION_DIR_RIGHT;
+            const bool cancelled =
+                wanted != nest_transition_context()->direction &&
+                nest_page_manager_reverse();
+            ESP_LOGI(TAG, "gesture: step %d during a transition -> %s", (int)step,
+                     cancelled ? "cancelled" : "ignored");
+            return;
+        }
         /* N5: the world list is linear. At either end there is no target, so
          * the edge rebound is reported once and nothing moves. */
         if (!nest_page_manager_can_step(step)) {

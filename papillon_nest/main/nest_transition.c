@@ -51,6 +51,8 @@ static int32_t ease_out_permille(uint32_t elapsed_ms, uint32_t total_ms)
 
 static transition_context_t s_context;
 static bool s_active;
+/* T3: the clock is unwinding towards where it started rather than advancing. */
+static bool s_rewinding;
 static uint32_t s_elapsed_ms;
 static uint32_t s_cooldown_ms;
 
@@ -61,6 +63,7 @@ void nest_transition_init(void)
     s_context.phase = NEST_TRANSITION_PHASE_IDLE;
     s_context.direction = NEST_TRANSITION_DIR_NONE;
     s_active = false;
+    s_rewinding = false;
     s_elapsed_ms = 0;
     s_cooldown_ms = 0;
     CLOCK_UNLOCK();
@@ -78,6 +81,7 @@ void nest_transition_begin(nest_page_t from, nest_page_t to,
     s_context.phase = NEST_TRANSITION_PHASE_SETTLING;
     s_context.interruptible = true;
     s_active = true;
+    s_rewinding = false;
     s_elapsed_ms = 0;
     s_cooldown_ms = 0;
     CLOCK_UNLOCK();
@@ -94,6 +98,30 @@ bool nest_transition_tick(uint32_t dt_ms)
 
     if (!s_active) {
         running = false;
+    } else if (s_rewinding) {
+        /* T3 cancel. The clock unwinds at the speed it was wound up, so a
+         * cancelled switch takes as long going back as it had come forward.
+         * progress and zoom are read off this one number, which is why
+         * retracing elapsed keeps both continuous: restarting
+         * the run in the other direction would snap every one of them in the
+         * frame it happened, and re-seating elapsed by mirroring it would do the
+         * same thing more subtly. */
+        s_elapsed_ms = dt_ms >= s_elapsed_ms ? 0U : s_elapsed_ms - dt_ms;
+        s_context.progress_permille =
+            (int16_t)ease_out_permille(s_elapsed_ms, NEST_TRANSITION_DURATION_MS);
+
+        if (s_elapsed_ms == 0U) {
+            /* Back where it started, so the origin page is the one on screen.
+             * The phase was already marked CANCELLED when the cancel was
+             * accepted - weight() and opacity() read it to decide which page
+             * the idle state belongs to. */
+            s_active = false;
+            s_rewinding = false;
+            s_cooldown_ms = NEST_TRANSITION_COOLDOWN_MS;
+            running = false;
+        } else {
+            running = true;
+        }
     } else {
         s_elapsed_ms += dt_ms;
         s_context.progress_permille =
@@ -123,20 +151,33 @@ bool nest_transition_active(void)
 
 bool nest_transition_reverse(void)
 {
-    if (!s_active || !s_context.interruptible) {
-        return false;
-    }
+    bool accepted = false;
 
-    /* T3: past the boundary a reverse means "carry on to the other side", not
-     * "go back to where I came from". */
-    const nest_page_t from = s_context.from_page;
-    s_context.from_page = s_context.to_page;
-    s_context.to_page = from;
-    s_context.direction = s_context.direction == NEST_TRANSITION_DIR_LEFT
-                              ? NEST_TRANSITION_DIR_RIGHT
-                              : NEST_TRANSITION_DIR_LEFT;
-    s_elapsed_ms = NEST_TRANSITION_DURATION_MS - s_elapsed_ms;
-    return true;
+    CLOCK_LOCK();
+    /* Unwinding an unwind is not a thing: a second reverse during the rewind
+     * would only start re-running the switch the user just asked to undo. The
+     * window is the first half of the run, counted in *elapsed time* rather than
+     * in eased progress - ease-out is front-loaded and crosses half its travel
+     * 54 ms into the 260 ms, and a reverse gesture cannot arrive inside that
+     * (nest_gesture only emits a step on release), so keying on progress would
+     * make the whole feature unreachable. Half the time is 130 ms. */
+    if (s_active && !s_rewinding && s_context.interruptible &&
+        s_elapsed_ms * NEST_PAGE_PROGRESS_PERMILLE_FULL <
+            NEST_TRANSITION_DURATION_MS *
+                NEST_TRANSITION_REVERSE_BOUNDARY_PERMILLE) {
+        /* from and to deliberately keep their roles. Swapping them would ask
+         * zoom to start a fresh animation with the origin page cast as the
+         * arriving one, which is exactly the flash this design avoids. */
+        s_context.phase = NEST_TRANSITION_PHASE_CANCELLED;
+        s_context.direction = s_context.direction == NEST_TRANSITION_DIR_LEFT
+                                  ? NEST_TRANSITION_DIR_RIGHT
+                                  : NEST_TRANSITION_DIR_LEFT;
+        s_rewinding = true;
+        accepted = true;
+    }
+    CLOCK_UNLOCK();
+
+    return accepted;
 }
 
 bool nest_transition_input_locked(void)
@@ -145,10 +186,21 @@ bool nest_transition_input_locked(void)
     return s_active || s_cooldown_ms > 0U;
 }
 
+/* The world the idle state belongs to. A switch that ran to completion rests on
+ * its target; one cancelled under T3 rests on the page it started from, because
+ * the clock unwound back to the beginning instead of arriving. Without this the
+ * idle state would still name to_page and hand full strength to the world the
+ * user just asked to stay away from. */
+static nest_page_t idle_page(void)
+{
+    return s_context.phase == NEST_TRANSITION_PHASE_CANCELLED ? s_context.from_page
+                                                              : s_context.to_page;
+}
+
 uint16_t nest_transition_weight(nest_page_t page)
 {
     if (!s_active) {
-        return page == s_context.to_page ? NEST_PAGE_PROGRESS_PERMILLE_FULL : 0;
+        return page == idle_page() ? NEST_PAGE_PROGRESS_PERMILLE_FULL : 0;
     }
     if (page == s_context.from_page) {
         return (uint16_t)(NEST_PAGE_PROGRESS_PERMILLE_FULL -
@@ -170,19 +222,8 @@ const transition_context_t *nest_transition_context(void)
     return &s_context;
 }
 
-static int32_t clamp_i32(int32_t value, int32_t low, int32_t high)
-{
-    if (value < low) {
-        return low;
-    }
-    if (value > high) {
-        return high;
-    }
-    return value;
-}
-
-/* T6: leaving page shrinks to 0.96 and fades out over the first 60% of the
- * transition; the entering page starts at 1.04 and lands on 1.0. */
+/* T6: leaving page shrinks to 0.96 over the first 60% of the transition; the
+ * entering page starts at 1.04 and lands on 1.0. */
 static int32_t span_progress(uint32_t start_ms, uint32_t span_ms)
 {
     if (s_elapsed_ms <= start_ms) {
@@ -208,8 +249,9 @@ uint16_t nest_transition_zoom_permille(nest_page_t page)
                            p / NEST_PAGE_PROGRESS_PERMILLE_FULL));
     }
     if (page == s_context.to_page) {
-        const int32_t p = span_progress(NEST_TRANSITION_ENTRY_START_MS,
-                                        NEST_TRANSITION_EXIT_MS);
+        /* Spans the whole run, not a delayed slice of it: the arriving page
+         * covers the viewport from the first frame while settling to 1.0. */
+        const int32_t p = span_progress(0U, NEST_TRANSITION_DURATION_MS);
         return (uint16_t)(NEST_TRANSITION_ENTRY_ZOOM_PM -
                           ((NEST_TRANSITION_ENTRY_ZOOM_PM -
                             NEST_PAGE_PROGRESS_PERMILLE_FULL) *
@@ -221,15 +263,10 @@ uint16_t nest_transition_zoom_permille(nest_page_t page)
 uint8_t nest_transition_opacity(nest_page_t page)
 {
     if (!s_active) {
-        return page == s_context.to_page ? 255 : 0;
+        return page == idle_page() ? 255 : 0;
     }
-    const int32_t opa_permille =
-        page == s_context.from_page
-            ? NEST_PAGE_PROGRESS_PERMILLE_FULL - span_progress(0U, NEST_TRANSITION_EXIT_MS)
-            : (page == s_context.to_page ? span_progress(NEST_TRANSITION_ENTRY_START_MS,
-                                                         NEST_TRANSITION_EXIT_MS)
-                                         : 0);
-    const int32_t clamped = clamp_i32(opa_permille, 0,
-                                      NEST_PAGE_PROGRESS_PERMILLE_FULL);
-    return (uint8_t)(clamped * 255 / NEST_PAGE_PROGRESS_PERMILLE_FULL);
+    /* Keep both page layers opaque during the zoom. Fading one full-screen
+     * page over another blends two different scenes and reads as a transient
+     * shadow/ghost; T19 records the product-approved change to T6. */
+    return (page == s_context.from_page || page == s_context.to_page) ? 255 : 0;
 }

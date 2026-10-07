@@ -7,7 +7,7 @@
  * nest_ble_central / nest_espnow / nest_radio, or hold an LVGL object across a
  * transport call. The response goes to nest_effect, which owns all of that.
  *
- * Timing: a private 50 ms lv_timer, paused while the world is off screen. The
+ * Timing: a private 100 ms lv_timer, paused while the world is off screen. The
  * page timer in nest_ui stays at 500 ms - the field needs its own cadence, and
  * manual SS18 wants render rate to be independent of the radio update rate.
  * The hint's fade envelope rides that same timer instead of adding a second one,
@@ -33,7 +33,14 @@
  * resting swing of the swell. Layer C may ask for a deeper one. */
 #define BREATH_SWING         0.12f
 #define PARTICLE_MAX         36
-#define TICK_PERIOD_MS       50
+/* 50 -> 100: the LVGL task also has to ship 8-12 mote frames a second for the
+ * field's breath to read on a 360x360 panel, and on the software renderer each
+ * frame costs ~73 ms - measured via flush-call / SPI-wait / software-render
+ * split. Asking for 20 fps only saturated the LVGL task (delivered 12 fps
+ * jittery) and starved BLE. 10 fps is a regular, calm cadence for dust drifting
+ * on a 4 s breath, hands back half the CPU, and reads the same: the eye sees
+ * the mote's position, not the rate it is being redrawn at. */
+#define TICK_PERIOD_MS       100
 #define SEASON_REFRESH_MS    60000
 #define RESPONSE_INTERVAL_MS 60000
 #define DISTURB_DECAY_MS     1800

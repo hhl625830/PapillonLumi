@@ -40,6 +40,11 @@ bool nest_page_manager_request_next_ex(int8_t direction, const transition_contex
 /* Jump straight to a world. Returns false if `page` is out of range. */
 bool nest_page_manager_request_page(nest_page_t page);
 
+/* T3: cancel the switch that is running by unwinding it back to the page it
+ * started from. Returns false when there is nothing to cancel, or when the run
+ * is already past its first half - past that point the switch completes. */
+bool nest_page_manager_reverse(void);
+
 /* Read-only view of the last transition, for the future animation engine. */
 const transition_context_t *nest_page_manager_context(void);
 

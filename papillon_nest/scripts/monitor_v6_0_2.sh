@@ -46,7 +46,10 @@ echo "PORT=${PORT}  capturing ${CAPTURE_SECONDS}s (press RST on the board now if
 # macOS has no coreutils `timeout`, and esp_idf_monitor only exits on Ctrl-] or a
 # closed port, so the capture window is enforced by us: background it, sleep, kill.
 LOG="${TMPDIR:-/tmp}/nest_monitor_$$.log"
-python -m esp_idf_monitor --port "${PORT}" --no-reset --no-keys >"${LOG}" 2>&1 &
+# --no-keys is gone in IDF 6.0.2 (esp_idf_monitor dropped it); passing it makes
+# the monitor exit immediately with "No such option". Capture is bounded by the
+# sleep/kill pair below, which is what actually makes this non-interactive.
+python -m esp_idf_monitor --port "${PORT}" --no-reset >"${LOG}" 2>&1 &
 MON_PID=$!
 sleep "${CAPTURE_SECONDS}"
 kill "${MON_PID}" 2>/dev/null || true

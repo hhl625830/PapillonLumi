@@ -12,8 +12,8 @@
  * edit, and so a reader can see in one glance which numbers are a decision and
  * which are a guess.
  *
- * Timing: a private 40 ms lv_timer, paused while the world is off screen.
- * Faster than NATURE's 50 ms because a beat is a shorter event than a season,
+ * Timing: a private 80 ms lv_timer, paused while the world is off screen.
+ * Faster than NATURE's 100 ms because a beat is a shorter event than a season,
  * and slower than the 10 ms display refresh because nothing here changes
  * faster than a frame of breathing.
  */
@@ -66,6 +66,17 @@
 
 /* The white butterflies: 128 px of artwork shown at 32 px. */
 #define SLOT_ZOOM 64
+#define SLOT_SIZE_PX 32
+
+/* Both SIZE_PX values are handed to lv_obj_set_size(), and that is load-bearing
+ * rather than cosmetic. lv_image declares LV_SIZE_CONTENT and its self-size
+ * callback reports the SOURCE size, so lv_image_set_scale() changes what gets
+ * drawn without changing the box: a 128 px source at 0.25 scale still owns a
+ * 128x128 box, and a 200 px source at 0.6 still owns 200x200. Nine of those
+ * boxes on a ring overlap into more than the whole 360x360 glass, and since
+ * render() moves all nine every frame, the panel was repainting itself end to
+ * end at 7.5 fps. Pinning each box to what is actually drawn cuts the
+ * invalidated area by 16x for the slots and by ~2.8x for the centre. */
 
 /* Row ④: how each butterfly is tilted where it rests. Tenths of a degree for
  * lv_img_set_angle(). A butterfly at rest is not square to the screen, and
@@ -162,7 +173,14 @@ static void place_butterfly(lv_obj_t *img, uint8_t slot, uint32_t drift_ms)
  * slop already used in app_main. */
 #define HOLD_SLOP_PX 22
 
-#define TICK_PERIOD_MS 40
+/* 40 -> 80: nine white butterflies are drawn through LVGL's transform path
+ * (resting tilt + source zoom), so a frame costs ~87 ms on the software
+ * renderer even with the box fix. Demanding 25 fps only saturated the LVGL
+ * task - delivered a jittery 11 fps - and starved BLE. 12.5 fps is a regular
+ * cadence for a slow drift, frees half the CPU, and reads the same: a butterfly
+ * crossing a 300 px orbit in 12 s still looks like a butterfly crossing a 300
+ * px orbit in 12 s, regardless of how many frames the renderer drew for it. */
+#define TICK_PERIOD_MS 80
 
 /* ------------------------------------------------------------------
  * Objects
@@ -573,6 +591,7 @@ void nest_world_rhythm_create(lv_obj_t *parent)
     s_ui.center_butterfly = lv_image_create(parent);
     lv_image_set_src(s_ui.center_butterfly, &butterfly_color);
     lv_image_set_scale(s_ui.center_butterfly, CENTER_ZOOM);
+    lv_obj_set_size(s_ui.center_butterfly, CENTER_SIZE_PX, CENTER_SIZE_PX);
     /* Rotation is a pivot problem on an image, so the tilt is left at zero and
      * only the white butterflies carry a resting angle. */
     lv_obj_center(s_ui.center_butterfly);
@@ -585,6 +604,7 @@ void nest_world_rhythm_create(lv_obj_t *parent)
         lv_obj_t *img = lv_image_create(parent);
         lv_image_set_src(img, &butterfly_white);
         lv_image_set_scale(img, SLOT_ZOOM);
+        lv_obj_set_size(img, SLOT_SIZE_PX, SLOT_SIZE_PX);
         /* LVGL 9 names this lv_img_set_angle and takes tenths of a degree. It
          * rotates about the object centre, so the tilt needs the box centred
          * first: place_butterfly() positions by translating from the page

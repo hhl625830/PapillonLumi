@@ -2,9 +2,13 @@
 
 #include <stddef.h>
 
+/* The clock is neither LVGL nor ESP-specific, so it is available on the host
+ * as well - which is what lets test_nest_transition drive the manager's own
+ * cancel logic instead of hand-arming a clock to test it against. */
+#include "nest_transition.h"
+
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
-#include "nest_transition.h"
 #include "nest_ui.h"
 #endif
 
@@ -126,6 +130,19 @@ static void commit_page(nest_page_t to, const transition_context_t *gesture,
 
     s_page = to;
 
+    /* Every real switch animates, whether a swipe or a programmatic request
+     * (RHYTHM's HOLD-3s exit). A same-page commit is a no-op for the clock -
+     * arming it with from == to would leave the UI cross-fading a page against
+     * itself. s_context.from_page still holds the page being left: it was
+     * captured above, before s_page moved on.
+     *
+     * Deliberately outside the platform guard. The clock is pure computation,
+     * and keeping it in there meant no host test could see the manager arm it -
+     * the switch contract was only ever exercised on hardware. */
+    if (s_context.from_page != to) {
+        nest_transition_begin(s_context.from_page, to, direction);
+    }
+
 #ifdef ESP_PLATFORM
     ESP_LOGI(TAG,
              "%s -> %s (direction=%d progress=%d velocity=%ld phase=%d interruptible=%d)",
@@ -133,14 +150,6 @@ static void commit_page(nest_page_t to, const transition_context_t *gesture,
              (int)s_context.direction, (int)s_context.progress_permille,
              (long)s_context.velocity_px_s, (int)s_context.phase,
              (int)s_context.interruptible);
-    /* Every real switch animates, whether a swipe or a programmatic request
-     * (RHYTHM's HOLD-3s exit). A same-page commit is a no-op for the clock -
-     * arming it with from == to would leave the UI cross-fading a page against
-     * itself. s_context.from_page still holds the page being left: it was
-     * captured above, before s_page moved on. */
-    if (s_context.from_page != to) {
-        nest_transition_begin(s_context.from_page, to, direction);
-    }
     nest_ui_set_page(to);
 #endif
 }
@@ -188,6 +197,41 @@ bool nest_page_manager_request_page(nest_page_t page)
     }
 
     commit_page(page, NULL, 0);
+    return true;
+}
+
+bool nest_page_manager_reverse(void)
+{
+    if (!nest_transition_reverse()) {
+#ifdef ESP_PLATFORM
+        ESP_LOGD(TAG, "cancel ignored: nothing running, or past the window");
+#endif
+        return false;
+    }
+
+    const transition_context_t *clock = nest_transition_context();
+
+    /* The clock is unwinding to the page it started from, so that is the world
+     * the app layer reports again. nest_ui keeps both participants on screen for
+     * the duration and lands on this one when the rewind finishes. */
+    s_page = clock->from_page;
+
+    /* Mirror the record so nest_page_manager_context() tells the same story as
+     * the clock it was copied from. */
+    s_context.from_page = clock->from_page;
+    s_context.to_page = clock->to_page;
+    s_context.direction = clock->direction;
+    s_context.progress_permille = clock->progress_permille;
+    s_context.phase = NEST_TRANSITION_PHASE_CANCELLED;
+    s_context.interruptible = false;
+
+#ifdef ESP_PLATFORM
+    ESP_LOGI(TAG, "cancelled: rewinding to %s", nest_page_name(s_page));
+    /* Routed through nest_ui_set_page rather than poking flags, so the world
+     * enter/exit hooks still run - a cancelled visit to NATURE or RHYTHM has to
+     * stop its timer just as a completed one would. */
+    nest_ui_set_page(s_page);
+#endif
     return true;
 }
 
