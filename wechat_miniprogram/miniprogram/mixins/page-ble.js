@@ -295,26 +295,48 @@ module.exports = {
       busy: true
     })
 
-    if (this.data.scanning) {
-      wx.stopBluetoothDevicesDiscovery()
-    }
-    wx.createBLEConnection({
-      deviceId,
-      timeout: 10000,
-      success: () => {
-        this.finalizeConnectedSession(deviceId, session.name)
-      },
-      fail: err => {
-        this.updateSession(deviceId, item => {
-          resetSessionConnection(item)
-        }, () => {
-          this.setData({
-            busy: false
+    const createConnection = () => {
+      wx.createBLEConnection({
+        deviceId,
+        timeout: 10000,
+        success: () => {
+          this.finalizeConnectedSession(deviceId, session.name)
+        },
+        fail: err => {
+          this.updateSession(deviceId, item => {
+            resetSessionConnection(item)
+          }, () => {
+            this.setData({
+              busy: false
+            })
           })
-        })
-        this.addLog(`${session.name} 连接失败：${err.errMsg || err.errCode}`)
-      }
-    })
+          this.addLog(`${session.name} 连接失败：${err.errMsg || err.errCode}`)
+        }
+      })
+    }
+
+    if (this.data.scanning) {
+      // BLE 建链与设备发现不能并发；等待系统确认停止扫描，避免 iOS 微信下连接直接失败。
+      wx.stopBluetoothDevicesDiscovery({
+        success: () => {
+          this.setData({ scanning: false })
+          createConnection()
+        },
+        fail: err => {
+          this.updateSession(deviceId, item => {
+            resetSessionConnection(item)
+          }, () => {
+            this.setData({
+              busy: false
+            })
+          })
+          this.addLog(`停止扫描失败，无法连接：${err.errMsg || err.errCode}`)
+        }
+      })
+      return
+    }
+
+    createConnection()
   },
 
   /* 连上之后的固定收尾：置位 → MTU 协商 → 发现服务 → 订阅 notify。

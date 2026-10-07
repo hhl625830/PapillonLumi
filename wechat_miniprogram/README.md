@@ -51,6 +51,7 @@ node --check miniprogram/app.js
 node --check miniprogram/pages/index/index.js
 node --check miniprogram/pages/nest-provision/index.js
 node scripts/verify-split.js
+node scripts/verify-ble-connection.js
 ```
 
 BLE、定位授权、手机 Wi-Fi 读取和 OTA 必须使用真机或微信开发者工具真机调试。
