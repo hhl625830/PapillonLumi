@@ -32,7 +32,7 @@
     <view wx:if="{{scanListVisible}}" class="scan-panel">
       <view class="scan-panel-head">
         <text class="scan-panel-title">{{scanning ? '正在寻找' : '发现'}} {{devices.length}} 台</text>
-        <text class="scan-panel-close" catchtap="closeScanList">收起</text>
+        <view class="scan-panel-close" hover-class="scan-panel-close-active" hover-stay-time="80" aria-role="button" aria-label="收起扫描结果" catchtap="closeScanList">收起</view>
       </view>
 
       <view wx:if="{{devices.length > 0}}" class="scan-list">
@@ -60,7 +60,7 @@
        （2026-09-14 用户定调）。故文案一律购买导向，绝不能出现「未连接 / 未发现设备 /
        请先购买」这类把连接状态说出口的字眼，否则等于绕开「连接状态唯一化」把状态位加回来。
        已连接的人看不到这一行：买了灯的人不需要入口。 -->
-  <view wx:if="{{connectedDeviceCount === 0}}" class="acquire-entry" hover-class="acquire-entry-active" hover-stay-time="80" bindtap="gotoPurchase">
+  <view wx:if="{{connectedDeviceCount === 0}}" class="acquire-entry" hover-class="acquire-entry-active" hover-stay-time="80" aria-role="button" aria-label="获取电子蝴蝶" bindtap="gotoPurchase">
     <view class="acquire-copy">
       <!-- 2026-09-15（用户定）：入口文案英文化、缩到一个词 ——
              全站去描述文字，这里只留「动作 + 指示」两件东西。
@@ -145,7 +145,7 @@
         <view class="orbit-sun-glow"></view>
         <view class="orbit-sun-core"></view>
       </view>
-      <button wx:for="{{planetEffectOptions}}" wx:key="command" class="orbit-planet {{status.mode == item.mode ? 'orbit-planet-active' : ''}} {{pendingCommand == item.command ? 'orbit-planet-pending' : ''}}" style="{{item.orbitStyle}}" aria-label="{{item.name}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
+      <button wx:for="{{planetEffectOptions}}" wx:key="command" class="orbit-planet {{status.mode == item.mode ? 'orbit-planet-active' : ''}} {{pendingCommand == item.command ? 'orbit-planet-pending' : ''}}" style="{{item.orbitStyle}}" aria-label="{{item.name}}" aria-pressed="{{status.mode == item.mode}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
         <image class="orbit-planet-icon" src="{{item.icon}}" mode="aspectFit" style="{{item.iconStyle}}"></image>
       </button>
     </view>
@@ -164,7 +164,7 @@
     </view>
 
     <view class="scene-grid scene-grid-basic">
-      <button wx:for="{{basicEffectOptions}}" wx:key="command" class="scene-tile scene-tile-basic {{status.mode == item.mode ? 'scene-tile-active' : ''}} {{pendingCommand == item.command ? 'scene-tile-pending' : ''}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
+      <button wx:for="{{basicEffectOptions}}" wx:key="command" class="scene-tile scene-tile-basic {{status.mode == item.mode ? 'scene-tile-active' : ''}} {{pendingCommand == item.command ? 'scene-tile-pending' : ''}}" hover-class="scene-tile-pressed" aria-pressed="{{status.mode == item.mode}}" data-command="{{item.command}}" bindtap="sendSimpleCommand" disabled="{{!canControl}}">
         <view class="scene-tile-dots">
           <view wx:for="{{item.dots}}" wx:for-item="dot" wx:key="name" class="scene-tile-dot" style="background: {{dot.css}};"></view>
         </view>
@@ -230,7 +230,7 @@
             <view class="color-wheel-marker" style="{{colorWheelMarkerStyle}}"></view>
           </view>
         </view>
-        <view class="color-wheel-selected-hit" hover-class="color-wheel-selected-hit-active" hover-stay-time="120" catchtap="sendSelectedColor">
+        <view class="color-wheel-selected-hit" hover-class="color-wheel-selected-hit-active" hover-stay-time="120" aria-role="button" aria-label="应用所选颜色 {{selectedColorText}}" catchtap="sendSelectedColor">
           <view class="color-wheel-selected" style="background: {{selectedColorCss}};"></view>
         </view>
       </view>
@@ -258,7 +258,7 @@
             <view class="sun-symbol sun-symbol-{{sun.primaryEvent}}"></view>
             <text>{{sun.primaryEventText}}</text>
           </view>
-          <view class="sun-book-pill{{sun.bookedToday ? ' sun-book-pill-done' : ''}}{{sun.bookEnabled ? '' : ' sun-book-pill-locked'}}{{sun.booking ? ' sun-book-pill-busy' : ''}}" bindtap="bookTomorrowSun" hover-class="sun-book-pill-hover">
+          <view class="sun-book-pill{{sun.bookedToday ? ' sun-book-pill-done' : ''}}{{sun.bookEnabled ? '' : ' sun-book-pill-locked'}}{{sun.booking ? ' sun-book-pill-busy' : ''}}" aria-role="button" aria-label="预约明日" bindtap="bookTomorrowSun" hover-class="sun-book-pill-hover">
             <text>{{sun.bookPillText}}</text>
           </view>
         </view>
@@ -328,11 +328,11 @@
     <!-- DEVICE RECORD ⇄ WI-FI 并列一行（2026-09-13）：两个折叠区等宽并排，
          各自 +/− 独立开合，共用下面的 .device-record-body 作为展开体。 -->
     <view class="device-fold-row">
-      <view class="device-fold-cell {{deviceRecordExpanded ? 'device-fold-cell-open' : ''}}" bindtap="toggleDeviceRecord">
+      <view class="device-fold-cell {{deviceRecordExpanded ? 'device-fold-cell-open' : ''}}" hover-class="device-fold-cell-hover" aria-role="button" aria-expanded="{{deviceRecordExpanded}}" aria-label="{{deviceRecordExpanded ? '收起设备记录' : '展开设备记录'}}" bindtap="toggleDeviceRecord">
         <text class="device-fold-label">Device Record</text>
         <view class="device-fold-toggle">{{deviceRecordExpanded ? '↑' : '↓'}}</view>
       </view>
-      <view class="device-fold-cell {{wifiConfigExpanded ? 'device-fold-cell-open' : ''}}" bindtap="toggleWifiConfig">
+      <view class="device-fold-cell {{wifiConfigExpanded ? 'device-fold-cell-open' : ''}}" hover-class="device-fold-cell-hover" aria-role="button" aria-expanded="{{wifiConfigExpanded}}" aria-label="{{wifiConfigExpanded ? '收起 Wi-Fi 设置' : '展开 Wi-Fi 设置'}}" bindtap="toggleWifiConfig">
         <text class="device-fold-label">Wi-Fi</text>
         <view class="device-fold-toggle">{{wifiConfigExpanded ? '↑' : '↓'}}</view>
       </view>
@@ -415,7 +415,7 @@
         <text class="wifi-field-label">Wi-Fi 密码</text>
         <view class="wifi-password-wrap">
           <input class="wifi-input" password="{{!wifi.passwordVisible}}" placeholder="WPA2 至少 8 位" value="{{wifi.password}}" bindinput="onWifiPasswordInput" disabled="{{wifi.busy || !ready}}" maxlength="64" />
-          <view class="wifi-password-toggle {{wifi.passwordVisible ? 'wifi-password-toggle-on' : ''}}" bindtap="onWifiPasswordToggle" hover-class="wifi-password-toggle-hover">
+          <view class="wifi-password-toggle {{wifi.passwordVisible ? 'wifi-password-toggle-on' : ''}}" aria-role="button" aria-pressed="{{wifi.passwordVisible}}" aria-label="{{wifi.passwordVisible ? '隐藏 Wi-Fi 密码' : '显示 Wi-Fi 密码'}}" bindtap="onWifiPasswordToggle" hover-class="wifi-password-toggle-hover">
             <view class="wifi-password-eye"></view>
           </view>
         </view>
@@ -435,7 +435,7 @@
            塞进这一块会让两套 session 体系互相污染。
            ⚠️ 这一行是**入口**，不是状态位：终端的连接/配网状态一律只在那页显示，
               这里不给它加任何状态文案或指示灯（全站唯一的状态位是封面蝴蝶）。 -->
-      <view class="wifi-nest-entry" bindtap="gotoNestProvision" hover-class="wifi-nest-entry-hover">
+      <view class="wifi-nest-entry" aria-role="button" bindtap="gotoNestProvision" hover-class="wifi-nest-entry-hover">
         <text class="wifi-nest-entry-text">为终端设备（PAPILLON NEST）配网</text>
         <text class="wifi-nest-entry-arrow">→</text>
       </view>
@@ -450,7 +450,7 @@
          无可用更新时标题退为灰字，并连 +/− 一起收起（不可展开）。
          2026-09-16：右侧加一行常驻的版本对照 —— 收起时（= 已是最新）恰恰是
          最需要核对「设备号 vs 云端号」的时刻，原来那种状态下什么号都看不到。 -->
-    <view class="section-head ota-head {{ota.headLive ? 'ota-head-live' : ''}}" bindtap="toggleOtaPanel">
+    <view class="section-head ota-head {{ota.headLive ? 'ota-head-live' : ''}}" aria-role="button" aria-disabled="{{!ota.canExpand}}" aria-expanded="{{otaExpanded}}" bindtap="toggleOtaPanel">
       <view>
         <view class="section-title">OTA固件升级</view>
       </view>
@@ -488,7 +488,7 @@
 
       <button class="primary-btn ota-update-btn" bindtap="startOta" loading="{{ota.busy}}" disabled="{{!ready || ota.busy || !ota.canSubmit}}">update</button>
 
-      <view wx:if="{{!ota.directUpgrade}}" class="ota-prompt" bindtap="gotoWifiConfig">尚未连接 Wi-Fi · 先去配置 ›</view>
+      <view wx:if="{{!ota.directUpgrade}}" class="ota-prompt" aria-role="button" bindtap="gotoWifiConfig">尚未连接 Wi-Fi · 先去配置 ›</view>
 
       <view wx:if="{{ota.state != 'idle'}}" class="ota-progress">
         <view class="ota-progress-line">
@@ -527,7 +527,7 @@
               那几行是「仪器面板读数」，全大写才是对的面貌。
               ⚠️ `.sun-time-tag` 带 `text-transform: uppercase`，**改文字不生效**，样式必须同步删，
                   否则 WXML 改了、屏幕上照样全大写。 -->
-    <view class="section-head device-record-head" bindtap="toggleEngineering">
+    <view class="section-head device-record-head" aria-role="button" aria-expanded="{{engineeringExpanded}}" bindtap="toggleEngineering">
       <view>
         <view class="section-title">Information</view>
       </view>

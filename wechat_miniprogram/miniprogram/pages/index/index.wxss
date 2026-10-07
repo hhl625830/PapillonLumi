@@ -185,13 +185,14 @@
 .quick-actions {
   display: flex;
   align-items: stretch;
-  gap: 14rpx;
+  gap: 8px;
   margin-top: 22rpx;
 }
 
 .quick-actions .primary-btn {
   flex: 1 1 auto;
   height: 88rpx;
+  line-height: 88rpx;
   border-radius: 16rpx;
   font-size: 28rpx;
   letter-spacing: 1rpx;
@@ -224,12 +225,14 @@
 }
 
 button {
-  height: 74rpx;
+  height: 44px;
+  min-height: 44px;
   margin: 0;
   border-radius: 8rpx;
-  line-height: 74rpx;
+  line-height: 44px;
   font-size: 26rpx;
   font-weight: 700;
+  box-sizing: border-box;
 }
 
 button::after {
@@ -246,8 +249,9 @@ button::after {
   background: var(--color-paper-raised);
   border: 1rpx solid var(--ink-10);
   border-radius: 999rpx;
-  height: 74rpx;
-  line-height: 72rpx;
+  height: 44px;
+  min-height: 44px;
+  line-height: 42px;
   font-size: 26rpx;
   font-weight: 700;
 }
@@ -299,6 +303,11 @@ button::after {
   margin-bottom: 12rpx;
 }
 
+.ota-head,
+.device-record-head {
+  min-height: 44px;
+}
+
 /* 题头两端布局：左侧标题块可收缩（长标题允许换行），右侧状态/徽章永不压缩。
    不加时，长标题会占满整行，把右侧状态挤出容器 —— 表现为「离线」只显示到「离」。
    （2026-09-15 前这段的触发者是长 kicker，眉标全站删掉后改成标题。） */
@@ -345,8 +354,9 @@ button::after {
 
 .scan-panel-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  min-height: 44px;
   margin-bottom: 14rpx;
 }
 
@@ -358,15 +368,24 @@ button::after {
 }
 
 .scan-panel-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0 8rpx;
-  font-size: 22rpx;
+  font-size: 24rpx;
   color: var(--ink-48);
+}
+
+.scan-panel-close-active {
+  opacity: 0.6;
 }
 
 .scan-list {
   display: flex;
   flex-direction: column;
-  gap: 12rpx;
+  gap: 8px;
 }
 
 .scan-item {
@@ -424,7 +443,8 @@ button::after {
   align-items: center;
   justify-content: center;
   width: 120rpx;
-  height: 58rpx;
+  height: 44px;
+  min-height: 44px;
   padding: 0;
   border: none;
   border-radius: 8rpx;
@@ -1253,8 +1273,9 @@ button::after {
 
 .small-btn {
   width: 118rpx;
-  height: 62rpx;
-  line-height: 62rpx;
+  height: 44px;
+  min-height: 44px;
+  line-height: 44px;
   font-size: 24rpx;
 }
 
@@ -1294,7 +1315,7 @@ button::after {
 }
 
 .cal-input {
-  height: 78rpx;
+  height: 44px;
   padding: 0 20rpx;
   border: 0;
   background: var(--color-paper-raised);
@@ -1305,9 +1326,10 @@ button::after {
 
 .cal-row button {
   width: 100%;
-  height: 78rpx;
+  height: 44px;
+  min-height: 44px;
   border-radius: 0;
-  line-height: 78rpx;
+  line-height: 44px;
   font-size: 24rpx;
 }
 
@@ -1346,10 +1368,11 @@ button::after {
 
 .cal-reset-btn {
   width: 108rpx;
-  height: 56rpx;
+  height: 44px;
+  min-height: 44px;
   padding: 0;
   border-radius: 8rpx;
-  line-height: 56rpx;
+  line-height: 44px;
   font-size: 22rpx;
   color: var(--ink-64);
   background: var(--ink-06);
@@ -1387,7 +1410,7 @@ button::after {
 .scene-grid-basic {
   display: flex;
   flex-wrap: wrap;
-  gap: 8rpx;
+  gap: 8px;
 }
 
 /* ============== 行星太阳系排布 ============== */
@@ -1531,6 +1554,8 @@ button::after {
   display: flex;
   align-items: center;
   justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
   transform: translate(-50%, -50%);
   border: 0;
@@ -1583,7 +1608,7 @@ button::after {
   gap: 0;
   width: 100%;
   min-width: 0;
-  min-height: 76rpx;
+  min-height: 44px;
   padding: 6rpx 6rpx 20rpx;
   border: 1rpx solid var(--ink-10);
   border-radius: 12rpx;
@@ -1593,7 +1618,7 @@ button::after {
   font-weight: 800;
   text-align: center;
   box-sizing: border-box;
-  transition: transform 140ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+  transition: transform 140ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease, opacity 120ms ease;
   overflow: hidden;
 }
 
@@ -1603,13 +1628,14 @@ button::after {
 }
 
 .scene-tile-basic {
-  /* 三等分：flex-basis 显式计算，避开部分环境 grid repeat/minmax 兼容问题 */
-  flex: 0 0 calc((100% - 16rpx) / 3);
-  width: calc((100% - 16rpx) / 3);
-  max-width: calc((100% - 16rpx) / 3);
+  /* 三等分，保留每个灯效按钮至少 8px 的间距。 */
+  flex: 0 0 calc((100% - 16px) / 3);
+  width: calc((100% - 16px) / 3);
+  max-width: calc((100% - 16px) / 3);
   min-width: 0;
   margin: 0; /* 重置 button 默认 auto 边距 */
-  height: 82rpx;
+  height: 44px;
+  line-height: 1.1;
 }
 
 .scene-tile-dots {
@@ -1655,6 +1681,10 @@ button::after {
   background: var(--color-paper-deep);
   box-shadow: inset 0 -6rpx 0 rgba(255, 107, 122, 0.16);
   transform: translateY(-2rpx) scale(1.02);
+}
+
+.scene-tile-pressed {
+  opacity: 0.78;
 }
 
 .scene-tile-active .scene-tile-name {
@@ -1759,6 +1789,10 @@ button::after {
 
 /* 凭据未就绪的指路条，点击跳到 08 的 Wi-Fi 配置（gotoWifiConfig） */
 .ota-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
   margin-top: 14rpx;
   padding: 14rpx 18rpx;
   border: 1rpx dashed var(--ink-18);
@@ -2018,8 +2052,8 @@ button::after {
   right: 6rpx;
   top: 50%;
   transform: translateY(-50%);
-  width: 64rpx;
-  height: 64rpx;
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2080,7 +2114,7 @@ button::after {
      看起来就是「填入手机当前 Wi-Fi」少了尾巴。改成 auto —— 次要按钮按内容定宽，
      主按钮吃剩下的，两边都不会被裁。终端配网页（pages/nest-provision）同一条。 */
   grid-template-columns: 1fr auto;
-  gap: 14rpx;
+  gap: 8px;
   margin-top: 18rpx;
 }
 
@@ -2107,6 +2141,7 @@ button::after {
   align-items: center;
   justify-content: space-between;
   gap: 12rpx;
+  min-height: 44px;
   margin-top: 18rpx;
   padding-top: 18rpx;
   border-top: 1rpx solid var(--ink-10);
@@ -2479,7 +2514,11 @@ button::after {
 /* 预约明日：卡片右上角（原城市位置），点击取明日日出日落并下发给蝴蝶 */
 .sun-book-pill {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-width: 100rpx;
+  min-height: 44px;
   padding: 8rpx 22rpx;
   border: 1rpx solid rgba(199, 205, 226, 0.34);
   border-radius: 999rpx;
@@ -2699,10 +2738,15 @@ button::after {
   align-items: center;
   justify-content: space-between;
   gap: 10rpx;
-  min-height: 78rpx;
+  min-height: 44px;
   padding: 0 18rpx;
   background: var(--color-paper-raised);
   box-sizing: border-box;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.device-fold-cell-hover {
+  opacity: 0.72;
 }
 
 .device-fold-label {
@@ -2710,7 +2754,7 @@ button::after {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 20rpx;
+  font-size: 24rpx;
   font-weight: 800;
   letter-spacing: 1rpx;
   color: var(--color-ink);
