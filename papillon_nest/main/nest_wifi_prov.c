@@ -15,6 +15,7 @@
 #include "host/ble_hs_mbuf.h"
 #include "host/ble_uuid.h"
 #include "nest_ble_central.h"
+#include "nest_radio_coex.h"
 #include "nest_wifi.h"
 #include "nest_wifi_ui.h"
 #include "os/os_mbuf.h"
@@ -35,6 +36,18 @@ static const char *TAG = "nest_wifi_prov";
 #define NEST_PROV_STATUS_LEN 4
 #define NEST_PROV_RSSI_UNKNOWN 0x7F
 
+/* Reason the last credential blob was rejected, reported in byte 3 of the
+ * 9f7d0012 status packet (it used to be a reserved 0). Why a fourth byte instead
+ * of pretending nothing happened: the byte lengths NEST_WIFI_SSID_LEN /
+ * NEST_WIFI_PASS_LEN are counted in BYTES while the mini program's input limits
+ * are counted in CHARACTERS, so a Chinese SSID sails through the phone's own
+ * validation and is rejected here on the last chunk. Without a distinguishing
+ * code the phone can only say "sending failed" and the user retypes the same
+ * too-long password forever. */
+#define NEST_PROV_REJECT_NONE       0
+#define NEST_PROV_REJECT_TOO_LONG   1   /* SSID >= 32 B or password >= 64 B */
+#define NEST_PROV_REJECT_MALFORMED  2   /* no NUL between SSID and password  */
+
 /* flags byte of the status packet */
 #define NEST_PROV_FLAG_CRED_SAVED 0x01    /* bit0: NVS holds a usable credential */
 #define NEST_PROV_FLAG_BLOB_RECEIVED 0x02 /* bit1: this blob arrived complete   */
@@ -46,10 +59,19 @@ static const char *TAG = "nest_wifi_prov";
  * butterfly has no such guard because it never sees repeated attempts). */
 #define NEST_PROV_CHUNK_STALE_MS 5000
 
-/* Advertising window while the overlay is open and no phone has connected.
- * Restarted on every client disconnect, so a retry after a failure is not
- * penalised. */
-#define NEST_PROV_ADV_TIMEOUT_MS 180000
+/* Advertising window while a provisioning session is open and no phone has
+ * connected.
+ *
+ * T08-C: this module no longer *counts* that window. NEST_PROV_ADV_TIMEOUT_MS
+ * used to live here and was reset on every client disconnect and on every
+ * failed join, so an "advertising window" could be renewed from the outside for
+ * as long as somebody kept poking it - which made the 180 s a suggestion rather
+ * than a bound, on the one channel anybody can reach from the hallway.
+ *
+ * The single clock is nest_radio_coex's NEST_COEX_PROVISION_TIMEOUT_MS. When it
+ * runs out it publishes one edge and its consumer calls
+ * nest_wifi_prov_ble_stop_window() below. Re-opening the window needs a real
+ * user gesture, which is the whole point. */
 
 #define NEST_PROV_BLE_NAME_MAX 32
 
@@ -101,6 +123,7 @@ static bool s_apply_pending;   /* the app task still has to act on it           
 static bool s_store_failed;    /* nest_wifi_connect() failed at the NVS step     */
 static bool s_forced_failed;   /* connect call failed before the state machine
                                 * could move (see apply_pending_credentials())   */
+static uint8_t s_last_reject;  /* NEST_PROV_REJECT_*, reported in status byte 3 */
 
 /* Client (phone) link. */
 static uint16_t s_conn_handle = 0xFFFF;
@@ -111,9 +134,8 @@ static bool s_notify_dirty;
 /* Advertising reconciliation. s_adv_on mirrors the radio; the poll compares it
  * against the *desired* state instead of starting/stopping on every event. */
 static bool s_adv_on;
-static bool s_mode;          /* overlay open = provisioning mode */
-static bool s_adv_stop;      /* one-shot: provisioned or timed out */
-static int64_t s_mode_start_ms;
+static bool s_mode;          /* user opened a provisioning session            */
+static bool s_adv_stop;      /* one-shot: provisioned, cancelled or expired   */
 
 static nest_wifi_state_t s_last_state = NEST_WIFI_STATE_DISABLED;
 
@@ -233,7 +255,12 @@ static void build_status_packet(uint8_t out[NEST_PROV_STATUS_LEN])
     out[0] = effective_state();
     out[1] = flags_snapshot();
     out[2] = have_rssi ? (uint8_t)rssi : NEST_PROV_RSSI_UNKNOWN;
-    out[3] = 0;
+
+    uint8_t reject;
+    NEST_PROV_LOCK();
+    reject = s_last_reject;
+    NEST_PROV_UNLOCK();
+    out[3] = reject;
 }
 
 static void push_status(void)
@@ -328,6 +355,7 @@ static int handle_cred_write(struct os_mbuf *om)
         s_blob_received = false;
         s_store_failed = false;
         s_forced_failed = false;
+        s_last_reject = NEST_PROV_REJECT_NONE;
         /* Any pending apply from a prior blob must not point at the data we are
          * about to overwrite (TOCTOU guard). */
         s_apply_pending = false;
@@ -366,21 +394,43 @@ static int handle_cred_write(struct os_mbuf *om)
      * the phone waiting for a connection that never starts. */
     const char *sep = (const char *)memchr(s_cred_buf, '\0', s_cred_len);
     bool ok = false;
+    uint8_t reject = NEST_PROV_REJECT_NONE;
     if (sep) {
         size_t ssid_len = (size_t)(sep - (const char *)s_cred_buf);
         size_t pass_len = s_cred_len - ssid_len - 1;
         ok = ssid_len > 0 && ssid_len < NEST_WIFI_SSID_LEN && pass_len < NEST_WIFI_PASS_LEN;
+        if (!ok) {
+            /* Lengths here are BYTES. The phone counts CHARACTERS, so this branch
+             * is what a multi-byte SSID or password lands in - the reason has to
+             * reach it, or it keeps offering the same bytes to retype. Empty SSID
+             * there can only be a transport artefact, still "too long" is wrong
+             * for it, so it stays malformed. */
+            reject = (ssid_len > 0 && (ssid_len >= NEST_WIFI_SSID_LEN || pass_len >= NEST_WIFI_PASS_LEN))
+                         ? NEST_PROV_REJECT_TOO_LONG
+                         : NEST_PROV_REJECT_MALFORMED;
+        }
+    } else {
+        reject = NEST_PROV_REJECT_MALFORMED;
     }
 
     if (ok) {
         s_blob_received = true;
         s_apply_pending = true;
+        s_last_reject = NEST_PROV_REJECT_NONE;
+        s_notify_dirty = true;
+    } else {
+        s_last_reject = reject;
+        /* Publish the reason on the next poll even though nothing was applied -
+         * the write fails below, and the status packet is how the phone learns
+         * which of the two it was. */
         s_notify_dirty = true;
     }
     NEST_PROV_UNLOCK();
 
     ESP_LOGI(TAG, "credential blob complete (%u byte(s), valid=%s)", (unsigned)s_cred_len, ok ? "yes" : "no");
     if (!ok) {
+        ESP_LOGW(TAG, "credential rejected: code=%u (SSID < %d B and password < %d B, counted in bytes)",
+                 (unsigned)reject, NEST_WIFI_SSID_LEN - 1, NEST_WIFI_PASS_LEN - 1);
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
     return 0;
@@ -431,13 +481,14 @@ static void apply_pending_credentials(void)
         return;
     }
 
-    /* One driver at a time: the phone now owns the flow, so retire the
-     * on-screen overlay (which also drops provisioning mode and stops
-     * advertising). They would otherwise both call nest_wifi_connect() and the
-     * later tap would silently overwrite what the phone asked for. */
-    if (nest_wifi_ui_is_open()) {
-        nest_wifi_ui_close();
-    }
+    /* One driver at a time: the phone now owns the flow, so step the overlay
+     * back to the SSID list - but do NOT close it. Closing it used to drop
+     * provisioning mode *before* the join had a verdict, which killed the BLE
+     * advertisement the phone needs to retry with a corrected password, and with
+     * NVS already holding the previous credential there was no way back in
+     * (P1 §4 P0). The overlay takes over the reporting and closes itself once
+     * the association actually comes up. */
+    nest_wifi_ui_adopt_pending_connect(ssid);
 
     ESP_LOGI(TAG, "applying credentials for \"%s\"", ssid);
     esp_err_t ret = nest_wifi_connect(ssid, password);
@@ -464,7 +515,15 @@ static void apply_pending_credentials(void)
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "connect failed: %s (storage=%s)", esp_err_to_name(ret),
                  nest_wifi_error_is_storage(ret) ? "yes" : "no");
+        return;
     }
+
+    /* P4: this write never opened a coex PROVISIONING session - the phone talks
+     * GATT straight to nest_wifi_connect() - so exit_provisioning(true), which
+     * is what normally marks the association as the user's, is never reached.
+     * Saying it here is what stops the next sync window from dropping the
+     * network the user just typed, and what makes W3 restore it after MUSIC. */
+    nest_radio_coex_note_credentials_written();
 }
 
 /* ------------------------------------------------------------- advertising */
@@ -551,25 +610,21 @@ static void reconcile_advertising(void)
     bool stop;
     bool on;
     bool client;
-    int64_t started;
 
     NEST_PROV_LOCK();
     mode = s_mode;
     stop = s_adv_stop;
     on = s_adv_on;
     client = s_client_connected;
-    started = s_mode_start_ms;
     NEST_PROV_UNLOCK();
 
-    if (mode && !stop && !client && now_ms() - started > NEST_PROV_ADV_TIMEOUT_MS) {
-        ESP_LOGW(TAG, "provisioning window expired after %d s; reopen Wi-Fi setup to retry",
-                 NEST_PROV_ADV_TIMEOUT_MS / 1000);
-        NEST_PROV_LOCK();
-        s_adv_stop = true;
-        NEST_PROV_UNLOCK();
-        stop = true;
-    }
-
+    /* No duration check here on purpose. Expiry is nest_radio_coex's single
+     * clock, whose one consumer calls nest_wifi_prov_ble_stop_window(); the
+     * previous check lived here, latched s_adv_stop by itself and never told
+     * the screen, so the panel kept claiming "connecting" over a radio that was
+     * already off. Keeping an authoritative copy of these flags while dropping
+     * the clock is what makes "who owns the window" answerable: one owner, one
+     * edge, three teardown steps in one place. */
     bool want = mode && !stop && !client;
     if (want && !on) {
         start_advertising();
@@ -595,11 +650,26 @@ static int append_ssid(struct os_mbuf *om)
      * also what the on-screen overlay shows. Empty is legal - a fresh device
      * has never connected to anything. */
     const char *ssid = nest_wifi_get_ssid();
-    size_t len = ssid ? strlen(ssid) : 0;
-    if (len == 0) {
+    if (!ssid || ssid[0] == '\0') {
         return 0;
     }
-    int rc = os_mbuf_append(om, ssid, (uint16_t)len);
+
+    /* A 32-byte SSID can end in the middle of a multi-byte UTF-8 character;
+     * reading it out raw ships an incomplete sequence to the phone (the Wi-Fi
+     * scan in nest_wifi.c trims for exactly this reason). Trim the copy, never
+     * the driver-owned original. */
+    char buf[NEST_WIFI_SSID_LEN];
+    strlcpy(buf, ssid, sizeof(buf));
+    nest_wifi_trim_partial_utf8(buf);
+
+    size_t len = strlen(buf);
+    if (len == 0) {
+        /* Everything left was one truncated sequence: report nothing rather than
+         * a lone replacement character. */
+        return 0;
+    }
+
+    int rc = os_mbuf_append(om, buf, (uint16_t)len);
     return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
@@ -663,9 +733,12 @@ static int nest_prov_gap_event(struct ble_gap_event *event, void *arg)
         s_client_connected = false;
         s_notify_enabled = false;
         s_adv_on = false;
-        /* Fresh window: a retry after a failure must not inherit the elapsed
-         * time of the previous attempt. */
-        s_mode_start_ms = now_ms();
+        /* Advertising comes back - want becomes true again on the next poll -
+         * but nothing here touches the remaining time. It used to also reset
+         * the module's own window start, which meant the radio kept
+         * provisioning's trust while the screen had already stopped counting:
+         * reconnect (or simply repeatedly approaching the terminal) extended a
+         * window advertised as 180 s for as long as the attacker liked. */
         NEST_PROV_UNLOCK();
         ESP_LOGI(TAG, "mini program disconnected, reason=%d", event->disconnect.reason);
         return 0;
@@ -745,16 +818,50 @@ void nest_wifi_prov_set_mode(bool enabled)
 {
     NEST_PROV_LOCK();
     if (s_mode == enabled) {
+        if (!enabled) {
+            NEST_PROV_UNLOCK();
+            return;
+        }
+        /* Repeated true is not a no-op: once the window is closed - by success,
+         * by cancel or by the coex clock - s_adv_stop is latched, and with an
+         * idempotent early return the only way to clear it was a false -> true
+         * transition that nobody outside this file could trigger. Re-arming
+         * here is what makes "来一次" mean anything.
+         *
+         * No timestamp to refresh: a re-armed window is a *new* window and it
+         * is nest_radio_coex that starts counting it (see enter_provisioning),
+         * because a second clock is how the two halves of the firmware stopped
+         * agreeing about whether provisioning was running. */
+        s_adv_stop = false;
         NEST_PROV_UNLOCK();
+        ESP_LOGI(TAG, "provisioning window re-armed");
         return;
     }
     s_mode = enabled;
-    /* Entering provisioning mode clears the previous window: a fresh open must
-     * always be able to advertise, even right after a success or a timeout. */
+    /* Entering provisioning mode clears the previous window: a fresh request
+     * must always be able to advertise, even right after a success or a
+     * timeout. The duration itself belongs to nest_radio_coex. */
     s_adv_stop = false;
-    s_mode_start_ms = now_ms();
     NEST_PROV_UNLOCK();
     ESP_LOGI(TAG, "provisioning mode %s", enabled ? "on" : "off");
+}
+
+bool nest_wifi_prov_ble_available(void)
+{
+    return s_registered;
+}
+
+void nest_wifi_prov_ble_stop_window(void)
+{
+    NEST_PROV_LOCK();
+    s_adv_stop = true;
+    NEST_PROV_UNLOCK();
+    ESP_LOGI(TAG, "advertising window closed (a new user gesture is needed to reopen it)");
+}
+
+const char *nest_wifi_prov_device_name(void)
+{
+    return s_ble_name;
 }
 
 void nest_wifi_prov_poll(void)
@@ -777,6 +884,17 @@ void nest_wifi_prov_poll(void)
             s_adv_stop = true;
             s_forced_failed = false;
             s_store_failed = false;
+        } else if (state == NEST_WIFI_STATE_FAILED && s_mode) {
+            /* Still in provisioning mode and the join failed: undo the latch
+             * above so the advertisement comes back and the phone can write a
+             * corrected password without the user having to leave and re-enter
+             * the flow. That part is deliberate and stays.
+             *
+             * What no longer happens here is resetting any elapsed time - there
+             * is none in this module any more. A wrong password used to also
+             * hand back a full "180 s", i.e. one failed join per window with no
+             * upper bound on the total (T08-C / P1 §2.8). */
+            s_adv_stop = false;
         }
     }
     bool dirty = s_notify_dirty;

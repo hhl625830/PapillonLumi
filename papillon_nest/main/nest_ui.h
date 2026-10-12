@@ -19,9 +19,17 @@ extern "C" {
  * maps driver state -> visual state at the call site. */
 typedef enum {
     NEST_UI_WIFI_UNPROVISIONED = 0, /* grey - factory fresh or credentials lost */
-    NEST_UI_WIFI_PROVISIONING,      /* grey + 0.5 Hz breathe */
+    /* C22: this used to read "grey + 0.5 Hz breathe", which quoted nothing in
+     * the frozen manual. §4.1 H5-a freezes provisioning as amber 0xFF8C2B,
+     * steady. */
+    NEST_UI_WIFI_PROVISIONING,      /* amber 0xFF8C2B, steady (H5-a) */
     NEST_UI_WIFI_CONNECTED,         /* white */
     NEST_UI_WIFI_FAILED,            /* grey + red bang blinking for 30 s */
+    /* T03A §2.3 (2026-10-05): credentials ARE in NVS, the device is simply not
+     * associated because Wi-Fi is按需 (time sync only). Renders as grey - the
+     * same pixels as UNPROVISIONED but a different meaning, which is exactly
+     * why it is its own value: the tap behaviour forks on it. */
+    NEST_UI_WIFI_PROVISIONED_OFFLINE,
 } nest_ui_wifi_state_t;
 
 typedef enum {

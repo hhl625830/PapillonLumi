@@ -168,6 +168,30 @@
     **处置**：归入 **T07** 一并修，理由三条 —— ① T07 本来就要改 `app_main.c:482-483` 这两行，现在先修再在 T07 重修等于做两遍；② 工程师正在同一文件（`app_main.c`）做 T02 接线，此刻插入第三方改动必然冲突；③ 批次顺序为 **T01 → T02 → T03 → T07 → T06**，T07 排在 T06 之前，因此 C22/C23 都会**先于配网重写**被修掉，不会被拖到 T06 之后。
     ⛔ **约束**：T07 不得被推迟到 T06 之后；若因 H7 未定而拖延 T07，则 C23 必须**单独提前**修复。
 
+77. **2026-10-11 T07（无线并发策略）落地并验收** —— 新增 `main/nest_radio_coex.h` / `.c`、`scripts/test_nest_radio_coex.c`、`scripts/host_stubs/nvs.h`；修改 `main/nest_ui.h/.c`、`main/app_main.c`、`main/CMakeLists.txt`、`scripts/run_host_tests.sh`。四点接线全部到位：① `app_main.c` 图标点击改走 `nest_radio_coex_on_icon_tap()` 三值分派（**C23 本体修复**）；② `NEST_WIFI_STATE_IDLE/DISABLED` 按 `nest_radio_coex_has_credentials()` 分叉到第五态 `NEST_UI_WIFI_PROVISIONED_OFFLINE`（**C22 的一半修复**）；③ 页面边沿 push `nest_radio_coex_set_audio(mode, nest_radio_group_mode())`，且**排在** `NEST_AUDIO_SOURCE_REQUEST()` 之前 —— 这是 §12.5 A7「断 Wi-Fi → 停 SD → 静默 200 ms → 启 MIC」的顺序要求；④ 主循环 `nest_radio_coex_tick()`。`nest_radio_coex.c` 只 include `esp_log.h / nest_time.h / nest_wifi.h / nvs.h`，**无 L3/L4 头**（R5 已守住）。批准一处 T03A §9 例外：新增 `nest_wifi_connect_saved()` —— 既有 `nest_wifi_connect(ssid, password)` 强制传 ssid（语义是「记住新网络」），无法重连已存网络，而直接调 `esp_wifi_connect()` 会绕过 `nest_wifi_disconnect()` 设的 `s_retry_count` 重连抑制。
+    **验收（主理人独立复跑，未采信自述）**：构建 EXIT=0；`wc -c build/papillon_nest.bin` = **3,439,904 B**（T08-A 后 3,441,536 B）；宿主测试 **15 suites / 0 failed**，coex **59 checks / 0 fail**（T08-A 后 80 checks / 0 fail）。
+    两个门禁宏维持 `= 0`：`NEST_COEX_WIFI_STOP_ALLOWED`（待 H7-M2）、`NEST_COEX_AUDIO_TAP_PROV_ALLOWED`（待 H7-M6）。
+
+78. **2026-10-11 用户裁定：配网改双通道并存（BLE 主 + SoftAP 兜底），第 26 条判定作废。** 触发事由：用户指出「小程序已预留给 nest 配网的模块」。主理人核实后确认**两端都已实现且字节契约一致** —— 固件侧 `main/nest_wifi_prov.c`（NimBLE 外设 GATT，服务 `9f7d0010-3d5a-4f6b-9f8d-8b6f3a2c0001`，注册于 `nest_ble_central.c:521`，广播态由 `nest_wifi_ui.c:1010/1027` 开关）；小程序侧 `pages/nest-provision/index`（`app.json:5` 注册，入口跳转 `pages/index/index.js:306`，UUID 定义 `utils/ble-protocol.js:29-38`）。
+    **裁定**：**主通道 = 微信小程序 BLE**；**兜底通道 = 官方 `wifi_prov_mgr` SoftAP，仅在 BLE 通道不可用（GATT 注册失败 / 广播无法起播）时自动启用，不由用户手动选择。**
+    连带：**第 26 条「原 BLE 配网流程不再作为 V3.0 产品路径」作废**；第 64 条的 T06 范围重定义为 **T08**（不再是「替换成官方组件」，而是「BLE 主通道打通 + 回归 + 兜底」）。
+    冻结手册已同步：`§4.1:203`、`§1.5` 表 TIME 行、`§4.2 TAP`、`§19.2 H5`。作废依据写入 H5 区块。
+
+79. **2026-10-11 用户裁定：连续关联失败自动解锁 —— 防不可逆死锁。** 起因是本周期的体检发现：**三件事叠加成的产品级死锁**，不是单点 bug —— ① `on_icon_tap()` 见 NVS 有凭据即不返回 `START_PROVISIONING`（这是执行第 72 条的正确实现）；② 广播只在 `nest_wifi_prov_set_mode(true)` 之后才起，唯一调用点是 overlay 打开；③ `nest_wifi_connect()` **先写 NVS 再拨号**。叠加结果：**密码输错一次，配网入口永久关闭，小程序永远扫不到设备**，而唯一自救口「忘记网络」在那个打不开的 overlay 里。
+    **裁定**：连续 **3 次**关联失败 ⇒ `on_icon_tap()` 恢复返回「启动配网」；**计数必须落 NVS 持久化、重启保留**（否则密码错要重启 3 次才解锁，等于没修）。
+    同时裁定**配网失败不得退出配网态** —— 退出条件只有「成功 / 用户主动取消 / 180 s 超时」三种。
+    冻结手册新增 **`§4.2.1`** 承载此规则。
+
+80. **2026-10-11 配网体检结论与 T08 批次划分。** 两份只读体检：`docs/PLAN/P1_nest_prov_firmware_audit_2026-10-11.md`（40,388 B）、`../wechat_miniprogram/docs/P2_nest_prov_miniprogram_audit_2026-10-11.md`（51,204 B）。核心结论：**协议层通、生命周期层不通** —— 两侧字节契约（UUID、`[1 字节 total_len]SSID\0PASSWORD`、分片、状态 4 字节顺序、RSSI 哨兵 `0x7F`）完全一致，卡的是「怎么进入配网态」与「失败后还能不能回来」。
+    已修缺陷（T08-A）：配网入口永久关闭（第 79 条）、`nest_radio_coex_enter_provisioning()` **零调用者**使 `NEST_COEX_PROVISIONING` 成死代码（已接线到 `app_main.c` 与 `close_overlay_locked()` 漏斗）、`apply_pending_credentials()` 提前关 overlay 堵死重试（改为 `nest_wifi_ui_adopt_pending_connect()`，交由已有 poller 接管收尾）、`set_mode(true)` 幂等导致广播 180 s 过期后无法自恢复、凭据长度校验过严时通过 `9f7d0012` 第 4 字节给出区分错误码（`1 = TOO_LONG` / `2 = MALFORMED`，**固件校验口径未放宽**）、开放网络空密码、`9f7d0013` 补 UTF-8 截断。
+    待修缺陷（T08 剩余批次）：小程序侧 `offBluetoothDeviceFound()` 无参摘监听、停止扫描未等回调就建链（iOS，项目内已有正确先例 `mixins/page-ble.js:320` 但 Nest 页未继承）、无扫描超时 / 自动重扫、`maxlength` 按字符而固件按字节（中文凭据在**最后一片**被拒）、`index.wxml:89` 文案误导、`verify-protocol-parity.js` 对 Nest 服务**零覆盖**。
+    **T08 批次**：A 生命周期修复（**已完成并验收**）→ B 广播重入 → C SoftAP 兜底 → D UI 收敛至 H5-a → E 小程序侧修复。
+    ⚠ **已登记的 UI 冲突**：现有 `main/nest_wifi_ui.c` 是**整屏 overlay**（扫描列表 + 软键盘），与冻结的 H5-a「**不做全屏遮罩**」正面冲突。双通道都要在手机端输入，Nest 屏幕本不需要输入框 —— 收敛目标为「表盘与呼吸继续 + 图标转琥珀 + 可取消」。
+
+81. **2026-10-11 并发写入事件与处置。** T08-A 施工期间，**另一个 worker（身份未确认，疑为遗留 worker 复活）在 07:09–07:10 并发修改同一批文件** —— `main/nest_wifi.c/.h` 被导出 `nest_wifi_trim_partial_utf8()` 并新增 `fill_sta_config()`（开放网络走 `WIFI_AUTH_OPEN`），还一度在 `nest_wifi_prov.c` 叠加一行重复赋值（已被发现者清除）。
+    处置三条：① **未回滚** —— 逐行审查 diff 后确认这些改动本身正确，且与 T08-A 的 A3-4 / A3-5 目标一致（原 `threshold.authmode` 钉死 `WPA2_PSK` 会让空密码永远出不了驱动，属实）；② 主理人**独立复跑**构建（EXIT=0，bin **3,441,536 B**，app 分区余 78%）与全量宿主测试（**15 suites / 0 failed**，coex **80 checks / 0 fail**）确认工作树未损坏；③ 确认 **07:11:40 之后无新写入**。
+    ⛔ **纪律（写入本日志）**：**同一批文件同一时刻只派一个 worker**；只有跨仓库（固件 / 小程序 / 文档）才允许并行。worker 报告里出现「非我所致的文件变更」时，必须① 复核 diff 正确性 ② 独立重跑构建与全量测试 ③ 确认写入已停止，三者齐备才允许放行。
+
 ## 修改文件
 
 - 新建 `AGENTS.md`（仓库根）：工程铁律，取代此前 0 字节占位。

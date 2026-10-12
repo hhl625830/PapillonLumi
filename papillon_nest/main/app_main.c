@@ -19,6 +19,7 @@
 #include "nest_page_manager.h"
 #include "nest_player.h"
 #include "nest_radio.h"
+#include "nest_radio_coex.h"
 #include "nest_rhythm_layout.h"
 #include "nest_sd.h"
 #include "nest_audio.h"
@@ -37,6 +38,7 @@
 #include "nest_world_nature.h"
 #include "nest_world_rhythm.h"
 #include "nest_wifi_prov.h"
+#include "nest_wifi_prov_softap.h"
 #include "nest_wifi_ui.h"
 
 static const char *TAG = "papillon_nest";
@@ -110,6 +112,12 @@ static uint16_t s_hold_start_y;
  * a world had been idle. */
 static int64_t s_last_saver_tick_ms;
 static nest_wifi_state_t s_last_wifi_state = NEST_WIFI_STATE_DISABLED;
+/* The coexistence state is watched alongside the driver state because the icon
+ * mapping below is edge-triggered on the driver only. A provisioning success
+ * writes NVS but does not move the Wi-Fi driver out of IDLE, so without this
+ * second edge the icon would stay grey-unprovisioned until the driver happened
+ * to change on its own. See the loop. */
+static nest_coex_state_t s_last_coex_state = NEST_COEX_IDLE;
 /* Last world the audio policy has been reconciled against - see the loop. This
  * is why entering MUSIC is detected as an edge rather than as a poll: asking for
  * the SD source on every 5 ms tick would keep re-posting the same request. */
@@ -198,6 +206,86 @@ static void request_status_if_ready(void)
         return;
     }
     ESP_LOGW(TAG, "request current status failed: %s", esp_err_to_name(ret));
+}
+
+/* ------------------------------------------------- provisioning session plumbing
+ *
+ * Ownership, stated once because three modules are involved and the bug this
+ * batch fixes was caused by all three half-owning the same thing:
+ *
+ *   nest_radio_coex   owns the 180 s clock and nothing else. It publishes ONE
+ *                     expiry edge; every teardown is a reaction to it.
+ *   channel modules     own their radio object (hotspot / advertisement) and get
+ *                     told to open or close it.
+ *   this file         is the single consumer. It is the only place that runs a
+ *                     whole teardown, so the order in the frozen rules
+ *                     (stop the channel -> close the panel -> exit the
+ *                     provisioning state) exists in exactly one function, and
+ *                     "did the window close?" has exactly one answer.
+ */
+
+/* S4 / H5-a: suspend the screensaver for the whole of a provisioning session.
+ *
+ * Wired here and not inside the panel on purpose:
+ *   - the panel is one way a session becomes visible, not the only one, and a
+ *     suspend that lives inside it would be missed by any session that outlives
+ *     or bypasses the panel;
+ *   - S4 is a *screensaver* rule and nest_saver is the module that owns it, so
+ *     the call belongs to the layer that already arbitrates between the two,
+ *     not to a widget that would then be deciding screensaver policy;
+ *   - this loop is already the observer of the coex state edge, so there is no
+ *     new polling to add.
+ *
+ * nest_saver_suspend() had no product caller at all before this (only its host
+ * test), which is why H5-a's "pause the screensaver during provisioning" was a
+ * requirement on paper and not a behaviour on hardware. */
+static bool s_saver_suspended;
+
+static void reconcile_screensaver_suspension(void)
+{
+    const bool wanted = nest_wifi_ui_is_open() || nest_radio_coex_state() == NEST_COEX_PROVISIONING;
+    if (wanted == s_saver_suspended) {
+        return;
+    }
+    s_saver_suspended = wanted;
+    nest_saver_suspend(wanted);
+    ESP_LOGI(TAG, "screensaver %s (provisioning)", wanted ? "suspended" : "resumed");
+}
+
+/* Timeout: the one place the three teardown steps happen together.
+ *
+ * The panel is NOT closed here - §2.1 forbids it, and silently vanishing is the
+ * one outcome a user cannot interpret. It swaps to its result state instead. */
+static void settle_provisioning_timeout(void)
+{
+    if (!nest_radio_coex_take_provision_timeout()) {
+        return;
+    }
+    ESP_LOGW(TAG, "provisioning window expired: closing the channel and showing the result");
+
+    nest_wifi_prov_ble_stop_window();
+    nest_wifi_prov_set_mode(false);
+    nest_wifi_prov_softap_stop();
+    nest_wifi_ui_show_timeout_result();
+    /* coex already left PROVISIONING on the tick that fired the edge; this is
+     * idempotent and keeps the third step visible at the call site. */
+    nest_radio_coex_exit_provisioning(false);
+}
+
+/* Success: the frozen D-3 order, in one function, with nest_wifi_ui_close()
+ * finally having a caller. */
+static void finish_provisioning_success(void)
+{
+    ESP_LOGI(TAG, "provisioning succeeded: closing the channel and the panel");
+
+    nest_wifi_prov_ble_stop_window();
+    nest_wifi_prov_set_mode(false);
+    nest_wifi_prov_softap_stop();
+    nest_wifi_ui_close();
+    /* No network name: manual §19.2 H5-a and the copy table both rule it out -
+     * a raw SSID reads as an error message, not as confirmation. */
+    nest_ui_show_toast("家里的网络已连上");
+    nest_radio_coex_exit_provisioning(true);
 }
 
 /* T02: the five nest_effect_apply_* companions are gone - world semantics go
@@ -501,7 +589,45 @@ static void handle_touch_event(const nest_touch_event_t *event)
         } else if (nest_page_manager_get_page() == NEST_PAGE_TIME && is_tap_release(event)) {
             uint8_t index = 0;
             if (nest_ui_control_at(event->x, event->y, &index) == NEST_UI_CONTROL_WIFI_CONFIG) {
-                nest_wifi_ui_open();
+                /* T18 第 72 条 / T03A §4.2. The icon renders "not connected"
+                 * both when the device was never provisioned and when it is
+                 * provisioned but按需 disconnected, so "not connected" cannot
+                 * keep meaning "start provisioning" - it would re-run the whole
+                 * flow over credentials already in NVS. The verdict comes from
+                 * the coexistence module and nowhere else. */
+                switch (nest_radio_coex_on_icon_tap()) {
+                case NEST_COEX_TAP_START_PROVISIONING:
+                    /* Raising the panel and entering the PROVISIONING state are
+                     * two different things and they no longer happen together.
+                     * D6: nothing is advertised until the user has picked a
+                     * route, so the panel comes up with an entry button and no
+                     * radio session; picking that button is what rings
+                     * nest_radio_coex_enter_provisioning() (from the panel).
+                     * Sharing one entry point for both used to mean the panel
+                     * could not be opened without claiming the radio. */
+                    ESP_LOGI(TAG, "coex: TAP_START_PROVISIONING");
+                    nest_wifi_ui_open();
+                    break;
+                case NEST_COEX_TAP_TRY_RECONNECT:
+                    /* Same thing as opening a sync window: associate, SNTP,
+                     * drop the association again. No UI - state table #9/#11/#14
+                     * deliberately give no panel for "it has credentials and is
+                     * simply not associated right now". */
+                    (void)nest_radio_coex_request_sync_window();
+                    ESP_LOGI(TAG, "coex: TAP_TRY_RECONNECT");
+                    break;
+                case NEST_COEX_TAP_SHOW_STATUS:
+                default:
+                    /* State table #13: a tap on a connected icon shows the
+                     * network and offers 忘记网络 / 重新配网. The butterfly
+                     * status request that used to be the whole behaviour of this
+                     * branch is gone - it asks a *butterfly* for its effect
+                     * state, which has nothing to do with the Wi-Fi icon the
+                     * finger is on. */
+                    ESP_LOGI(TAG, "coex: TAP_SHOW_STATUS");
+                    nest_wifi_ui_open();
+                    break;
+                }
                 break;
             }
             request_status_if_ready();
@@ -697,8 +823,30 @@ void app_main(void)
     if (time_ret != ESP_OK) {
         ESP_LOGW(TAG, "time init failed: %s; watch face uses system uptime fallback", esp_err_to_name(time_ret));
     }
+    /* Radio coexistence (T03A / T18 第 69 条) sits above both: it needs the
+     * Wi-Fi driver to exist before it can decide whether to associate, and it
+     * needs nest_time to tell it when a sync succeeded. Non-fatal - a failed
+     * policy module leaves Wi-Fi behaving exactly as it does today. */
+    esp_err_t coex_ret = nest_radio_coex_init();
+    if (coex_ret != ESP_OK) {
+        ESP_LOGW(TAG, "radio coex init failed: %s; Wi-Fi stays unmanaged", esp_err_to_name(coex_ret));
+    }
+
     nest_ui_show_boot();
     log_heap("boot_shown");
+
+#if defined(CONFIG_PAPILLON_NEST_MIC_PROBE_LISTEN) && CONFIG_PAPILLON_NEST_MIC_PROBE_LISTEN
+    /* Diagnostic follow-up (H2): a 20 s listen session that marks the slot a
+     * clap lands on, so the L/R SELECT strap can be read off the log.
+     *
+     * Deliberately AFTER nest_ui_show_boot(): the LVGL task is up by now, so
+     * the screen shows the boot frame while this blocks - placing it before
+     * nest_lcd_init() (as it briefly was) left the panel dark for ~23 s, which
+     * reads as a dead boot. It still runs BEFORE nest_audio_init() so the
+     * throwaway RX channel does not contend with the playback TX channel.
+     * Opt-in via local sdkconfig only - never the tracked defaults. */
+    nest_mic_probe_listen();
+#endif
 
     esp_err_t touch_ret = nest_touch_init();
     if (touch_ret != ESP_OK) {
@@ -842,13 +990,27 @@ void app_main(void)
             last_status_refresh_ms = now_ms;
         }
 
+        /* Credentials are a coexistence fact, not a driver fact: writing NVS at
+         * the end of a provisioning session does not move nest_wifi's state
+         * machine, so this edge - not the driver one below - is what repaints a
+         * grey "unprovisioned" icon into grey "provisioned, offline". */
+        nest_coex_state_t coex_state = nest_radio_coex_state();
+        if (coex_state != s_last_coex_state) {
+            ESP_LOGI(TAG, "coex: %s -> %s", nest_radio_coex_state_name(s_last_coex_state),
+                     nest_radio_coex_state_name(coex_state));
+            s_last_coex_state = coex_state;
+            /* Force one more pass of the mapping below on the next iteration. */
+            s_last_wifi_state = (nest_wifi_state_t)-1;
+        }
+
         nest_wifi_state_t wifi_state = nest_wifi_get_state();
         if (wifi_state != s_last_wifi_state) {
             s_last_wifi_state = wifi_state;
-            /* Driver state -> visual state (§2.3). The UI owns the four icon
-             * states, so the mapping happens here rather than in nest_ui: the
-             * UI must not depend on the Wi-Fi driver's enum. DISABLED and IDLE
-             * both mean "no network yet", which is the same grey. */
+            /* Driver state -> visual state (§2.3). The UI owns the icon states,
+             * so the mapping happens here rather than in nest_ui: the UI must
+             * not depend on the Wi-Fi driver's enum. DISABLED and IDLE both mean
+             * "not associated", which is grey either way - but grey has two
+             * meanings now and they fork on NVS (T03A §2.3). */
             nest_ui_wifi_state_t ui_wifi_state;
             switch (wifi_state) {
             case NEST_WIFI_STATE_CONNECTING:
@@ -863,7 +1025,8 @@ void app_main(void)
             case NEST_WIFI_STATE_DISABLED:
             case NEST_WIFI_STATE_IDLE:
             default:
-                ui_wifi_state = NEST_UI_WIFI_UNPROVISIONED;
+                ui_wifi_state = nest_radio_coex_has_credentials() ? NEST_UI_WIFI_PROVISIONED_OFFLINE
+                                                                  : NEST_UI_WIFI_UNPROVISIONED;
                 break;
             }
             nest_ui_update_wifi_state(ui_wifi_state);
@@ -891,6 +1054,20 @@ void app_main(void)
              * worlds. Entering is also user activity, which the arbiter applies
              * when it clears the outgoing pages timer. */
             nest_saver_notify_page(page);
+            /* Manual §12.5 A7: drop the Wi-Fi association BEFORE the audio
+             * chain moves (stop SD -> 200 ms silence -> start MIC). Serialised
+             * on purpose: esp_wifi_disconnect() raises driver events, and
+             * folding them into A3's 200 ms window would make a MIC wake-up
+             * problem impossible to attribute. group_mode rides in on the same
+             * push as the audio scope (裁定 O2-a) so this module never asks
+             * nest_radio - no L2 -> L2 dependency. */
+            nest_coex_audio_mode_t coex_audio = NEST_COEX_AUDIO_OFF;
+            if (page == NEST_PAGE_MUSIC) {
+                coex_audio = NEST_COEX_AUDIO_MUSIC;
+            } else if (page == NEST_PAGE_RHYTHM) {
+                coex_audio = NEST_COEX_AUDIO_RHYTHM;
+            }
+            nest_radio_coex_set_audio(coex_audio, nest_radio_group_mode());
             if (page == NEST_PAGE_MUSIC) {
                 esp_err_t src_ret = NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_SD);
                 if (src_ret != ESP_OK) {
@@ -916,6 +1093,34 @@ void app_main(void)
          * same call also pushes state changes to the phone and reconciles the
          * provisioning advertisement. */
         nest_wifi_prov_poll();
+
+        /* Coexistence policy: the sync window and the provisioning timeout are
+         * both counted here, one main-loop period at a time. Same layer as the
+         * prov poll and nest_saver_tick - no task of its own. */
+        nest_radio_coex_tick(NEST_MAIN_LOOP_PERIOD_MS);
+
+        /* Everything that reacts to the provisioning session is handled here,
+         * in order, right after the clock that drives it:
+         *   1. the 180 s expiry   -> close the channel, swap the panel, leave
+         *   2. an association     -> the frozen success sequence
+         * Both read the same edge, so "the window closed" is answered once. */
+        settle_provisioning_timeout();
+
+        if (nest_radio_coex_state() == NEST_COEX_PROVISIONING && nest_wifi_is_connected()) {
+            finish_provisioning_success();
+            /* The success path calls exit_provisioning(true), so the coex state
+             * read below is already stale; the next iteration re-reads it and
+             * this branch cannot fire twice for one session. */
+        }
+
+        /* SoftAP channel: credentials received on the manager's own task are
+         * copied out there and applied here (NVS + dial), which is the same
+         * split nest_wifi_prov_poll() uses for the BLE channel. */
+        nest_wifi_prov_softap_poll();
+
+        /* S4 / H5-a: the screensaver sleeps while a provisioning session is up,
+         * and comes back the moment it is not - whichever way it ended. */
+        reconcile_screensaver_suspension();
 
         vTaskDelay(pdMS_TO_TICKS(NEST_MAIN_LOOP_PERIOD_MS));
     }

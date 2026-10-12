@@ -77,8 +77,13 @@ static const char *TAG = "nest_ui";
  * 1 Hz and gives up after 30 s, falling back to plain grey. */
 #define NEST_UI_WIFI_GREY 0x6A6A6A
 #define NEST_UI_WIFI_WHITE 0xF1FAEE
+/* H5-a (manual §19.2): while a provisioning session is open the icon is amber
+ * 0xFF8C2B and STEADY. It is the only indication the user gets that the window
+ * is open at all - a breathing icon reads as "thinking", which on this product
+ * is indistinguishable from idle, and the frozen rule is explicit that the state
+ * is a continuous one. */
+#define NEST_UI_WIFI_AMBER 0xFF8C2B
 #define NEST_UI_WIFI_BANG_COLOR 0xE52F42
-#define NEST_UI_WIFI_BREATHE_PERIOD_MS 2000
 #define NEST_UI_WIFI_BANG_PERIOD_MS 1000
 #define NEST_UI_WIFI_FAIL_TIMEOUT_MS 30000
 #define NEST_UI_WIFI_ANIM_TICK_MS 100
@@ -310,8 +315,23 @@ static void update_wifi_icon(void)
         set_wifi_bang_visible(false);
         break;
     case NEST_UI_WIFI_PROVISIONING:
+        /* H5-a. Its own case, not a fall-through into the greys: the manual
+         * freezes this state as amber STEADY and until now it rendered as grey
+         * plus the breathing below, i.e. as either "nothing happening" or
+         * "thinking" - neither of which tells the user a provisioning window is
+         * open and accepting connections, which is exactly the fact that has to
+         * be visible (H5-a 也要 let them close it). */
+        set_wifi_icon_color(NEST_UI_WIFI_AMBER);
+        set_wifi_icon_opa(LV_OPA_COVER);
+        set_wifi_bang_visible(false);
+        break;
     case NEST_UI_WIFI_FAILED:
     case NEST_UI_WIFI_UNPROVISIONED:
+    /* Provisioned but not associated: grey, like UNPROVISIONED. Deliberately
+     * not FAILED - the blinking red bang says "we tried and it broke", while
+     * this state is the normal resting state of a Wi-Fi that only wakes up for
+     * NTP (T03A §2.3, T18 第 72 条). */
+    case NEST_UI_WIFI_PROVISIONED_OFFLINE:
     default:
         set_wifi_icon_color(NEST_UI_WIFI_GREY);
         set_wifi_icon_opa(LV_OPA_COVER);
@@ -572,16 +592,11 @@ static void wifi_anim_timer_cb(lv_timer_t *timer)
         return;
     }
 
-    if (s_ui.wifi_state != NEST_UI_WIFI_PROVISIONING) {
-        lv_timer_pause(timer);
-        return;
-    }
-
-    /* 0.5 Hz breathe over a 2 s period, 40..255 alpha. */
-    float phase = (float)(elapsed_ms % NEST_UI_WIFI_BREATHE_PERIOD_MS) /
-                  (float)NEST_UI_WIFI_BREATHE_PERIOD_MS;
-    float k = 0.5f + 0.5f * sinf(phase * 2.0f * NEST_UI_PI);
-    set_wifi_icon_opa((lv_opa_t)lroundf(40.0f + 215.0f * k));
+    /* PROVISIONING used to breathe here. It no longer does - H5-a freezes it as
+     * amber and STEADY, and the two together were contradictory: a continuously
+     * open window was being drawn as something pulsing. Amber alone carries
+     * "still waiting for you"; the panel carries the words. */
+    lv_timer_pause(timer);
 }
 
 static float angle_from_point(uint16_t x, uint16_t y)
@@ -1741,7 +1756,10 @@ void nest_ui_update_wifi_state(nest_ui_wifi_state_t state)
     }
     update_wifi_icon();
 
-    bool animated = (state == NEST_UI_WIFI_PROVISIONING || state == NEST_UI_WIFI_FAILED);
+    /* The 30 s bang timeout is still animation-driven, so FAILED keeps ticking.
+     * PROVISIONING does not: it is amber and steady (H5-a), and resuming the
+     * timer for it would only give the old breathe a place to come back. */
+    bool animated = (state == NEST_UI_WIFI_FAILED);
     if (s_ui.wifi_anim_timer) {
         if (animated) {
             lv_timer_resume(s_ui.wifi_anim_timer);

@@ -3,3 +3,16 @@ dependencies:
     version: ">=5.0"
   lvgl/lvgl:
     version: "9.2.2"
+  # T08-C "手机配网" channel (SoftAP).
+  #
+  # ESP-IDF 6.0 REMOVED the in-tree `wifi_provisioning` component; see
+  # esp-idf/docs/en/migration-guides/release-6.x/6.0/provisioning.rst. It now
+  # lives in the component registry as `espressif/network_provisioning`, whose
+  # Wi-Fi half is the same wifi_prov_mgr / wifi_prov_scheme_softap pair with the
+  # symbols renamed to network_prov_*. Nothing in ~/.espressif/v6.0.2 ships it,
+  # so the component manager pulls it into managed_components/ at configure time.
+  #
+  # Pinned to ^1.0 because this project is locked to IDF v6.0.2 and that is the
+  # line the component publishes for it - do not float this.
+  espressif/network_provisioning:
+    version: "^1.0.0"

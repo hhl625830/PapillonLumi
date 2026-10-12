@@ -34,6 +34,7 @@ TESTS=(
     "gesture|-I scripts/host_stubs -I main|scripts/test_nest_gesture.c main/nest_gesture.c|"
     "transition|-I main|scripts/test_nest_transition.c main/nest_page_manager.c main/nest_transition.c|"
     "saver|-I main|scripts/test_nest_saver.c main/nest_saver.c|"
+    "coex|-I scripts/host_stubs -I main|scripts/test_nest_radio_coex.c main/nest_radio_coex.c|"
     "selftest|-I main|scripts/test_nest_selftest.c main/nest_selftest.c|"
 )
 

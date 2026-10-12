@@ -76,20 +76,60 @@ menu "Papillon Nest Configuration"
           重新生成，临时值会丢失回到 300000。这是有意为之。
 
     config PAPILLON_NEST_MIC_PROBE
-        bool "Run the one-shot microphone hardware probe at boot (STEP 05 T01)"
+        bool "Run the one-shot microphone listen probe at boot"
         default y
         help
-          开机自跑一次硬件核验：I2C 总线活性 → 全总线扫址 → ES7210
-          寄存器只读 → MIC_SD 有效电平 → I2S RX 读数 → 喂 nest_beat，
-          最后打出唯一一行结论（MIC_PRESENT / MIC_ABSENT /
-          MIC_ABSENT(INCONCLUSIVE)）。
+          开机自跑一次硬件核验：对板载 **ICS-43434**（I2S 数字输出麦克风，
+          无 I2C）在 MIC_SCK=IO15 / MIC_WS=IO2 / MIC_SD=IO39 上开一次性
+          I2S RX 通道，扫描多种 wire format（判据=RMS 最低者胜）并跑一次
+          悬空脚阴性对照（DIN 换到无网络的 IO13），打印左右槽统计与原始
+          位流，最后打出唯一一行结论。
 
-          仅诊断用，不新增任何产品可见行为，约占 12 s 启动时间。
-          关掉它**不需要删代码**：本项设为 n，nest_mic_probe.c 整个 TU
-          就编译为空，app_main.c 的调用点也在同一个 #if 里。硬件问题
-          查清之后建议关掉。
+          注意芯片身份：Rev 2.0 板载的是 ICS-43434，旧版 BOM 里的
+          MSM261S4030H0R 已停产且两者引脚不兼容（ICS-43434 无 CHIPEN）。
+          该麦克风没有 I2C 地址可扫——旧探针扫 ES7210（0x40/0x41）是在找
+          一块不在这板上的 ADC（T24），已删除。
 
-          MIC_SD (IO39) 的有效电平仍待实测，探针两个电平都会测；默认值
-          是 nest_mic_probe.c 里的 NEST_MIC_SD_ACTIVE_LEVEL 宏。
+          仅诊断用，不新增任何产品可见行为。关掉它不需要删代码：本项设为
+          n，nest_mic_probe.c 整个 TU 就编译为空。硬件查清之后建议关掉。
+
+    config PAPILLON_NEST_MIC_PROBE_LISTEN
+        bool "Also run a 20 s continuous listen session at boot (diagnostic)"
+        default n
+        depends on PAPILLON_NEST_MIC_PROBE
+        help
+          在一次性探针之后，再跑 20 秒持续监听：每 0.5 s 打印左右槽的
+          RMS/峰值，声音落下的那个槽会标 `<<< BURST`。用于拍手/说话来确认
+          读到的确实是音频——这是判断监听链路真通的唯一可靠判据
+          （「数据有变化」不算，饱和噪声同样满足）。
+
+          监听用已验证可用的配置：16-bit / 48 kHz / mclk 256。不要用
+          24-bit：ESP-IDF 强制其 mclk 为 3 的倍数（384 → 18.432 MHz），
+          本芯片无 APLL 时该频率分频误差 3.5%，采样点会漂移（T26）。
+
+          会阻塞开机约 20 秒，仅诊断用。默认关闭，需要时只改本地
+          sdkconfig（已 gitignore），不要写进 sdkconfig.defaults。
+
+
+    config PAPILLON_NEST_PA_GPIO
+        int "Speaker amplifier (APA2068A) enable GPIO"
+        default -1
+        range -1 48
+        help
+          板载播放链是 **PCM5101A(DAC) -> APA2068A(功放)**（AGENTS.md §1.1）。
+          PCM5101A 由 I2S 时钟自同步、无 I2C 配置环节，但**功放使能脚仍是
+          H1 未裁定项**：本板上并不存在 NS4150B，旧代码里的 GPIO15 是那一代
+          器件的脚，而 IO15 现在已经是 MIC_SCK，硬编码会拉错 GPIO。
+
+          默认 -1 = 未裁定。此时固件**跳过功放控制**（只在首次调用时打一条
+          LOGW），I2S 输出本身仍然正确，只是扬声器不出声。H1 裁定后只改这一
+          项即可，不需要改代码。
+
+          设为 -1 以外的 GPIO 号后，nest_audio 会在 init 时把它配置成输出，
+          并在 start/stop 时按 NEST_AUDIO_PA_ON_DELAY_MS 的顺序开关，以避免
+          pop 声。
+
+          注意：此项**不是**产品音量默认值，也不影响 I2S 引脚分配
+          （BCK=IO48 / WS=IO38 / DOUT=IO47 见 AGENTS.md §1.1）。
 
 endmenu

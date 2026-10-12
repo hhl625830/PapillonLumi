@@ -40,6 +40,11 @@ bool nest_wifi_is_connected(void);
 /* SSID of the active/last connection attempt; empty string when unknown. */
 const char *nest_wifi_get_ssid(void);
 
+/* Trim an incomplete trailing UTF-8 sequence IN PLACE. A 32-byte SSID can end in
+ * the middle of a multi-byte character; every consumer that renders or forwards
+ * it has to drop that partial sequence or it shows up as a stray byte. */
+void nest_wifi_trim_partial_utf8(char *s);
+
 /* RSSI (dBm) of the current association. Returns false - leaving *rssi
  * untouched - when not connected or when the driver has no figure yet; callers
  * that need a wire value must pick their own "unknown" sentinel rather than
@@ -58,6 +63,17 @@ bool nest_wifi_error_is_storage(esp_err_t err);
 
 /* True when both SSID and password are present in NVS. */
 bool nest_wifi_has_saved_credentials(void);
+
+/* Reconnect the network already stored in NVS.
+ *
+ * nest_wifi_connect() cannot do this: it takes an SSID and its contract is
+ * "remember this new network", so there is no way to ask for the saved one.
+ * Calling esp_wifi_connect() straight from a caller would work only until the
+ * next disconnect, because nest_wifi_disconnect() arms s_retry_count to
+ * suppress the driver's auto-reconnect and nothing outside this file may clear
+ * it - hence this entry point. Failure to load credentials is reported, not
+ * worked around: there is no other network to fall back to. */
+esp_err_t nest_wifi_connect_saved(void);
 
 /* Erase stored credentials; the current connection is dropped. */
 esp_err_t nest_wifi_forget(void);

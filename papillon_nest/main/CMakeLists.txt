@@ -20,6 +20,14 @@ idf_component_register(
         # depend only on modules already required below, so nothing new is added
         # to PRIV_REQUIRES. Host tests: scripts/test_nest_{gesture,transition,
         # saver,selftest}.c
+        # T07 (Batch 0, no hardware gate): radio coexistence policy. NOT inert
+        # either - app_main.c calls nest_radio_coex_init() at boot and
+        # nest_radio_coex_tick() every loop iteration, and it is the single
+        # place a Wi-Fi icon tap is decided, so leaving this out breaks the
+        # link (unresolved symbols), not just the feature. Pure C over
+        # nest_wifi / nest_time, both already required below, so nothing new
+        # goes into PRIV_REQUIRES. Host test: scripts/test_nest_radio_coex.c
+        "nest_radio_coex.c"
         "nest_gesture.c"
         "nest_transition.c"
         "nest_saver.c"
@@ -38,6 +46,7 @@ idf_component_register(
         "nest_ui.c"
         "nest_wifi.c"
         "nest_wifi_prov.c"
+        "nest_wifi_prov_softap.c"
         "nest_wifi_ui.c"
         "nest_season.c"
         "nest_lunar.c"
@@ -73,6 +82,12 @@ idf_component_register(
         #   If you ever want it gone from the build entirely, deleting this
         #   line is equivalent and safe.
         "nest_mic_probe.c"
+        # T10 batch 2. ICS-43434 capture on I2S1 RX (L0 HAL). Reads 16-bit /
+        # mclk 256 - see nest_mic.h for why 24-bit is unusable here. Nothing
+        # calls it yet: the L2 owner (nest_audio_source, MIC branch) is what
+        # will start it and register the sink that pumps PCM into nest_beat.
+        # Unreferenced until then, so it costs no flash.
+        "nest_mic.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES
         bt

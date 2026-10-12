@@ -20,6 +20,9 @@ static const char *TAG = "nest_time";
 static bool s_sntp_started;
 static bool s_time_synced;
 static bool s_has_rtc;
+/* Bumped by every successful sync - see nest_time_sync_generation() in the
+ * header for why "ever synced" is not enough for a sync window. */
+static uint32_t s_sync_generation;
 
 static bool time_is_valid(time_t now)
 {
@@ -49,7 +52,8 @@ static void sntp_sync_cb(struct timeval *tv)
 {
     (void)tv;
     s_time_synced = true;
-    ESP_LOGI(TAG, "system time synchronized by SNTP");
+    s_sync_generation++;
+    ESP_LOGI(TAG, "system time synchronized by SNTP (generation %u)", (unsigned)s_sync_generation);
     sync_rtc_from_system();
 }
 
@@ -118,6 +122,11 @@ bool nest_time_is_synced(void)
 bool nest_time_has_rtc(void)
 {
     return s_has_rtc || nest_rtc_available();
+}
+
+uint32_t nest_time_sync_generation(void)
+{
+    return s_sync_generation;
 }
 
 void nest_time_get_local(struct tm *timeinfo)

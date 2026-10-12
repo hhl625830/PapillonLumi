@@ -38,6 +38,26 @@ typedef struct {
 
 static nest_sd_state_t s_sd;
 
+/* Sidecars and dotfiles, not tracks.
+ *
+ * A card that has ever been touched by macOS carries an AppleDouble sidecar
+ * next to every copied file - "._Track.mp3" - plus the usual .DS_Store /
+ * .Spotlight-V100 / .fseventsd. The sidecar passes the extension test, is a
+ * regular file with a non-zero size, and contains no audio at all: the decoder
+ * finds no sync word and returns immediately, so the player advances to the
+ * next entry in milliseconds.
+ *
+ * Measured 2026-10-12 on the board: play [1] /sdcard/._ESP32-...mp3 followed
+ * 6 ms later by play [0] of the real file, on every loop of the list.
+ *
+ * Filtered at the scan rather than at the decoder because the track list is
+ * what the UI renders and the user scrolls: a phantom entry that "plays" for
+ * zero seconds is a UI defect before it is a decode defect. */
+static bool is_sidecar_or_dotfile(const char *name)
+{
+    return name[0] == '.';
+}
+
 static bool has_audio_extension(const char *name)
 {
     const char *dot = strrchr(name, '.');
@@ -79,6 +99,9 @@ static void scan_root(void)
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL && s_sd.count < NEST_SD_MAX_TRACKS) {
         if (ent->d_type != DT_REG && ent->d_type != DT_UNKNOWN) {
+            continue;
+        }
+        if (is_sidecar_or_dotfile(ent->d_name)) {
             continue;
         }
         if (!has_audio_extension(ent->d_name)) {

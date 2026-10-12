@@ -44,6 +44,16 @@ static const char *TAG = "nest_player";
  * samples. We keep the full 2x form so the defensive guard below has headroom. */
 #define NEST_PLAYER_WAV_PCM_SAMPLES (NEST_PLAYER_WAV_CHUNK * 2)
 
+/* A track that finishes faster than this produced no audio: no sync word, no
+ * readable frames, a stub file. 500 ms is far below any real track and far
+ * above the ~6 ms a dead entry takes to fall through the decoder. */
+#define NEST_PLAYER_MIN_TRACK_MS 500
+/* How many of those in a row before the player stops rolling the list. Eight,
+ * and never more than the list itself: a card whose every entry is unplayable
+ * must not spin this task at 100 % CPU - measured 2026-10-12, eight start
+ * attempts inside 500 ms with no delay anywhere on that path. */
+#define NEST_PLAYER_DEAD_TRACK_MAX 8
+
 typedef struct {
     uint8_t cmd;
     size_t index;
@@ -515,6 +525,10 @@ static void player_task(void *arg)
 {
     (void)arg;
 
+    /* Consecutive entries that produced nothing - unreadable, or a file that
+     * decodes to zero frames. Reset by any track that actually plays. */
+    uint8_t dead_tracks = 0;
+
     while (true) {
         if (track_count() == 0) {
             set_state(NEST_PLAYER_STATE_IDLE, 0, 0, 0);
@@ -556,13 +570,26 @@ static void player_task(void *arg)
         const char *path = nest_sd_track_path(index);
         ESP_LOGI(TAG, "play [%u] %s", (unsigned)index, path);
 
+        const uint8_t dead_limit = track_count() < (size_t)NEST_PLAYER_DEAD_TRACK_MAX
+                                       ? (uint8_t)track_count()
+                                       : (uint8_t)NEST_PLAYER_DEAD_TRACK_MAX;
+
         FILE *f = fopen(path, "rb");
         if (!f) {
             ESP_LOGW(TAG, "cannot open %s, skipping", path);
             s_player.want_index = (index + 1) % track_count();
+            if (++dead_tracks >= dead_limit) {
+                /* Park instead of rolling forever: IDLE is the state the loop
+                 * blocks in, so the next play command is the way back in. */
+                ESP_LOGE(TAG, "no readable track on the card (%u tried); parking",
+                         (unsigned)dead_tracks);
+                dead_tracks = 0;
+                set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+            }
             continue;
         }
 
+        const TickType_t started_at = xTaskGetTickCount();
         set_state(NEST_PLAYER_STATE_PLAYING, index, 0, estimate_duration_s(index));
 
         const char *dot = strrchr(path, '.');
@@ -576,6 +603,19 @@ static void player_task(void *arg)
 
         if (advance) {
             /* Natural end of track: roll to the next one. */
+            if ((xTaskGetTickCount() - started_at) < pdMS_TO_TICKS(NEST_PLAYER_MIN_TRACK_MS)) {
+                /* Ended before it could have made a sound - count it like an
+                 * unreadable file, or a list of dead entries spins the task. */
+                if (++dead_tracks >= dead_limit) {
+                    ESP_LOGE(TAG, "no playable track on the card (%u tried); parking",
+                             (unsigned)dead_tracks);
+                    set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+                    dead_tracks = 0;
+                    continue;
+                }
+            } else {
+                dead_tracks = 0;
+            }
             s_player.want_index = (index + 1) % track_count();
             set_state(NEST_PLAYER_STATE_PLAYING, s_player.want_index, 0,
                       estimate_duration_s(s_player.want_index));

@@ -65,3 +65,79 @@ CONFIG_LV_USE_DEMO_WIDGETS=n
 # Music player page reuses the LVGL music demo assets and spectrum tables.
 CONFIG_LV_USE_DEMO_MUSIC=y
 CONFIG_FATFS_LFN_HEAP=y
+
+# T08-C · internal DRAM budget for the SoftAP channel.
+#
+# Measured on the board, before this line: internal DRAM settles at ~10.7 KB free
+# with a largest free block of only ~5 KB, while 8 MB of PSRAM sits unused.
+# Bringing the SoftAP up in that state panics inside the Wi-Fi driver
+# (ieee80211_hostap_attach -> LoadProhibited) on most boots and returns
+# ESP_ERR_HTTPD_TASK on the rest.
+#
+# Tried first because it is the targeted version: move the Wi-Fi and LWIP buffers
+# into PSRAM. Measured: NO CHANGE AT ALL - heap[peripherals] stays at
+# internal=10747 / max_blk=5632 with it on or off, because the buffers this board
+# allocates for Wi-Fi are DMA-capped and cannot be relocated anyway. Kept
+# non-committal: it is a no-op here and is recorded so nobody re-runs the same
+# dead experiment. Remove once the budget is re-measured after a Wi-Fi driver
+# upgrade.
+# CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# What actually frees the memory: with MALLOC_ALWAYSINTERNAL at 16384 every
+# allocation of 16 KB or less is forced into internal DRAM, so ~140 KB of the
+# 2026-10-12 · RE-OPENED. The earlier "NO CHANGE" measurement was taken at
+# heap[peripherals], i.e. at boot - before the MP3 decoder exists. It could
+# not have seen this effect, because the blocks that matter are allocated
+# later, when playback starts.
+#
+# Measured on-device 2026-10-12:
+#   steady state          internal=11051  max_blk=5888   dma=6243
+#   nest_player starts    internal= 2247  max_blk=1216   dma=1543
+#   -> the decoder claims ~8.8 KB and shatters the internal heap.
+#   -> i2s_alloc_dma_desc() then cannot find a contiguous DMA buffer and
+#      playback dies with ESP_ERR_NO_MEM (MUSIC never makes a sound).
+#
+# Those 8.8 KB are libhelix's own decoder structs, allocated with plain
+# malloc() in components/libhelix_mp3/src/real/buffers.c:105-116. Plain malloc
+# honours this threshold, so at 16384 every one of them lands in internal RAM
+# even though 8.37 MB of PSRAM sits idle.
+#
+# Threshold 1024 sends them (and any other >=1 KB plain malloc) to PSRAM.
+# Allocations that genuinely must be internal - DMA descriptors, I2S buffers,
+# Wi-Fi/BLE/LVGL - use heap_caps_malloc() with explicit caps and are
+# unaffected by this knob.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+
+# T08-C · internal DRAM reclaimed for the SoftAP bring-up.
+#
+# With the shipped values the board settles at internal=10747 / max_blk=4864..6656
+# and ieee80211_hostap_attach() NULL-derefs inside the Wi-Fi driver (it wants a
+# contiguous block that is NOT available). These four give the largest single
+# contiguous block back:
+#   - 4 fewer static RX buffers (1600 B each)          -> ~6.4 KB
+#   - 8 fewer dynamic RX buffers                       -> frees the pool headroom
+#   - 16 fewer management short buffers                -> ~1 KB
+#
+# NOT attempted, on purpose: CONFIG_ESP_WIFI_SOFTAP_BEACON_MAX_LEN has
+# `range 752 1256` in components/esp_wifi/Kconfig:242, so the 192 that the
+# driver's own fallback prints ("m f beacon l=192") cannot be requested - Kconfig
+# silently clamps it back to 752. The SoftAP beacon buffer therefore always
+# costs 752 B and cannot be bought down.
+#
+# The cost is Wi-Fi RX depth. This product associates to fetch NTP once every
+# 24 h and to serve a provisioning phone - it has no throughput workload to
+# protect, so depth is the right thing to spend.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
+CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
+
+# T08-C "手机配网" (SoftAP).
+#
+# protocomm security version 0/1 STOP defaulting to y in IDF 6.0 (see the
+# release-6.0 provisioning migration guide). This channel deliberately runs with
+# NO proof of possession - the product ruling rejects a PIN because reading one
+# out would require a numeric pad on a 360 px round screen, i.e. reinstating the
+# full-screen overlay this batch deleted. So V0 has to be asked for explicitly;
+# without this line network_prov_mgr_start_provisioning() fails at runtime with
+# ESP_ERR_NOT_SUPPORTED and the button silently does nothing.
+CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_0=y

@@ -1,71 +1,73 @@
 #pragma once
 
 /*
- * STEP 05 / T01 - one-shot microphone hardware probe.
+ * Microphone listen probe (2026-10-12, ICS-43434 / Rev 2.0 board).
  *
- * A diagnostic, not a feature. It exists to answer exactly one question -
- * "can this board hear anything?" - and to print a GO / NO-GO verdict on the
- * serial log, which AGENTS.md SS6 names as this project's first diagnostic
- * surface. It adds no product-visible behaviour: nothing here is reachable
- * from the UI, and with CONFIG_PAPILLON_NEST_MIC_PROBE=n the whole module
- * compiles away (see Kconfig.projbuild).
+ * A diagnostic, not a feature. It answers one question - "can this board hear
+ * anything?" - and prints a GO / NO-GO verdict on the serial log (AGENTS.md
+ * SS6). Nothing here is reachable from the UI, and with
+ * CONFIG_PAPILLON_NEST_MIC_PROBE=n the whole module compiles away.
  *
- * Why it is L0 but not *only* L0
- * ------------------------------
- * The probe is a boot-time L0 diagnostic: it drives I2C through nest_i2c
- * (never nest_lcd), and it never calls the audio arbiter - it builds its own
- * throwaway I2S RX channel and deletes it again, so "can we hear" and "wire
- * the arbiter up" stay two separate, separately revertable questions.
+ * The board's microphone is the ICS-43434 (TDK InvenSense), an I2S
+ * *digital-output* MEMS mic with no I2C control surface at all - the ES7210
+ * recording ADC the earlier probe chased is NOT on this board (T24 /
+ * AGENTS.md). It is a clock-less I2S slave on MIC_SCK=IO15 / MIC_WS=IO2 /
+ * MIC_SD=IO39.
  *
- * It does read nest_beat.h, which is nominally L2, so the dependency arrow
- * points up. Two things make that acceptable *for this module only*:
- *   1. nest_beat is a pure algorithm TU - its header pulls in nothing but
- *      <stdbool.h>/<stddef.h>/<stdint.h>, so no layer is actually dragged in;
- *   2. the exception disappears the moment CONFIG_PAPILLON_NEST_MIC_PROBE=n,
- *      and it disappears for good in T02, when the capture task (L2, above
- *      both) is what feeds nest_beat.
- * A permanent L0 -> L2 edge would be a layering defect; this is a scaffolding
- * edge with an expiry date, and it is called out here so nobody copies it.
+ * NOTE ON THE OLD PART NUMBER: older BOMs and the old schematic name an
+ * MSM261S4030H0R. That part is discontinued and is NOT what is fitted - the
+ * Rev 2.0 board carries the ICS-43434 instead, and the two are not
+ * pin-compatible (the ICS-43434 has no CHIPEN pin). Do not "correct" this
+ * back to MSM261.
  *
- * Step 0 is a report, not a gate
- * -----------------------------
- * The first field run stopped the probe at Step 0 with "I2C MAIN bus dead",
- * because the playback codec at 0x18 did not ACK. The bus was not dead: the
- * PCF85063 at 0x51 reads and writes on that same bus every boot. One silent
- * device is not evidence about a bus, and gating on it meant the full scan -
- * the only step that can answer whether the ES7210 is present - never ran.
- * 0x18 is now logged as a diagnostic finding (and it is a real one: the
- * playback codec is not answering, which is a MUSIC-side defect) while the
- * scan carries the actual connectivity verdict. See step0_report_es8311().
- *
- * What it does NOT do, deliberately
- * ---------------------------------
- * T01 only READS the ES7210 over I2C. It writes no codec register at all -
- * no reset, no clock, no MICBIAS, no gain. So the expected result once the
- * ES7210 does answer is "registers read back, I2S RX returns all zeros", and
- * that is reported as NO-GO-B pointing at T02 - not a bug to work around.
- * See the NO-GO-B wording in nest_mic_probe.c.
+ * The probe SCANS wire formats rather than assuming one, because the working
+ * configuration is not the one the datasheet suggests: 24-bit is unusable here
+ * (see the file header of nest_mic_probe.c), and 16-bit @ 48 kHz with
+ * mclk_multiple 256 is the only one measured to produce audio.
  *
  * Loopback, and why the channel is throwaway
  * ------------------------------------------
- * If dout == din, IDF's i2s_std_set_gpio() silently wires the ESP32's own
- * TX data output back into its RX data input. Playback would then "prove"
- * that the microphone works while measuring nothing but the speaker. The
- * probe defends against that twice over: dout is I2S_GPIO_UNUSED so the
- * loopback branch is unreachable, and app_main.c calls this before
- * nest_audio_init() so no TX channel exists yet at all. The channel is then
- * destroyed with i2s_del_channel() - disable alone leaves the GPIO matrix
- * routed and would contend with the channel T02 builds.
+ * dout is I2S_GPIO_UNUSED so the ESP32's TX output can never feed back into
+ * its RX input, and app_main.c calls this before nest_audio_init() so no TX
+ * channel exists yet. The channel is destroyed with i2s_del_channel() so the
+ * GPIO matrix is free for the capture task that T02 builds later.
  */
 
-/* Run the whole probe once: I2C liveness -> bus scan -> ES7210 registers ->
- * MIC_SD active level -> I2S RX contents -> nest_beat. Always prints exactly
- * one verdict line: MIC_PRESENT / MIC_ABSENT / MIC_ABSENT(INCONCLUSIVE).
+/* Run the whole probe once: for each sample rate, open a throwaway I2S RX
+ * channel on the mic pins, read blocks, print per-slot statistics, close it.
+ * Always prints exactly one verdict line: MIC_PRESENT / MIC_ABSENT /
+ * MIC_ABSENT(INCONCLUSIVE).
  *
- * Blocking for roughly 12 s (I2C ~1 s, MIC_SD sweep 1.2 s, RX blocks 0.2 s,
- * beat window 10 s - SS5.2's "~1.5-2 s" estimate predates the 10 s beat
- * window mandated by SS5.3 Step 5, and the specific requirement wins).
- *
- * Safe to call only from app_main, before nest_audio_init(). Not reentrant;
- * not thread-safe; returns void because a probe has no caller to report to. */
+ * Blocking for a few seconds (2 rates x 5 blocks x ~0.2 s each). Safe to call
+ * only from app_main, before nest_audio_init(). Not reentrant; not
+ * thread-safe; returns void because a probe has no caller to report to. */
 void nest_mic_probe_run(void);
+
+/* Continuous listen follow-up: after the sweep has shown the chain is wired,
+ * this answers the NEXT question - which I2S slot the microphone drives. The
+ * un-driven slot reads as floating full-scale noise, so both slots look alike
+ * until something makes a sound; each 0.5 s window prints both slots' RMS and
+ * peak, and the slot that moves with a clap/voice is marked <<< BURST.
+ *
+ * Blocking for ~20 s. Same preconditions as nest_mic_probe_run(): app_main
+ * only, before nest_audio_init(). */
+void nest_mic_probe_listen(void);
+
+/*
+ * Capture smoke test: drive the real capture module (nest_mic) into the real
+ * detector (nest_beat) and print what comes out.
+ *
+ * This is the end-to-end check that neither half alone can give: the probe
+ * proves the wire carries something, and nest_beat's own host test proves the
+ * detector works on synthetic PCM - but only this proves the two agree, that
+ * the sample rate matches, and that a clap in the room turns into a rising
+ * energy with onsets on top of it.
+ *
+ * Lives here rather than in nest_mic because a HAL may not call up into a
+ * service; this file is the one diagnostic already licensed to touch
+ * nest_beat.h (AGENTS.md §3.3). It does not grant ownership of the capture
+ * path - see R4 - it is a boot-time measurement that stops before returning.
+ *
+ * Blocking for ~15 s. app_main only.
+ */
+void nest_mic_probe_capture_smoke(void);

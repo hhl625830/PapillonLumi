@@ -62,7 +62,20 @@
 2. **代码存在 ≠ 产品需求**：不许因为某个函数已经存在，就把它当作应该保留的功能。
 3. **未确认一律标「待确认 / UNVERIFIED」**：未验证的 GPIO 路由、音频格式、寄存器值、阈值、协议字段与时序，**不准写成常量进固件**；先写成带 `TODO(门禁编号)` 的显式占位并登记到 `docs/PLAN/`。
 
-当前未闭环的硬件门禁：**H1**（实物板型 / BOM 目视）、**H2**（麦克风选配电阻 + GPIO + I2S 格式）。门禁未过之前，**不进入麦克风采集与 IMU 运动交互的产品化 Coding**；纯算法与宿主侧模拟测试可继续。
+当前未闭环的硬件门禁：**H2**（麦克风选配电阻实装与连通性）、**H7**（板级射频并发 / 内存实测，见
+`docs/PLAN/H7_实测判据表_2026-10-11.md`）。**IMU 运动交互的产品化 Coding 仍受 H2 阻塞**；
+**麦克风采集已解除阻塞**（见下），纯算法与宿主侧模拟测试不受影响。
+
+**麦克风 I2S 格式一项已于 2026-10-12 闭环**（上板实证，见
+`docs/PLAN/T26_mic_listen_chain_established_2026-10-12.md`）：监听链路实测通，
+可用配置为 **16-bit / 48 kHz / `mclk_multiple=256` / slot32 / ws32**。
+根因是 24-bit 强制 `mclk_multiple=384`（18.432 MHz）在 ESP32-S3（**无 APLL**）上分频误差 3.5%，
+导致采样点漂移；改 16-bit 用 256（12.288 MHz）后误差降到 0.16%，采样点锁住。
+⇒ **麦克风采集一律用 16-bit + mclk 256**，不要退回 24-bit。
+
+**H1（实物板型 / BOM 目视）已于 2026-10-12 闭环**（微雪原理图 + 官方示例包，见
+`docs/PLAN/T24_hardware_facts_from_waveshare_2026-10-12.md`）：功放使能脚一项的答案是
+**没有**，`CONFIG_PAPILLON_NEST_PA_GPIO = -1` 是终值而非占位。
 
 ---
 
@@ -192,14 +205,34 @@ fi
 | **I2C MAIN**（`NEST_I2C_BUS_MAIN`，I2C_NUM_0）   | `SDA=IO11 / SCL=IO10`；挂载 **TCA9554(0x20) · PCF85063 RTC(0x51) · QMI8658C IMU(0x6B)**                                       |
 | **I2C TOUCH**（`NEST_I2C_BUS_TOUCH`，I2C_NUM_1） | `SDA=IO1 / SCL=IO3`，**独占**给 CST816，400 kHz。不许往这条总线上挂第二个设备                                                                  |
 | **I2S0 播放**                                   | `BCK=IO48 / LRCK(WS)=IO38 / DOUT=IO47`，44.1 kHz / stereo / 16-bit 默认                                                       |
-| **PCM5101A + APA2068A**                       | 播放链；**无 I2C 配置环节**，DAC 由 I2S 时钟自同步。2026-10-05 起：MCK 不接（旧 `MCK=IO2` 与 `MIC_WS=IO2` 冲突）、PA 使能脚待 H1 裁定，**未裁定前不许硬编码任何功放 GPIO** |
-| **MIC 网络**                                    | `WS=IO2 / SCK=IO15 / SD=IO39`（对应 MSM261S4030H0R，走 I2S1）                                                                    |
+| **PCM5101A + APA2068A**                       | 播放链；**无 I2C 配置环节**，DAC 由 I2S 时钟自同步。MCK 不接（旧 `MCK=IO2` 与 `MIC_WS=IO2` 冲突）。**功放无软件使能脚**（H1 已闭环）：`CONFIG_PAPILLON_NEST_PA_GPIO = -1` 是**正确值**，不要"修好"它；功放硬件常开，固件无法静音或关断。2026-10-12 上板实测播放链路通（`nest_audio: audio stream started`，无 `init_std_mode failed`） |
+| **MIC 网络**                                    | `WS=IO2 / SCK=IO15 / SD=IO39`（对应 **ICS-43434，走 I2S1**）。**注意芯片身份**：板子为 Rev 2.0，麦克风是 **ICS-43434（TDK InvenSense）**；BOM/旧原理图里的 `MSM261S4030H0R` 是**旧版条目**（已停产），两者引脚完全不同。2026-10-12 上板实测监听链路通，详见 §5.4 |
 
-### 5.3 待确认资源（**H1 / H2 未闭环，禁止硬编码**）
+### 5.3 待确认资源（**H2 未闭环，禁止硬编码**）
 
-- 麦克风采样格式：slot 宽度、位宽、有效对齐方式、采样率、`MIC_EN` 有效电平 —— **H2 才行**。
-- R30 / R64 / R46 等选配电阻实装与连通性、`MIC_SD` 有效电平 —— **H2 才行**。
-- APA2068A 是否有 SD/MUTE 使能脚 —— **H1 才行**。
+- ~~麦克风采样格式：slot 宽度、位宽、对齐、采样率~~ **已闭环（2026-10-12，T26）**：
+  **16-bit / 48 kHz / `mclk_multiple=256` / slot32 / ws32 / Philips+bit_shift**，实测拍手 RMS 动态跨度 >100 倍。
+  ⚠ **不要用 24-bit**：ESP-IDF 强制其 `mclk_multiple` 为 3 的倍数（384 → 18.432 MHz），
+  ESP32-S3 无 APLL 时该频率分频误差 3.5%，采样点会漂移，读出来是满量程方波。
+- R30 / R64 / R46 等选配电阻实装与连通性 —— **H2 才行**。
+  ⚠ `MIC_SD` 是 **Serial Data**，不是关断脚；`MIC_EN` 网络上没有 ESP32 GPIO。把 IO39 当使能脚推高低
+  电平是错的（会与 I2S 数据线打架），固件侧已用 `NEST_MIC_ENABLE_GPIO = -1` 表达"硬件常开"。
+  （ICS-43434 本身**没有 CHIPEN 使能脚**，`MIC_EN` 是沿用旧 MSM261 的网络名。）
+
+### 5.4 麦克风（ICS-43434）已确认要点
+
+| 项目 | 值 | 依据 |
+| --- | --- | --- |
+| 芯片 | **ICS-43434**（6 脚 LGA，非 MSM261 的 8 脚） | 微雪 FAQ「新旧版差异说明」原文 + 用户确认（Rev 2.0） |
+| 引脚 | 1=WS 2=LR 3=GND 4=SCK 5=VDD 6=SD | ICS-43434 数据手册 DS-000069 v1.2 |
+| 使能脚 | **无 CHIPEN**，麦克风硬件常开 | 同上；`MIC_EN` 网络为旧 MSM261 遗留名 |
+| LR 声道 | 脚内 100 kΩ 下拉，悬空 = 左声道；**实测两槽数据完全相同**，取任一槽即可 | 数据手册 + 上板实测 |
+| 采样率分档 | 高性能 23–51.6 kHz / 低功耗 6.25–18.75 kHz | 数据手册 |
+| 帧格式 | 24-bit 装在 32-bit word，64 SCK/WS，MSB 延迟 1 SCK，SD 在 LSB 后三态（需 100 kΩ 下拉） | 数据手册 |
+| **可用采集配置** | **16-bit / 48 kHz / mclk 256 / slot32 / ws32** | T26 上板实测（24-bit 因 mclk 分频误差不可用） |
+- ~~APA2068A 是否有 SD/MUTE 使能脚~~ **已闭环（2026-10-12，T24 §3）**：**没有**。三条独立证据
+  （原理图音频网络只有 `PCM_AUDIO_L/R` 与 `VOLP/N/RP/RN`、官方 ESP-IDF `PCM5101.c` 零 GPIO 操作、
+  官方 Arduino 只有三脚 `setPinout`）一致。
 - ~~QMI8658C 的 INT1/INT2 经 TCA9554 EXIO4/EXIO5~~ **已闭环（2026-10-05，微雪官方「内部硬件连接」表）**：**`IMU_INT1 = EXIO5`、`IMU_INT2 = EXIO4`**，IO 扩展器官方型号 **TCA9554PWR**。中断**极性**仍需实测。
   ⚠ 官方写 QMI8658（无尾缀 C），项目沿用的 QMI8658C 待实物丝印复核；官方另有「不同型号兼容性不同、依赖库不可通用」的提示，选型不要想当然。
   ⛔ FAQ 只列了板载地址 0x15/0x20/0x51，**没有 0x6B** —— 那是 FAQ 不全，**不得据此推断 IMU 不存在**；官方资源清单明确列出 QMI8658。完整厂商事实见 `docs/PLAN/H0_vendor_facts_waveshare_2026-10-05.md`。
@@ -263,7 +296,7 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 7. **总线速率不要为了"让某个器件答应"而调」。**：`CONFIG_PAPILLON_NEST_I2C_MAIN_FREQ_KHZ` 只影响寄存器事务，不影响 `i2c_master_probe()`（IDF v6.0.2 把探测时序写死 100 kHz）。「扫在 400 kHz 所以某器件不答应」这个解释**从来不成立**。
 
 
-## 9. 模块清单（`main/` 现状，2026-10-05 实测）
+## 9. 模块清单（`main/` 现状，2026-10-12 复核）
 
 层标注取自各文件头自述；「状态」列记的是**是否已满足 V3.0 手册要求**，不是「文件是否存在」。
 
@@ -273,7 +306,7 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | ------------------------ | -------------------------------------------------- | ------------------------------------------ |
 | `app_main.c`             | 启动编排、触摸派发、主循环、看门狗式状态刷新                             | 存在待整理项：音源策略与触摸几何将迁出至各自 Service/手势模块（见 3.3） |
 | `nest_page_manager.c/.h` | 世界切换的唯一出口，持有 `transition_context_t`                | **缺陷**：世界列表环绕，与 N5（线性不循环）冲突                |
-| `nest_gesture`（**待建**）   | 手势几何判定（N1/N4）、HOLD 五态机（§10.4）、按页绑定垂直滑与 HOLD（N2/N3） | 占位，归入 Batch 0                              |
+| `nest_gesture`           | 手势几何判定（N1/N4）、HOLD 五态机（§10.4）、按页绑定垂直滑与 HOLD（N2/N3） | **已建**（宿主单测 gesture 46 checks / 0 fail）。五态机已接通；RHYTHM 侧 5 s 阈值未接（见 `nest_world_rhythm` 行） |
 
 ### L3 UI / WORLD
 
@@ -282,7 +315,7 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | `nest_ui.c/.h`           | 主 UI、表盘、Wi-Fi 图标、屏保（sleep_layer）、色盘 overlay、页面容器 | **缺陷**：屏保只在 TIME 生效（违反 S1/S5）；色盘 overlay 与 §9.3 冲突，待产品裁定                                                                                                                                                            |
 | `nest_music.c`           | MUSIC 页（基于 LVGL music demo 移植）                   | 2026-10-05 T01/P4-a 已落地音频不可用态：`playback_available() = nest_audio_source_is_available(SD) && nest_player_is_ready()`，不可用时标题「音频输出不可用」+ 真实曲目数 + 隐藏 slider/time_label，无 ES8311 字样。控件与文案归属本文件，`nest_ui.c:1790-1797` 只做转发 |
 | `nest_world_nature.c/.h` | NATURE 24 节气 / 72 候四层语义                          | **世界层范本**：正确的分层写法，照它写新世界                                                                                                                                                                                            |
-| `nest_world_rhythm.c/.h` | RHYTHM 世界（五态、编号 01–09、HOLD 3/5 s）                | **占位 + 待建**：Beat 帧靠外部注入（`set_frame()`），§8.5.2 七项视觉与真机 MIC 均待接                                                                                                                                                       |
+| `nest_world_rhythm.c/.h` | RHYTHM 世界（五态、编号 01–09、HOLD 3/5 s）                | 五态机与 §8.5.2 视觉已落地，Beat 帧靠外部注入（`set_frame()`）。**待办**：HOLD 5 s 结束仪式未接 —— 判定处只比较 `< 3000` ms，5 s 与 3 s 完全等价，**「长按 5 秒解散蝴蝶」在固件中从未存在**。按 T23 §3 补齐：纯视觉（呼吸急促→飞散）、留在 RHYTHM、白蝶归零、允许重新配对。真机 MIC 音源**已解除 H2 阻塞**（2026-10-12 T26，监听链路实测通） |
 | `nest_wifi_ui.c`         | 自建 Wi-Fi 配置 UI（AP 列表 + 软键盘）                      | **缺陷**：属旧 BLE 配网路径残留，与 §4.1/H5-a 冲突；且 L3→L0 直连，见 3.3                                                                                                                                                                |
 
 ### L2 SERVICE
@@ -298,8 +331,9 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | `nest_music_profile.c/.h`            | 播放态 → `butterfly_response_t`           | 待扩展：前台活性门控                                                                                                                                          |
 | `nest_season.c/.h`、`nest_lunar.c/.h` | 节气 / 72 候 / 农历（纯算法）                    | 已完成，含生成表的 `_Static_assert` 自校验                                                                                                                      |
 | `nest_pair`                          | Butterfly 槽位 01–09 与配对状态机（§16）         | **已落地，未接线**：文件与宿主测试（72/0）就绪，**但没有任何生产路径调用它**——`app_main.c:667` 的 5 s 扫描轮询仍直连 `nest_ble_central_start_scan()`（C21）。接线安排在 C21/T06 收口时。**文件存在 ≠ 功能接通** |
-| `nest_saver`（**待建**）                 | 屏保仲裁（S1–S6 逐页计时 / 例外）                  | 占位，归入 Batch 0                                                                                                                                       |
-| `nest_selftest`（**待建**）              | 静默启动自检与降级位（E1–E6）                      | 占位，归入 Batch 0                                                                                                                                       |
+| `nest_saver`                 | 屏保仲裁（S1–S6 逐页计时 / 例外）                  | **已建**（宿主单测 saver 27 checks / 0 fail），由主循环 tick 驱动，配网期间可挂起                                                                                            |
+| `nest_selftest`              | 静默启动自检与降级位（E1–E6）                      | **已建**（宿主单测 selftest 28 checks / 0 fail）                                                                                                            |
+| `nest_radio_coex`            | 射频并发策略（T03A）：同步窗口 / 配网会话 / 音频作用域 / 图标点按裁决 | **已建**（宿主单测 coex 126 checks / 0 fail）。2026-10-12 落地 W3：只有**配网产生的连接**会被跨窗口保留并在退出 MUSIC/RHYTHM 时恢复；例行 24 h 校时窗口自己拨的连接"校完即断" |
 
 ### L1 DOMAIN（纯类型 / 纯算法，只许依赖 C 标准库）
 
@@ -319,14 +353,15 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | `nest_i2c.c/.h`                              | **共享 I2C 总线唯一持有者**（MAIN / TOUCH 两条）  | 稳定；RTX→QMI8658C 待接入                       |
 | `nest_lcd.c/.h`                              | ST77916 QSPI + LVGL 端口 + LCD 互斥锁     | 稳定（`lv_*` 的既定例外）                          |
 | `nest_touch.c/.h`                            | CST816 轮询与事件合成                       | 稳定；不接手势语义（N1 属 L4）                        |
-| `nest_audio.c/.h`                            | I2S0 TX 播放                           | **待迁移**：整条 ES8311 序列要删（详见 1.1 与 5.2）      |
+| `nest_audio.c/.h`                            | I2S0 TX 播放（PCM5101A + APA2068A）      | **迁移已完成（2026-10-12）**：ES8311 序列已删，无 I2C 环节，音量走软件 PCM 缩放，功放无使能脚。上板实测播放通 |
 | `nest_sd.c/.h`、`nest_rtc.c/.h`、`nest_time.c` | SD / PCF85063 / 时间 base              | 稳定                                        |
 | `nest_ble_central.c/.h`                      | NimBLE 唯一入口 + Butterfly central GATT | 稳定；R2 合规（无 `lv_*`）                        |
 | `nest_espnow.c/.h`                           | ESP-NOW 组播                           | 稳定                                        |
 | `nest_wifi.c/.h`、`nest_wifi_prov.c/.h`       | Wi-Fi + 配网 GATT                      | **路径待切换**至官方 `wifi_prov_mgr` SoftAP（§4.1） |
-| `nest_mic_probe.c/.h`                        | 一次性麦克风硬件探针（诊断）                       | **待重写**：仍建立在已证伪的 ES7210 假设上               |
-| `nest_mic`（**待建**）                           | MSM261S4030H0R I2S1 RX               | **H2 阻塞**                                 |
-| `nest_imu_qmi8658`（**待建**）                   | QMI8658C 驱动                          | **H1 阻塞**                                 |
+| `nest_mic_probe.c/.h`                        | 一次性麦克风硬件探针（诊断）                       | **已重写并结案（2026-10-12，T26）**：`BCK=15 / WS=2 / DIN=39 / MCK=NC`，`NEST_MIC_ENABLE_GPIO=-1`。含三项诊断能力：格式扫描（8 变体，判据=RMS 最低者胜）、悬空脚阴性对照（DIN 改 IO13）、原始位流 dump。监听链路实测通 |
+| `nest_wifi_prov_softap.c/.h`、`nest_wifi_prov_portal.c/.h` | SoftAP / 手机配网兜底通道（配网双通道并存） | 已建；BLE 为主通道，SoftAP 自动兜底 |
+| `nest_mic`（**待建**）                           | **ICS-43434** I2S1 RX（**不是** MSM261S4030H0R，那是旧版已停产型号） | **麦克风侧 H2 已解除**（采样格式已闭环，2026-10-12 T26）；可开工，配置照 §5.4：**16-bit / 48 kHz / `mclk_multiple=256` / slot32 / ws32**，两槽数据相同、取任一槽即可 |
+| `nest_imu_qmi8658`（**待建**）                   | QMI8658C 驱动                          | **仍受 H2 阻塞**（选配电阻实装与连通性未闭环；麦克风那一项已解除，不代表 IMU 也可开工） |
 | `lcd_driver/esp_lcd_st77916/`                | 第三方 ST77916 实现                       | 不改，除非必要                                   |
 
 ---

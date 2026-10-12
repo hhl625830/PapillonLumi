@@ -20,6 +20,21 @@
 
 static const char *TAG = "nest_wifi";
 
+/* Fill a STA config from a credential pair. threshold.authmode is the MINIMUM
+ * authmode accepted from the AP, so pinning it to WPA2_PSK (the old constant)
+ * made every open network undialable: with an empty password esp_wifi_connect()
+ * has nothing to negotiate and the association never leaves the driver. Open
+ * networks are legal - the mini program may not offer them yet, but the overlay
+ * does (crypted delegate tap) and the BLE peer already allows a zero-length
+ * password - so the threshold follows the password instead of fighting it. */
+static void fill_sta_config(wifi_config_t *config, const char *ssid, const char *password)
+{
+    strlcpy((char *)config->sta.ssid, ssid, sizeof(config->sta.ssid));
+    strlcpy((char *)config->sta.password, password, sizeof(config->sta.password));
+    config->sta.threshold.authmode = config->sta.password[0] == '\0' ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    config->sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+}
+
 static EventGroupHandle_t s_wifi_events;
 static nest_wifi_state_t s_state = NEST_WIFI_STATE_DISABLED;
 static char s_active_ssid[NEST_WIFI_SSID_LEN];
@@ -27,6 +42,19 @@ static int s_retry_count;
 static bool s_netif_ready;
 static bool s_wifi_started;
 static bool s_scan_in_flight;
+/* Set by nest_wifi_disconnect() and cleared by the next connect attempt.
+ *
+ * Why it exists: dropping the association on purpose (audio scope, end of a
+ * sync window) still makes the driver emit WIFI_EVENT_STA_DISCONNECTED. The
+ * handler used to treat every such event as a join attempt that ran out of
+ * retries - because disconnect() parks s_retry_count at MAX_RETRY to suppress
+ * the driver's own reconnect loop - and landed on NEST_WIFI_STATE_FAILED.
+ * nest_radio_coex counts FAILED edges, so three page changes into MUSIC were
+ * enough to unlock the provisioning entry over perfectly good credentials.
+ *
+ * A deliberate drop is not a failed join, and the two must be distinguishable
+ * downstream. See AGENTS.md §10.4 (comments say why). */
+static bool s_user_disconnect;
 
 static void set_state(nest_wifi_state_t state)
 {
@@ -104,6 +132,14 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
         if (s_scan_in_flight) {
             return;
         }
+        if (s_user_disconnect) {
+            /* Ours, not the AP's: park in IDLE rather than FAILED so the
+             * failure counters upstream stay honest. */
+            s_user_disconnect = false;
+            s_retry_count = 0;
+            set_state(NEST_WIFI_STATE_IDLE);
+            return;
+        }
         if (s_state == NEST_WIFI_STATE_CONNECTED) {
             ESP_LOGW(TAG, "Wi-Fi dropped, reconnecting");
             s_retry_count = 0;
@@ -136,13 +172,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
 static esp_err_t start_connect(const char *ssid, const char *password)
 {
     wifi_config_t wifi_config = { 0 };
-    strlcpy((char *)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
-    strlcpy((char *)wifi_config.sta.password, password, sizeof(wifi_config.sta.password));
-    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-    wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    fill_sta_config(&wifi_config, ssid, password);
 
     strlcpy(s_active_ssid, ssid, sizeof(s_active_ssid));
     s_retry_count = 0;
+    /* A new credential is a real join attempt: it must be allowed to fail. */
+    s_user_disconnect = false;
     set_state(NEST_WIFI_STATE_CONNECTING);
 
     if (s_wifi_started) {
@@ -187,10 +222,7 @@ esp_err_t nest_wifi_init(void)
     }
 
     if (have_credentials) {
-        strlcpy((char *)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
-        strlcpy((char *)wifi_config.sta.password, password, sizeof(wifi_config.sta.password));
-        wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-        wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+        fill_sta_config(&wifi_config, ssid, password);
         strlcpy(s_active_ssid, ssid, sizeof(s_active_ssid));
         set_state(NEST_WIFI_STATE_CONNECTING);
     } else {
@@ -271,6 +303,44 @@ esp_err_t nest_wifi_connect(const char *ssid, const char *password)
     return start_connect(ssid, password ? password : "");
 }
 
+esp_err_t nest_wifi_connect_saved(void)
+{
+    char ssid[NEST_WIFI_SSID_LEN] = { 0 };
+    char password[NEST_WIFI_PASS_LEN] = { 0 };
+    if (!load_credentials(ssid, sizeof(ssid), password, sizeof(password))) {
+        ESP_LOGW(TAG, "no saved credentials to reconnect");
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    /* Already dialling - or already up. nest_wifi_init() starts the saved
+     * network on its own, so a caller that asks for it a moment later (coex's
+     * boot sync window lands ~30 ms into that attempt) is asking for something
+     * that is already happening. esp_wifi_connect() answers ESP_ERR_WIFI_CONN
+     * for that, and reading it as a failure is how coex ended up logging
+     * "radio coex init failed ... Wi-Fi stays unmanaged" on every boot with
+     * credentials (measured 2026-10-12).
+     *
+     * The request is idempotent: what is wanted is the association, and it is
+     * under way. Rearm the retry counter anyway - that is the part that decides
+     * whether a later drop comes back - and report success. */
+    if (s_state == NEST_WIFI_STATE_CONNECTING || s_state == NEST_WIFI_STATE_CONNECTED) {
+        s_retry_count = 0;
+        s_user_disconnect = false;
+        ESP_LOGI(TAG, "join to \"%s\" already under way", ssid);
+        return ESP_OK;
+    }
+
+    /* nest_wifi_disconnect() parks s_retry_count at MAX_RETRY so the driver's
+     * own reconnect loop stays off. Anything that wants the association back
+     * has to rearm it here, otherwise esp_wifi_connect() associates once and
+     * the next drop silently stays down. */
+    s_retry_count = 0;
+    s_user_disconnect = false;
+    set_state(NEST_WIFI_STATE_CONNECTING);
+    ESP_LOGI(TAG, "reconnecting saved network \"%s\"", ssid);
+    return esp_wifi_connect();
+}
+
 bool nest_wifi_error_is_storage(esp_err_t err)
 {
     return err >= ESP_ERR_NVS_BASE && err < ESP_ERR_NVS_BASE + 0x100;
@@ -312,13 +382,19 @@ esp_err_t nest_wifi_disconnect(void)
         return ESP_ERR_INVALID_STATE;
     }
     s_retry_count = PAPILLON_WIFI_MAX_RETRY; /* suppress auto reconnect */
+    /* Arm before the driver emits STA_DISCONNECTED for this very call, so the
+     * handler can tell "we let go" apart from "the AP refused us". */
+    s_user_disconnect = true;
     set_state(NEST_WIFI_STATE_IDLE);
     return esp_wifi_disconnect();
 }
 
 /* Drop an incomplete UTF-8 sequence left at the end by an SSID truncation,
- * otherwise LVGL renders a stray byte as a missing glyph (looks like mojibake). */
-static void trim_partial_utf8(char *s)
+ * otherwise LVGL renders a stray byte as a missing glyph (looks like mojibake).
+ * Shared rather than private: every place that hands an SSID to something other
+ * than LVGL needs the same trimming, and a copy is a second parser drifting
+ * away from this one. Works in place on a NUL-terminated buffer. */
+void nest_wifi_trim_partial_utf8(char *s)
 {
     size_t n = strlen(s);
     while (n > 0) {
@@ -443,7 +519,7 @@ esp_err_t nest_wifi_scan(nest_wifi_ap_t *aps, uint8_t max, uint8_t *count)
          * render as a missing glyph. Trim that stray byte sequence. */
         char name[NEST_WIFI_SSID_LEN];
         strlcpy(name, (const char *)records[i].ssid, sizeof(name));
-        trim_partial_utf8(name);
+        nest_wifi_trim_partial_utf8(name);
         if (name[0] == '\0') {
             continue; /* hidden network */
         }
