@@ -315,6 +315,11 @@ void papillon_effects_set_brightness_cap(uint8_t cap)
     s_brightness_cap = cap;
 }
 
+uint8_t papillon_effects_get_brightness_cap(void)
+{
+    return s_brightness_cap;
+}
+
 static uint8_t brightness_floor_for_mode(papillon_ble_mode_t mode)
 {
     /* 日出同样适用：它是"用户不在滑杆前"的第三条路径（另外两条是显式 DEFAULT

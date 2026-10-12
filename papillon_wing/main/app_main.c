@@ -682,6 +682,20 @@ static void cmd_task(void *arg)
             papillon_runtime_reset_idle();
             papillon_daynight_notify_activity();
             handle_command(&command);
+            /* 2026-10-07：命令落地后的一行快照。
+             * 排查"九宫格点了灯不变"时，最贵的不是改代码，是分不清四件事：
+             *   ① 命令根本没到（papillon_ble 那侧会打 "command received"）
+             *   ② 到了、mode 也切了，但亮度被压到看不见
+             *   ③ 被环境告警帧抢占（render_current_mode 会在 switch 之前 return）
+             *   ④ 被夜间休眠 / pre-dawn 亮度上限压住
+             * 一次性把这五个量打在同一行，看一眼就能排除三项，不用逐层加日志。 */
+            ESP_LOGI(TAG, "cmd 0x%02x applied: mode=%u brightness=%u cap=%u alert=0x%02x asleep=%d",
+                     (unsigned)command.id,
+                     (unsigned)papillon_runtime_get_mode(),
+                     (unsigned)papillon_runtime_get_brightness(),
+                     (unsigned)papillon_effects_get_brightness_cap(),
+                     (unsigned)env_alert_flags(),
+                     (int)papillon_daynight_is_asleep());
         }
         /* Feed the watchdog while idle in the queue so a peer that stops
          * talking does not trip the 5 s TWDT (and the periodic reset keeps

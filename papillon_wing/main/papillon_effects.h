@@ -70,6 +70,11 @@ void papillon_effects_set_music_energy(uint8_t energy);
  * policy, not user state. */
 void papillon_effects_set_brightness_cap(uint8_t cap);
 
+/* Read back the ceiling above. Diagnostic only: the one-line snapshot the
+ * command handler prints after applying a command needs it to tell "the user
+ * asked for dark" apart from "the effect is broken". */
+uint8_t papillon_effects_get_brightness_cap(void);
+
 /* Drive the environment-alert state machine from the latest sensor reading.
  * Called by the idle task. */
 void update_env_alert_state(void);
