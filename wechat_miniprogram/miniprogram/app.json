@@ -14,8 +14,8 @@
     "getFuzzyLocation"
   ],
   "permission": {
-    "scope.userLocation": {
-      "desc": "读取手机当前连接的 Wi-Fi 名称，用于设备配网"
+    "scope.userFuzzyLocation": {
+      "desc": "用于获取所在城市坐标，计算当地日出日落时间"
     }
   },
   "lazyCodeLoading": "requiredComponents",

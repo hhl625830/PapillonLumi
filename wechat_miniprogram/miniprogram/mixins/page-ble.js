@@ -14,6 +14,7 @@ const {
   FW_VERSION_UUID,
   MODE_BY_COMMAND,
   MODE_TEXT,
+  MODE_TEXT_BY_COMMAND,
   NEST_PROV_SERVICE_UUID,
   OTA_CMD,
   OTA_FALLBACK_LATEST_VERSION,
@@ -317,12 +318,45 @@ module.exports = {
 
     if (this.data.scanning) {
       // BLE 建链与设备发现不能并发；等待系统确认停止扫描，避免 iOS 微信下连接直接失败。
+      // 2026-10-07：这条链路上任何一环不回调，连接就会永久停在 busy —— 连带九宫格
+      // 整片 disabled（canControl 依赖 session.ready），现象正是「点了没反应」。
+      // 所以三件事一起做：
+      //   ① once 守卫：success 与超时兜底只会有一个真正建链，不会双发；
+      //   ② fail 不再判死：stop 只是尽力而为，照旧建链（回到改动前的老行为）；
+      //   ③ 800ms 无任何回调也建链：微信基础库偶尔不回调 success/fail。
+      let started = false
+      const startOnce = () => {
+        if (started || this._unloaded) {
+          return
+        }
+        started = true
+        if (this._scanStopTimer) {
+          clearTimeout(this._scanStopTimer)
+          this._scanStopTimer = null
+        }
+        this.setData({ scanning: false })
+        createConnection()
+      }
+      this._scanStopTimer = setTimeout(startOnce, 800)
       wx.stopBluetoothDevicesDiscovery({
         success: () => {
-          this.setData({ scanning: false })
-          createConnection()
+          startOnce()
         },
         fail: err => {
+          // 停止扫描**失败** → 不建链。扫描还在跑就建链，两者并发在 iOS 微信下会
+          // 直接失败；这是项目既有约定（scripts/verify-ble-connection.js 的
+          // testStopFailureAbortsConnection：fail 时要清 busy、重置 connecting、留日志）。
+          //
+          // 2026-10-07 这里一度改成"fail 也建链"，理由是防止永久卡死 —— 那是个错判：
+          // 卡死的原因是**回调不触发**，而不是回调失败。前者该由上面的 800ms 超时
+          // 兜底接管，后者恰恰是"环境确实不对、别硬连"的信号。
+          // ⚠️ fail 分支必须顺手取消超时兜底并置位 started，否则兜底会在 800ms 后
+          //    绕过这个判断把连接照样发出去，约定形同虚设。
+          started = true
+          if (this._scanStopTimer) {
+            clearTimeout(this._scanStopTimer)
+            this._scanStopTimer = null
+          }
           this.updateSession(deviceId, item => {
             resetSessionConnection(item)
           }, () => {
@@ -451,7 +485,16 @@ module.exports = {
         this.updateSession(deviceId, item => {
           item.statusCharacteristicId = statusChar.uuid
           item.commandCharacteristicId = commandChar.uuid
-          item.commandWriteType = commandSupportsNoResponse ? 'writeNoResponse' : 'write'
+          // 2026-10-07：命令通道改为**优先带响应的写**。
+          // 原先是「有 writeNoResponse 就用 writeNoResponse」，而 iOS 微信下无响应写
+          // 的失败率明显高于带响应写，写失败还是静默的（ATT 层不报错给对端）。
+          // 命令是低频且必须送达的操作，宁可多一次往返换「确认真发出去了」；
+          // 万一 'write' 也失败，allowFallback 会再换回 writeNoResponse 试一次。
+          // Wi-Fi 凭据分片（wifiCredWriteType）保持 noResponse 优先 —— 那里吞吐优先，
+          // 且走的是自己的重试与校验链路，不共用这里的策略。
+          item.commandWriteType = commandSupportsWrite
+            ? 'write'
+            : (commandSupportsNoResponse ? 'writeNoResponse' : 'write')
           item.commandSupportsWrite = commandSupportsWrite
           item.commandSupportsNoResponse = commandSupportsNoResponse
           item.commandPropertiesText = describeProperties(commandChar.properties || {})
@@ -1054,7 +1097,14 @@ module.exports = {
 
     const targetIds = this.controlTargetIds()
     if (!targetIds.length) {
-      this.addLog('设备还未准备好')
+      // 2026-10-07：这里原先只 addLog 一句就 return —— 用户点了九宫格，界面上
+      // 什么都不会发生（按钮不变灰、不弹提示、灯效文字不动），看上去就是「发送
+      // 指令无响应」。而那条日志躺在 09 诊断折叠区里，真机上根本看不见。
+      // 现在补一条 Toast + 一句可执行的下一步，让「没反应」变成「有原因」，
+      // 同时把分诊要用的两个字段（activeDeviceId / ready）写进日志。
+      const hint = this.data.connected ? '命令通道未就绪，请稍候重试' : '未连接蝴蝶，请先连接'
+      this.addLog(`${hint}（activeDeviceId=${this.data.activeDeviceId || '空'} ready=${!!this.data.ready}）`)
+      wx.showToast({ title: hint, icon: 'none', duration: 1800 })
       return
     }
 
@@ -1062,6 +1112,15 @@ module.exports = {
     const nextColor = commandName === 'full' ? { r: 255, g: 255, b: 255 } : null
 
     this.track('effect_apply', { command: commandName })
+
+    // 2026-10-09：写入前把"通道四元组"打出来。
+    // 固件串口收不到任何字节时，可能的断点只有三处：目标 session 不存在、
+    // serviceId / commandCharacteristicId 为空（writeCommandToDevice 会在
+    // 第一行就 return，连 wx.writeBLECharacteristicValue 都不会调，字节根本
+    // 不出手机）、或者写属性与 writeType 不匹配。这一行把四个量一次摊平，
+    // 不用逐个加日志试。
+    const firstSession = this.sessions[targetIds[0]]
+    this.addLog(`发送 ${commandName}｜目标 ${targetIds[0]}｜svc ${(firstSession && firstSession.serviceId) || '空'}｜cmd ${(firstSession && firstSession.commandCharacteristicId) || '空'}｜type ${(firstSession && firstSession.commandWriteType) || '空'}｜ready ${!!(firstSession && firstSession.ready)}`)
 
     this.updateTargetSessions(targetIds, item => {
       if (nextColor) {
@@ -1099,8 +1158,26 @@ module.exports = {
       icon: 'none',
       duration: 600
     })
+    // 2026-10-07：allowFallback 必带 —— 灯效命令是**唯一**没带它的写入入口
+    // （page-light 的颜色 0x05 / 亮度 0x06 / 偏移 0x0a·0x0b 全都带了）。缺了它，
+    // 一旦 session.commandWriteType 与设备当前可用的写属性不符（iOS 微信下
+    // writeNoResponse 尤其容易失败），写一次失败就结束，设备收不到字节，而界面
+    // 只淡淡显示「灯效同步失败」—— 表现为「九宫格点了没反应」。带上之后会按
+    // write ⇄ writeNoResponse 自动换档重试一次。
     this.writeCommandToTargets(targetIds, command, MODE_TEXT_BY_COMMAND[commandName] || '发送命令', {
+      allowFallback: true,
+      // 2026-10-09：换档重试也失败后才走到这里（writeCommandToDevice 只在没有
+      // fallback 可走时才调 onFail）。真机上"点了没反应"最难分的就是"小程序
+      // 没发出去"和"设备收到没执行"，这里把错误码直接弹出来，一眼定性。
+      onFail: err => {
+        const code = err && typeof err.errCode !== 'undefined' ? err.errCode : (err && err.errMsg) || '未知'
+        wx.showToast({ title: `发送失败 ${code}`, icon: 'none', duration: 2200 })
+      },
       onComplete: result => {
+        // 2026-10-07：写入结果落一条日志。九宫格「点了没反应」最难分诊的地方在于
+        // 分不清「小程序没发出去」还是「设备收到了没执行」—— 这条把前者钉死，
+        // 剩下的就是固件侧的事。成功时上面的 writeCommandToDevice 已记了字节与 writeType。
+        this.addLog(`${MODE_TEXT_BY_COMMAND[commandName] || commandName} 写入结果：成功 ${result.success} / 失败 ${result.failed}`)
         this.setData({
           pendingCommand: '',
           lightSyncState: result.failed ? 'fail' : 'success',
@@ -1148,7 +1225,8 @@ module.exports = {
       this.addLog('设备还未准备好')
       return
     }
-    this.writeCommandToTargets(targetIds, COMMANDS.requestStatus, '请求状态')
+    // 与灯效命令同口径：失败时按 write ⇄ writeNoResponse 换档重试一次。
+    this.writeCommandToTargets(targetIds, COMMANDS.requestStatus, '请求状态', { allowFallback: true })
   },
 
   writeCommandToDevice(deviceId, bytes, label, options = {}) {

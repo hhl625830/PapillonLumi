@@ -118,6 +118,91 @@ function normalizeUuid(uuid) {
   return (uuid || '').toLowerCase()
 }
 
+// 广播包（advertisData）解析 —— 安卓兜底的**唯一**依靠。
+//
+// `advertisServiceUUIDs` 在 iOS 上稳定，在不少安卓机型上是空数组（系统不把
+// ADV 里的 UUID 暴露给小程序），而只按它过滤的结果就是「列表永远为空」。
+// 微信自己也建议用 advertisData 匹配，所以这里把原始 AD 结构解一遍。
+//
+// AD 结构 = [len][type][data…]，逐个跳过即可；UUID 一律**小端反序**存放，
+// 必须反转后再拼，否则比出来的字符串永远对不上。
+const AD_TYPE_UUID_16_PARTIAL = 0x02
+const AD_TYPE_UUID_16 = 0x03
+const AD_TYPE_UUID_32_PARTIAL = 0x04
+const AD_TYPE_UUID_32 = 0x05
+const AD_TYPE_UUID_128_PARTIAL = 0x06
+const AD_TYPE_UUID_128 = 0x07
+
+// 终端广播名形如 PAPILLON-NEST-A1B2C3；电子蝴蝶是 PAPILLON-A1B2C3（同名族、
+// 不同中段），所以这里必须带 NEST —— 用 PAPILLON- 会把蝴蝶一起收进来。
+const NEST_NAME_PREFIX = 'PAPILLON-NEST'
+
+function bytesToHex(bytes) {
+  let hex = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    const piece = (bytes[i] & 0xff).toString(16)
+    hex += piece.length < 2 ? `0${piece}` : piece
+  }
+  return hex
+}
+
+function parseAdvertisedUuids(advertisData) {
+  if (!advertisData) {
+    return []
+  }
+  let bytes = null
+  try {
+    bytes = new Uint8Array(advertisData)
+  } catch (err) {
+    return []
+  }
+  const uuids = []
+  let offset = 0
+  while (offset + 2 <= bytes.length) {
+    const len = bytes[offset]
+    if (len === 0) {
+      break
+    }
+    const type = bytes[offset + 1]
+    const start = offset + 2
+    const valueLen = len - 1
+    if (valueLen < 0 || start + valueLen > bytes.length) {
+      break
+    }
+    const value = bytes.slice(start, start + valueLen)
+    if (
+      type === AD_TYPE_UUID_16_PARTIAL || type === AD_TYPE_UUID_16 ||
+      type === AD_TYPE_UUID_32_PARTIAL || type === AD_TYPE_UUID_32 ||
+      type === AD_TYPE_UUID_128_PARTIAL || type === AD_TYPE_UUID_128
+    ) {
+      const hex = bytesToHex(Array.from(value).reverse())
+      uuids.push(
+        valueLen === 16
+          ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+          : hex
+      )
+    }
+    offset += len + 1
+  }
+  return uuids
+}
+
+// UUID 命中 **或** 名字命中，二者任一即收。
+// 名字之所以能当判据：终端的名字里带 NEST 中段，是它自己写进 scan response 的。
+function isNestDevice(device) {
+  if (!device || !device.deviceId) {
+    return false
+  }
+  const uuids = (device.advertisServiceUUIDs || [])
+    .map(normalizeUuid)
+    .concat(parseAdvertisedUuids(device.advertisData).map(normalizeUuid))
+  if (uuids.indexOf(NEST_PROV_SERVICE_UUID) >= 0) {
+    return true
+  }
+  const name = (device.name || device.localName || '').toUpperCase()
+  return name.indexOf(NEST_NAME_PREFIX) === 0
+}
+
 Page({
   data: {
     // 扫描 / 连接
@@ -162,6 +247,7 @@ Page({
   onUnload() {
     this._unloaded = true
     this.teardownConnection()
+    this.stopScanTimers()
     // ⚠️ 不调 wx.closeBluetoothAdapter()：适配器是应用级的，index 页可能正连着
     //    一只蝴蝶，关掉会把它的连接一起拆了。这里只收拾自己的那一份。
     if (wx.offBLECharacteristicValueChange) {
@@ -226,6 +312,9 @@ Page({
       emptyHint: '正在寻找附近的终端设备…',
       errorText: ''
     })
+    // 上一轮的兜底定时器必须先清：devices 已清空，旧的「全扫描」退化和拉取
+    // 节奏会叠在新一轮上。
+    this.stopScanTimers()
 
     wx.openBluetoothAdapter({
       success: () => this.scanDevices(),
@@ -246,22 +335,95 @@ Page({
     if (wx.onBluetoothDeviceFound) {
       wx.onBluetoothDeviceFound(this.handleDeviceFound.bind(this))
     }
-    wx.startBluetoothDevicesDiscovery({
-      allowDuplicatesKey: false,
-      // 终端的 ADV 包里就是这一条完整的 128 位服务 UUID（名字在 scan response 里），
-      // 所以连接前就能确定「这是终端」，不必先连上再问。
-      services: [NEST_PROV_SERVICE_UUID],
-      success: () => {
-        this.setData({ scanning: true, emptyHint: '正在寻找附近的终端设备…' })
-      },
-      fail: err => {
-        this.setData({
-          scanning: false,
-          emptyHint: '',
-          errorText: `扫描失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`
-        })
+    // 终端的 ADV 包里就是这一条完整的 128 位服务 UUID（名字在 scan response 里），
+    // 所以连接前就能确定「这是终端」，不必先连上再问。
+    this.startDiscovery([NEST_PROV_SERVICE_UUID])
+    this.pullDiscoveredDevices()
+
+    // 第二层保险：个别安卓机型带着 services 过滤一条都不回（系统扫描过滤器对
+    // 128 位 UUID 的实现不一致）。3 秒后仍一无所获，就改成全扫描 —— 过滤交给
+    // isNestDevice()（解广播包 + 名字），功能完全等价，只是周围设备会多一些。
+    if (this._fallbackTimer) {
+      clearTimeout(this._fallbackTimer)
+    }
+    this._fallbackTimer = setTimeout(() => {
+      this._fallbackTimer = null
+      if (this._unloaded || !this.data.scanning || this.data.devices.length) {
+        return
       }
-    })
+      if (wx.stopBluetoothDevicesDiscovery) {
+        wx.stopBluetoothDevicesDiscovery({ complete: () => {} })
+      }
+      this.setData({ emptyHint: '换一种方式再找一遍…' })
+      this.startDiscovery(null)
+    }, 3000)
+  },
+
+  startDiscovery(services) {
+    const onSuccess = () => {
+      this.setData({ scanning: true, emptyHint: '正在寻找附近的终端设备…' })
+    }
+    const onFail = err => {
+      this.setData({
+        scanning: false,
+        emptyHint: '',
+        errorText: `扫描失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`
+      })
+    }
+    // 两个分支分开写：「不过滤」必须是不传 services 字段 —— 传空数组在
+    // 部分基础库上会被当成「过滤所有」，一条设备都回不来。
+    if (services && services.length) {
+      wx.startBluetoothDevicesDiscovery({
+        allowDuplicatesKey: false,
+        services,
+        success: onSuccess,
+        fail: onFail
+      })
+    } else {
+      wx.startBluetoothDevicesDiscovery({
+        allowDuplicatesKey: false,
+        success: onSuccess,
+        fail: onFail
+      })
+    }
+  },
+
+  // 第三层保险：部分机型 onBluetoothDeviceFound 一次都不回调，但
+  // getBluetoothDevices 里有货。扫描期间按固定节奏拉几次喂给同一个解析器。
+  pullDiscoveredDevices() {
+    if (this._pullTimer) {
+      clearInterval(this._pullTimer)
+    }
+    let rounds = 0
+    this._pullTimer = setInterval(() => {
+      if (this._unloaded || !this.data.scanning) {
+        return
+      }
+      wx.getBluetoothDevices({
+        success: res => {
+          if (res && res.devices && res.devices.length) {
+            this.handleDeviceFound({ devices: res.devices })
+          }
+        },
+        fail: () => {}
+      })
+      rounds += 1
+      if (rounds >= 6) {
+        clearInterval(this._pullTimer)
+        this._pullTimer = null
+      }
+    }, 1200)
+  },
+
+  stopScanTimers() {
+    if (this._pullTimer) {
+      clearInterval(this._pullTimer)
+      this._pullTimer = null
+    }
+    if (this._fallbackTimer) {
+      clearTimeout(this._fallbackTimer)
+      this._fallbackTimer = null
+    }
   },
 
   handleDeviceFound(res) {
@@ -273,10 +435,11 @@ Page({
 
     let changed = false
     found.forEach(device => {
-      const uuids = (device.advertisServiceUUIDs || []).map(normalizeUuid)
-      // **只看 UUID，不看名字**：名字给人看，UUID 给程序分流。
-      // （反向的坑在 index 页修过 —— 那边按 `PAPILLON-` 前缀会把终端误收成蝴蝶。）
-      if (!device.deviceId || uuids.indexOf(NEST_PROV_SERVICE_UUID) < 0) {
+      // UUID 优先，但**不能只认 UUID**：安卓不少机型给的
+      // advertisServiceUUIDs 是空数组，只按它过滤的结果是列表永远为空。
+      // isNestDevice() 额外解一遍原始广播包，并用 PAPILLON-NEST 名字兜底
+      // （名字必须带 NEST 中段：蝴蝶是 PAPILLON-，会被误收）。
+      if (!isNestDevice(device)) {
         return
       }
       const previous = known[device.deviceId]
@@ -334,6 +497,7 @@ Page({
       wx.stopBluetoothDevicesDiscovery()
       this.setData({ scanning: false })
     }
+    this.stopScanTimers()
 
     wx.createBLEConnection({
       deviceId,

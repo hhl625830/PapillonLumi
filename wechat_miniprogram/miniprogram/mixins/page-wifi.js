@@ -52,7 +52,10 @@ module.exports = {
     }
     // 运行时必须先初始化 Wi-Fi 模块，否则 getConnectedWifi 报 12000 not init。
     // getConnectedWifi 不在 requiredPrivateInfos 中声明（该字段仅接受 8 个定位接口），
-    // 它依赖 scope.userLocation 授权（app.json 已声明 permission.scope.userLocation）。
+    // 它只需手机系统 GPS 开启（失败码 12006 gps not turned on），不依赖小程序定位 scope。
+    // ⚠️ app.json 的 permission 里只声明 scope.userFuzzyLocation：本小程序全程用
+    // getFuzzyLocation（精确位置在灯具/硬件类目批不下来）。若误声明 scope.userLocation，
+    // 提审时平台会按「wx.getLocation 未配置且无权限」拦截——2026-10-10 踩过。
     const fetchWifi = () => {
       wx.getConnectedWifi({
         success: res => {

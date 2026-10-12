@@ -338,6 +338,12 @@ Page(Object.assign({
       clearTimeout(this.lightSyncTimer)
       this.lightSyncTimer = null
     }
+    // 连接流程的「停止扫描」兜底定时器（page-ble.js startOnce）：页面已卸载时
+    // 它若还活着会去 createBLEConnection + setData 一个销毁的页面。
+    if (this._scanStopTimer) {
+      clearTimeout(this._scanStopTimer)
+      this._scanStopTimer = null
+    }
     this.disconnectAll()
     wx.closeBluetoothAdapter()
     wx.offBLECharacteristicValueChange()
@@ -579,28 +585,7 @@ Page(Object.assign({
   }
 }, sunMixin, wifiMixin, otaMixin, bleMixin, lightMixin))
 
-const MODE_TEXT_BY_COMMAND = {
-  default: '星栖',
-  off: '全灭',
-  full: '白光全亮',
-  scan: '逐颗扫描',
-  rainbow: '彩虹',
-  demo: '演示灯效',
-  planetMercury: '水星',
-  planetVenus: '金星',
-  planetEarth: '地球',
-  planetMars: '火星',
-  planetJupiter: '木星',
-  planetSaturn: '土星',
-  planetUranus: '天王星',
-  planetNeptune: '海王星',
-  planetPluto: '冥王星',
-  complementary: '互补色',
-  music: '音乐律动',
-  wave: '波浪',
-  jellyfish: '海洋水母',
-  aurora: '极光漫游',
-  meteor: '流星回响',
-  sunrise: '日出',
-  sunset: '日落'
-}
+// MODE_TEXT_BY_COMMAND 原先定义在这里（Page() 之后）。它是 mixins/page-ble.js
+// 在用的东西，而两个文件是独立模块作用域 —— 放在这里对 page-ble.js 不可见，
+// 运行时就是 Can't find variable。2026-10-09 已下沉到 utils/ble-protocol.js，
+// 与 MODE_TEXT / COMMANDS 同处，两边统一 require。详见那里的注释。

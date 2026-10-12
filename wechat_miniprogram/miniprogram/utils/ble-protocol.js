@@ -180,6 +180,42 @@ const MODE_TEXT = {
   22: '流星回响'
 }
 
+/* 灯效命令 → 中文名。小程序 Toast 与日志用它，是**用户可见**的那份名字，
+ * 与 MODE_TEXT（状态包 mode → 名字）刻意分开：同一个灯效在「我点了什么」和
+ * 「设备现在是什么」两处口径必须一致，所以两张表都由本文件统一提供。
+ *
+ * ⚠️ 2026-10-09：这张表原先定义在 pages/index/index.js 的 Page() **之后**，
+ *    而真正用它的是 mixins/page-ble.js —— 两个文件各自是独立模块作用域，
+ *    page-ble.js 里直接写 MODE_TEXT_BY_COMMAND 就是裸的未定义变量，运行时抛
+ *    ReferenceError。而它恰好出现在 wx.showToast() 里、writeCommandToTargets()
+ *    **之前**，于是每次点九宫格都在发命令之前中断：UI 乐观更新照做、Toast
+ *    与写入全不执行、设备一个字节都收不到。常量必须住在这里，两边 require。 */
+const MODE_TEXT_BY_COMMAND = {
+  default: '星栖',
+  off: '全灭',
+  full: '白光全亮',
+  scan: '逐颗扫描',
+  rainbow: '彩虹',
+  demo: '演示灯效',
+  planetMercury: '水星',
+  planetVenus: '金星',
+  planetEarth: '地球',
+  planetMars: '火星',
+  planetJupiter: '木星',
+  planetSaturn: '土星',
+  planetUranus: '天王星',
+  planetNeptune: '海王星',
+  planetPluto: '冥王星',
+  complementary: '互补色',
+  music: '音乐律动',
+  wave: '波浪',
+  jellyfish: '海洋水母',
+  aurora: '极光漫游',
+  meteor: '流星回响',
+  sunrise: '日出',
+  sunset: '日落'
+}
+
 const MODE_BY_COMMAND = {
   default: 5,
   off: 0,
@@ -293,6 +329,7 @@ module.exports = {
   LOG_MAX_LINES,
   MODE_BY_COMMAND,
   MODE_TEXT,
+  MODE_TEXT_BY_COMMAND,
   NEST_PROV_CRED_UUID,
   NEST_PROV_SERVICE_UUID,
   NEST_PROV_SSID_UUID,
