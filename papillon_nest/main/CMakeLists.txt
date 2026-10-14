@@ -15,6 +15,11 @@ idf_component_register(
         # so it compiles under the target toolchain and on the host with the
         # same translation unit. Host test: scripts/test_nest_rhythm_flight.c
         "nest_rhythm_flight.c"
+        # T29-01. L2 phase arbiter: AUDIO_STATE 5 + RHYTHM_STATE 7 + emotion 5
+        # + the audio_mapper and AGC merged in, plus the orthogonal MIC_HEALTH
+        # bit. Pure C over nest_beat types, so the same TU is host-tested.
+        # Host test: scripts/test_nest_rhythm_phase.c
+        "nest_rhythm_phase.c"
         # STEP 07 T02 (Batch 0, no hardware gate): the global interaction layer.
         # Unlike nest_beat/nest_beat_synth these are NOT inert - app_main.c calls
         # nest_gesture_feed() for every touch event and reads

@@ -88,6 +88,7 @@ L3  UI / WORLD  nest_ui · nest_music · nest_world_nature · nest_world_rhythm 
         ↓
 L2  SERVICE     nest_audio_source · nest_beat · nest_radio · nest_effect · nest_player
                 nest_music_profile · nest_season · nest_lunar · nest_pair · nest_saver · nest_selftest
+                nest_rhythm_phase
         ↓
 L1  DOMAIN      纯类型与纯算法，无 SDK 依赖：
                 nest_page_state · nest_response · nest_device_store · nest_papillon_protocol
