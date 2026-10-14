@@ -309,6 +309,238 @@ static void test_long_run_phase_stability(void)
     printf("  every slot still smooth and inside its envelope after 24 h\n");
 }
 
+/* --------------------------------------------------------------------------
+ * V3.1: the living orbit (T29 §5.4, values from T30 §4.5)
+ * ------------------------------------------------------------------------ */
+
+/* The one thing that must not happen when the extended path is added: every
+ * existing caller and every existing assertion below reads the FROZEN
+ * geometry. If the default orbit contributed anything at all, 47,233 checks
+ * would silently start testing a different table. */
+static void test_ext_default_matches_frozen(void)
+{
+    printf("test_ext_default_matches_frozen\n");
+    nest_rhythm_layout_orbit_t def;
+    nest_rhythm_layout_default_orbit(&def);
+
+    for (uint32_t t = 0; t <= 400000U; t += 997U) {
+        for (uint8_t slot = 0; slot < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++slot) {
+            nest_rhythm_point_t frozen;
+            nest_rhythm_point_t via_null;
+            nest_rhythm_point_t via_default;
+            CHECK(nest_rhythm_layout_at(slot, t, &frozen), "at() failed");
+            CHECK(nest_rhythm_layout_at_ext(slot, t, NULL, &via_null),
+                  "at_ext(NULL) failed");
+            CHECK(nest_rhythm_layout_at_ext(slot, t, &def, &via_default),
+                  "at_ext(default) failed");
+            CHECK(frozen.x == via_null.x && frozen.y == via_null.y,
+                  "at_ext(NULL) differs from at() at slot %02u t=%lu",
+                  (unsigned)(slot + 1U), (unsigned long)t);
+            CHECK(frozen.x == via_default.x && frozen.y == via_default.y,
+                  "at_ext(default) differs from at() at slot %02u t=%lu",
+                  (unsigned)(slot + 1U), (unsigned long)t);
+        }
+    }
+    printf("  the default orbit reproduces the frozen table exactly\n");
+}
+
+/* The envelope has to hold for the V3.1 orbit too, not only for the frozen
+ * one - and the only term that can move it is the +-3 px long-term radial.
+ * Form is a phase bias and must not move the envelope at all; sweeping three
+ * form values against three season values is what proves that. */
+static void test_ext_envelope_worst_case(void)
+{
+    printf("test_ext_envelope_worst_case\n");
+    const double half_diagonal =
+        sqrt(2.0) * ((double)NEST_RHYTHM_LAYOUT_BUTTERFLY_SIZE_PX / 2.0);
+    const uint16_t forms[] = {0u, 500u, 1000u};
+    const uint8_t spreads[] = {0u, 128u, 255u};
+    const uint16_t day_phases[] = {0u, 250u, 500u, 750u};
+
+    double worst_gap = 1e9;
+    double worst_corner = 0.0;
+    double worst_centre = 1e9;
+
+    for (size_t f = 0; f < sizeof(forms) / sizeof(forms[0]); ++f) {
+        for (size_t s = 0; s < sizeof(spreads) / sizeof(spreads[0]); ++s) {
+            for (size_t d = 0; d < sizeof(day_phases) / sizeof(day_phases[0]);
+                 ++d) {
+                nest_rhythm_layout_orbit_t orbit;
+                orbit.form_permille = forms[f];
+                orbit.day_phase_permille = day_phases[d];
+                orbit.season_spread = spreads[s];
+                orbit.butterfly_count = NEST_RHYTHM_LAYOUT_SLOT_COUNT;
+
+                for (uint32_t t = 0; t <= 300000U; t += 1500U) {
+                    nest_rhythm_point_t points[NEST_RHYTHM_LAYOUT_SLOT_COUNT];
+                    for (uint8_t slot = 0;
+                         slot < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++slot) {
+                        CHECK(nest_rhythm_layout_at_ext(slot, t, &orbit,
+                                                        &points[slot]),
+                              "slot %02u unreadable", (unsigned)(slot + 1U));
+                        const double dx = (double)points[slot].x -
+                                          (double)NEST_RHYTHM_LAYOUT_CENTER_X_PX;
+                        const double dy = (double)points[slot].y -
+                                          (double)NEST_RHYTHM_LAYOUT_CENTER_Y_PX;
+                        const double centre = sqrt(dx * dx + dy * dy);
+                        if (centre + half_diagonal > worst_corner) {
+                            worst_corner = centre + half_diagonal;
+                        }
+                        if (centre < worst_centre) {
+                            worst_centre = centre;
+                        }
+                    }
+                    for (uint8_t a = 0; a < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++a) {
+                        for (uint8_t b = a + 1U;
+                             b < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++b) {
+                            const double ex =
+                                (double)points[a].x - (double)points[b].x;
+                            const double ey =
+                                (double)points[a].y - (double)points[b].y;
+                            const double gap = sqrt(ex * ex + ey * ey);
+                            if (gap < worst_gap) {
+                                worst_gap = gap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    printf("  living orbit: spacing %.1f / corner %.1f / centre %.1f\n",
+           worst_gap, worst_corner, worst_centre);
+    CHECK(worst_gap >= (double)NEST_RHYTHM_LAYOUT_MIN_SPACING_PX,
+          "living orbit spacing %.1f px is below the %d px floor", worst_gap,
+          NEST_RHYTHM_LAYOUT_MIN_SPACING_PX);
+    CHECK(worst_corner <= (double)NEST_RHYTHM_LAYOUT_SAFE_RADIUS_PX,
+          "living orbit corner %.1f px leaves the safe circle", worst_corner);
+    CHECK(worst_centre >= (double)NEST_RHYTHM_LAYOUT_MIN_CENTRE_PX,
+          "living orbit centre distance %.1f px enters the %d px exclusion zone",
+          worst_centre, NEST_RHYTHM_LAYOUT_MIN_CENTRE_PX);
+}
+
+/* T29 §22: the coherence check above samples t-40 / t+40 ms, where an
+ * hour-scale term has a displacement of ~0 - so a whole group drifting outward
+ * together over six hours would pass it while violating §5.9. This is the
+ * longitudinal version: sample hours apart and require the nine radial
+ * directions to disagree. */
+static void test_long_term_is_not_group_motion(void)
+{
+    printf("test_long_term_is_not_group_motion\n");
+    nest_rhythm_layout_orbit_t orbit;
+    nest_rhythm_layout_default_orbit(&orbit);
+    orbit.day_phase_permille = 0u;
+    orbit.season_spread = 255u; /* maximum long-term amplitude */
+
+    /* The long-term term is isolated by differencing, not by time travel.
+     * Comparing t with t+6h measures the SHORT radial drift as well (it is
+     * +-8 px on a 61-84 s period, so six hours later it is at an unrelated
+     * phase) and reports ~16 px of "long-term" movement that is nothing of the
+     * kind. Turning the term off and re-reading the SAME timestamp leaves
+     * exactly the long-term contribution and nothing else. */
+    nest_rhythm_layout_orbit_t off = orbit;
+    off.day_phase_permille = 0xFFFFu;
+
+    const uint32_t hour = 3600000U;
+    for (uint32_t t = 0; t <= 24U * hour; t += 2U * hour) {
+        int positive = 0;
+        int negative = 0;
+        for (uint8_t slot = 0; slot < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++slot) {
+            nest_rhythm_point_t with;
+            nest_rhythm_point_t without;
+            CHECK(nest_rhythm_layout_at_ext(slot, t, &orbit, &with), "read");
+            CHECK(nest_rhythm_layout_at_ext(slot, t, &off, &without), "read");
+            const double rw =
+                hypot((double)with.x - (double)NEST_RHYTHM_LAYOUT_CENTER_X_PX,
+                      (double)with.y - (double)NEST_RHYTHM_LAYOUT_CENTER_Y_PX);
+            const double ro = hypot(
+                (double)without.x - (double)NEST_RHYTHM_LAYOUT_CENTER_X_PX,
+                (double)without.y - (double)NEST_RHYTHM_LAYOUT_CENTER_Y_PX);
+            const double delta = rw - ro;
+            /* 3.0 px of amplitude plus pixel rounding: the module answers in
+             * lroundf'd int16 screen coordinates, and each endpoint can be
+             * up to 0.5 px off in x and in y, i.e. ~0.71 px along the radius.
+             * 4.5 px is therefore the tightest bound this measurement can
+             * carry; the real budget guard is the envelope sweep above, which
+             * has no rounding in it. */
+            CHECK(fabs(delta) <= 4.5,
+                  "slot %02u carries %.2f px of long-term radius at t=%lu - "
+                  "over the +-3 px budget",
+                  (unsigned)(slot + 1U), delta, (unsigned long)t);
+            if (delta > 0.05) {
+                ++positive;
+            } else if (delta < -0.05) {
+                ++negative;
+            }
+        }
+        CHECK(positive >= 2 && negative >= 2,
+              "at t=%lu the long-term term pushes all nine the same way "
+              "(%d outward, %d inward) - the per-slot day phase stagger is not "
+              "doing its job",
+              (unsigned long)t, positive, negative);
+    }
+    printf("  hour-scale change is staggered per slot, not group motion\n");
+}
+
+/* T29 §5.5: below nine butterflies the roosts are thinned by angle. Filling
+ * slots in order puts three butterflies inside one 73 deg wedge. */
+static void test_count_thinning(void)
+{
+    printf("test_count_thinning\n");
+    CHECK(nest_rhythm_layout_thinned_slot(0u, 0u) == 0xFFu,
+          "count 0 returned a slot");
+    CHECK(nest_rhythm_layout_thinned_slot(3u, 3u) == 0xFFu,
+          "k == count returned a slot");
+    CHECK(nest_rhythm_layout_thinned_slot(10u, 0u) == 0xFFu,
+          "count 10 returned a slot");
+
+    for (uint8_t count = 1u; count <= NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++count) {
+        bool seen[NEST_RHYTHM_LAYOUT_SLOT_COUNT] = {false};
+        for (uint8_t k = 0; k < count; ++k) {
+            const uint8_t slot = nest_rhythm_layout_thinned_slot(count, k);
+            CHECK(slot < NEST_RHYTHM_LAYOUT_SLOT_COUNT,
+                  "count %u k %u gave slot %u", (unsigned)count, (unsigned)k,
+                  (unsigned)slot);
+            if (slot >= NEST_RHYTHM_LAYOUT_SLOT_COUNT) {
+                continue;
+            }
+            CHECK(!seen[slot], "count %u selected slot %02u twice",
+                  (unsigned)count, (unsigned)(slot + 1U));
+            seen[slot] = true;
+        }
+        if (count == NEST_RHYTHM_LAYOUT_SLOT_COUNT) {
+            for (uint8_t slot = 0; slot < NEST_RHYTHM_LAYOUT_SLOT_COUNT;
+                 ++slot) {
+                CHECK(seen[slot], "count 9 left slot %02u unused",
+                      (unsigned)(slot + 1U));
+            }
+        }
+    }
+
+    /* The concrete case the product text calls out: three butterflies. */
+    const uint8_t a = nest_rhythm_layout_thinned_slot(3u, 0u);
+    const uint8_t b = nest_rhythm_layout_thinned_slot(3u, 1u);
+    const uint8_t c = nest_rhythm_layout_thinned_slot(3u, 2u);
+    nest_rhythm_point_t pa, pb, pc;
+    CHECK(nest_rhythm_layout_at(a, 0, &pa), "slot read failed");
+    CHECK(nest_rhythm_layout_at(b, 0, &pb), "slot read failed");
+    CHECK(nest_rhythm_layout_at(c, 0, &pc), "slot read failed");
+    const double ab = hypot((double)pa.x - (double)pb.x,
+                            (double)pa.y - (double)pb.y);
+    const double bc = hypot((double)pb.x - (double)pc.x,
+                            (double)pb.y - (double)pc.y);
+    const double ca = hypot((double)pc.x - (double)pa.x,
+                            (double)pc.y - (double)pa.y);
+    const double smallest = ab < bc ? (ab < ca ? ab : ca) : (bc < ca ? bc : ca);
+    CHECK(smallest > 73.0,
+          "three butterflies are only %.1f px apart - they are still inside one "
+          "wedge",
+          smallest);
+    printf("  three butterflies land on slots %02u %02u %02u, %.0f px apart\n",
+           (unsigned)(a + 1U), (unsigned)(b + 1U), (unsigned)(c + 1U), smallest);
+}
+
 int main(void)
 {
     printf("nest_rhythm_layout host test (manual §8.5.2 rows 2 and 8)\n\n");
@@ -317,6 +549,10 @@ int main(void)
     test_drift_is_real();
     test_envelope_sweep();
     test_long_run_phase_stability();
+    test_ext_default_matches_frozen();
+    test_ext_envelope_worst_case();
+    test_long_term_is_not_group_motion();
+    test_count_thinning();
 
     CHECK(nest_rhythm_layout_selfcheck(), "module selfcheck returned FAIL");
 

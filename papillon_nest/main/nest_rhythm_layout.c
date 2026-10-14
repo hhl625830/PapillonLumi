@@ -50,22 +50,120 @@ static float drift_sine(uint32_t time_ms, uint32_t period_ms, float phase)
     return sinf(2.0f * LAYOUT_PI * cycles + phase);
 }
 
-bool nest_rhythm_layout_at(uint8_t slot, uint32_t time_ms, nest_rhythm_point_t *out)
+/* --------------------------------------------------------------------------
+ * V3.1 living orbit
+ * ------------------------------------------------------------------------ */
+
+void nest_rhythm_layout_default_orbit(nest_rhythm_layout_orbit_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    /* 500 = Form B (neutral). 0xFFFF day phase and neutral spread both reduce
+     * their terms to zero, so every slot lands exactly where the frozen table
+     * puts it. */
+    out->form_permille = 500u;
+    out->day_phase_permille = 0xFFFFu;
+    out->season_spread = 128u;
+    out->butterfly_count = NEST_RHYTHM_LAYOUT_SLOT_COUNT;
+}
+
+uint8_t nest_rhythm_layout_thinned_slot(uint8_t count, uint8_t k)
+{
+    if (count == 0u || count > NEST_RHYTHM_LAYOUT_SLOT_COUNT) {
+        return 0xFFu;
+    }
+    if (k >= count) {
+        return 0xFFu;
+    }
+    /* Even angular thinning: the k-th of `count` butterflies takes the slot at
+     * k * 9 / count. Three butterflies therefore land on slots 0, 3, 6
+     * (-93 / 19 / 161 deg) instead of 0, 1, 2 (-93 / -56 / -20 deg), which is
+     * the 73 deg wedge T29 §5.5 calls out. Nine butterflies land on every
+     * slot, so the count==9 case is unchanged. */
+    return (uint8_t)(((uint16_t)k * (uint16_t)NEST_RHYTHM_LAYOUT_SLOT_COUNT) /
+                     (uint16_t)count);
+}
+
+/* Long-term sine for slot `slot`. Two properties matter:
+ *   - the argument is built from an INTEGER remainder first (same discipline
+ *     as drift_sine), so it survives a week of uptime;
+ *   - each slot carries its own -i/9 phase, so the nine long-term terms are
+ *     never in step. Without the stagger a seasonal expansion is nine
+ *     butterflies moving outward together, which is §5.9's screensaver. */
+static float long_sine(uint8_t slot, uint32_t time_ms, uint16_t day_phase_permille)
+{
+    const uint32_t offset_ms =
+        (uint32_t)(((uint64_t)NEST_RHYTHM_LAYOUT_DAY_PERIOD_MS *
+                    (uint64_t)slot) /
+                   (uint64_t)NEST_RHYTHM_LAYOUT_SLOT_COUNT);
+    const uint64_t shifted =
+        ((uint64_t)time_ms + (uint64_t)offset_ms) %
+        (uint64_t)NEST_RHYTHM_LAYOUT_DAY_PERIOD_MS;
+    const float cycles = (float)shifted / (float)NEST_RHYTHM_LAYOUT_DAY_PERIOD_MS;
+    const float day_phase =
+        (day_phase_permille == 0xFFFFu)
+            ? 0.0f
+            : (2.0f * LAYOUT_PI * (float)day_phase_permille / 1000.0f);
+    return sinf(2.0f * LAYOUT_PI * cycles + day_phase);
+}
+
+bool nest_rhythm_layout_at_ext(uint8_t slot, uint32_t time_ms,
+                               const nest_rhythm_layout_orbit_t *in,
+                               nest_rhythm_point_t *out)
 {
     if (out == NULL || slot >= NEST_RHYTHM_LAYOUT_SLOT_COUNT) {
         return false;
+    }
+
+    nest_rhythm_layout_orbit_t orbit;
+    if (in == NULL) {
+        nest_rhythm_layout_default_orbit(&orbit);
+    } else {
+        orbit = *in;
+        /* Clamp rather than trust: this runs every frame from L3 with values
+         * derived from RTC and season tables, and an out-of-range form or
+         * spread would otherwise move a butterfly outside the envelope the
+         * selfcheck proved. */
+        if (orbit.form_permille > 1000u) {
+            orbit.form_permille = 1000u;
+        }
+        if (orbit.day_phase_permille != 0xFFFFu &&
+            orbit.day_phase_permille > 999u) {
+            orbit.day_phase_permille = 999u;
+        }
+        if (orbit.butterfly_count == 0u ||
+            orbit.butterfly_count > NEST_RHYTHM_LAYOUT_SLOT_COUNT) {
+            orbit.butterfly_count = NEST_RHYTHM_LAYOUT_SLOT_COUNT;
+        }
+    }
+
+    /* Form A/B/C: a PHASE bias, not an amplitude. Full alignment would put all
+     * nine at their angular extreme together, so the bias is capped at 0.6 rad
+     * - enough to read as gathering or spreading, short of lockstep. */
+    const float form_bias =
+        ((float)orbit.form_permille - 500.0f) / 500.0f * 0.6f;
+
+    /* Day/night and season: per-slot phase-staggered radial term only. */
+    float long_term = 0.0f;
+    if (orbit.day_phase_permille != 0xFFFFu) {
+        const float season_factor =
+            ((float)orbit.season_spread - 128.0f) / 127.0f; /* -1 .. +1 */
+        long_term = NEST_RHYTHM_LAYOUT_LONG_RADIUS_PX * season_factor *
+                    long_sine(slot, time_ms, orbit.day_phase_permille);
     }
 
     const float angle_deg =
         s_slots[slot].angle_deg +
         NEST_RHYTHM_LAYOUT_DRIFT_ANGLE_DEG *
             drift_sine(time_ms, s_slots[slot].period_angle_ms,
-                       s_slots[slot].phase_angle);
+                       s_slots[slot].phase_angle + form_bias);
     const float radius_px =
         s_slots[slot].radius_px +
         NEST_RHYTHM_LAYOUT_DRIFT_RADIUS_PX *
             drift_sine(time_ms, s_slots[slot].period_radius_ms,
-                       s_slots[slot].phase_radius);
+                       s_slots[slot].phase_radius) +
+        long_term;
 
     const float radians = angle_deg * LAYOUT_PI / 180.0f;
     /* lroundf before the int16_t cast: the caller sets LVGL positions in whole
@@ -76,6 +174,16 @@ bool nest_rhythm_layout_at(uint8_t slot, uint32_t time_ms, nest_rhythm_point_t *
     out->y = (int16_t)lroundf((float)NEST_RHYTHM_LAYOUT_CENTER_Y_PX +
                               sinf(radians) * radius_px);
     return true;
+}
+
+bool nest_rhythm_layout_at(uint8_t slot, uint32_t time_ms, nest_rhythm_point_t *out)
+{
+    /* The frozen path. It is a degenerate call to the extended one rather than
+     * a second copy of the geometry: two copies of one geometry rule is how the
+     * previous table ended up verified by a host test and drawn by nobody.
+     * Every existing caller and all 47,233 host assertions keep their exact
+     * numbers because the default orbit contributes nothing. */
+    return nest_rhythm_layout_at_ext(slot, time_ms, NULL, out);
 }
 
 static float point_distance(const nest_rhythm_point_t *a, const nest_rhythm_point_t *b)
@@ -97,16 +205,28 @@ static float point_distance(const nest_rhythm_point_t *a, const nest_rhythm_poin
 #define SELFCHECK_STEP_MS 750U
 #define SELFCHECK_SPAN_MS 1500000U
 
-bool nest_rhythm_layout_selfcheck(void)
-{
-    const float half_diagonal =
-        sqrtf(2.0f) * ((float)NEST_RHYTHM_LAYOUT_BUTTERFLY_SIZE_PX / 2.0f);
+/* The worst-case orbit inputs. The long-term radial term is +-3 px and it is
+ * the only V3.1 term that changes the envelope at all, so these two corners
+ * (fully expanded summer, fully gathered winter) are the whole added risk.
+ * Form is deliberately included: it is a phase bias and cannot move the
+ * envelope, and sweeping it here is what keeps that claim honest. */
+static const nest_rhythm_layout_orbit_t s_selfcheck_orbits[] = {
+    { .form_permille = 1000u, .day_phase_permille = 0u,
+      .season_spread = 255u, .butterfly_count = 9u },
+    { .form_permille = 0u, .day_phase_permille = 500u,
+      .season_spread = 0u, .butterfly_count = 9u },
+};
+#define SELFCHECK_ORBIT_COUNT \
+    (sizeof(s_selfcheck_orbits) / sizeof(s_selfcheck_orbits[0]))
 
+static bool sweep_one_orbit(const nest_rhythm_layout_orbit_t *orbit,
+                            float half_diagonal)
+{
     for (uint32_t t = 0; t <= SELFCHECK_SPAN_MS; t += SELFCHECK_STEP_MS) {
         nest_rhythm_point_t points[NEST_RHYTHM_LAYOUT_SLOT_COUNT];
 
         for (uint8_t slot = 0; slot < NEST_RHYTHM_LAYOUT_SLOT_COUNT; ++slot) {
-            if (!nest_rhythm_layout_at(slot, t, &points[slot])) {
+            if (!nest_rhythm_layout_at_ext(slot, t, orbit, &points[slot])) {
                 return false;
             }
 
@@ -131,6 +251,24 @@ bool nest_rhythm_layout_selfcheck(void)
                     return false;
                 }
             }
+        }
+    }
+
+    return true;
+}
+
+bool nest_rhythm_layout_selfcheck(void)
+{
+    const float half_diagonal =
+        sqrtf(2.0f) * ((float)NEST_RHYTHM_LAYOUT_BUTTERFLY_SIZE_PX / 2.0f);
+
+    /* NULL orbit = the frozen geometry, exactly as before. */
+    if (!sweep_one_orbit(NULL, half_diagonal)) {
+        return false;
+    }
+    for (size_t i = 0; i < SELFCHECK_ORBIT_COUNT; ++i) {
+        if (!sweep_one_orbit(&s_selfcheck_orbits[i], half_diagonal)) {
+            return false;
         }
     }
 

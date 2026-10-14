@@ -65,6 +65,84 @@ typedef struct {
     int16_t y;
 } nest_rhythm_point_t;
 
+/* --------------------------------------------------------------------------
+ * V3.1 living-orbit input (T29 §5.4, values from T30 §4.5)
+ *
+ * The roost geometry above is frozen by the manual (§8.5.2 ②⑧) and its
+ * envelope is enforced by 47,233 host assertions. V3.1 adds a slow, long-term
+ * term on top of it - the "living constellation" - and the only way to add one
+ * without touching those assertions is to stay inside the envelope the frozen
+ * amplitudes already occupy.
+ *
+ * T30 §4.5 scanned the parameter space against the real base table and found
+ * the binding constraints are NOT the 32 px minimum spacing everyone watches:
+ *
+ *     centre distance  >= 95 px     current 99.6   margin  4.6   <- tightest
+ *     far corner       <= 168 px    current 161.2  margin  6.8
+ *     min spacing      >= 32 px     current 42.0   margin 10.0   <- loosest
+ *
+ * and that the radial budget is what buys room:
+ *
+ *     Rtot_max = min(base_r_min - 95, 145.37 - base_r_max) = 13.25 px
+ *
+ * with 8 px already spent by the frozen row-⑧ radial drift. Hence the split
+ * below, which spends the remaining 3 px on the long-term term and NOTHING on
+ * anything else:
+ *
+ *     short radial   +-8 px    (frozen, untouched)
+ *     long radial    +-3 px    (new; per-slot phase offset, period T_DAY)
+ *     angular        +-6 deg   (frozen, untouched)
+ *
+ * The angular amplitude is deliberately NOT increased. T30 §4.5 finding 1 is
+ * the reason: raising it from 6 deg to 9 deg collapses the minimum spacing
+ * from 42.0 px to 28.1 px, i.e. straight through the 32 px floor. Angle is the
+ * only switch that protects spacing, so it stays where the manual put it.
+ *
+ * Day/night is therefore expressed as a PER-SLOT PHASE OFFSET of the existing
+ * angular excursion (T29 §5.4 ①) plus the +-3 px radial term - never as a
+ * common radial scale. A common scale is what §5.9 calls "nine things moving
+ * together", and T31 decision 5 rules it out explicitly.
+ * ------------------------------------------------------------------------ */
+
+/* Per-slot phase offset across one day: slot i lags slot 0 by i/9 of a day.
+ * With nine slots that is ~2.7 h of stagger, so at any moment the nine radial
+ * terms point in different directions and the group never expands as one. */
+#define NEST_RHYTHM_LAYOUT_DAY_PERIOD_MS       86400000u /* 24 h */
+#define NEST_RHYTHM_LAYOUT_LONG_RADIUS_PX      3.0f
+
+typedef struct {
+    /* 0..1000: Form A (cluster) -> B (orbit) -> C (expansion). Expressed as a
+     * PHASE bias on each slot's angular excursion plus breath amplitude, never
+     * as an amplitude or radius change - see the envelope note above. */
+    uint16_t form_permille;
+    /* 0..999 position within the day; 0xFFFF = unavailable (no RTC / no time),
+     * which disables the long-term term entirely. */
+    uint16_t day_phase_permille;
+    /* 0..255 from nest_season_state_t.spread; 128 = neutral. Scales the
+     * long-term radial term (winter pulls in, summer pushes out). */
+    uint8_t  season_spread;
+    /* 1..9. How many butterflies are present; below nine the roosts are
+     * thinned by angle (T29 §5.5), not filled in slot order. */
+    uint8_t  butterfly_count;
+} nest_rhythm_layout_orbit_t;
+
+/* The default orbit input: for every slot and every t this reproduces
+ * nest_rhythm_layout_at() bit for bit, which is what keeps the 47,233 existing
+ * assertions meaningful after this change. */
+void nest_rhythm_layout_default_orbit(nest_rhythm_layout_orbit_t *out);
+
+/* Which slots carry a butterfly when fewer than nine are present (T29 §5.5).
+ * Filling slots in order packs three butterflies into one 73 deg sector;
+ * thinning by angle spreads them around the ring instead. Returns the 0-based
+ * base slot for the k-th of `count` butterflies, or 0xFF out of range. */
+uint8_t nest_rhythm_layout_thinned_slot(uint8_t count, uint8_t k);
+
+/* The extended placement. NULL `in` means "use the default orbit", i.e. the
+ * frozen behaviour. */
+bool nest_rhythm_layout_at_ext(uint8_t slot, uint32_t time_ms,
+                               const nest_rhythm_layout_orbit_t *in,
+                               nest_rhythm_point_t *out);
+
 /* Where `slot` (0-based) sits once `time_ms` of drift has passed.
  *
  * time_ms is elapsed, not wall clock, and callers may hand it any value: the
