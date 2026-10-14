@@ -364,6 +364,46 @@ static void maybe_connect_first(nest_device_t *device)
 #endif
 }
 
+/*
+ * A notification this build cannot decode.
+ *
+ * This is not a transport error and it is not actionable here: the peer is
+ * simply speaking a revision of the protocol this firmware does not read. The
+ * v7 butterflies notify such a packet every 100 ms, so logging each one buried
+ * every other line on the console - the peer effectively owned the UART. The
+ * fact is still worth knowing, so it is counted and reported once per window
+ * instead of once per packet.
+ *
+ * NimBLE host task only, so the statics need no lock.
+ */
+#define NEST_BLE_NOTIFY_NOISE_WINDOW_MS 30000u
+
+static void note_unparsable_notify(int rc, uint16_t len)
+{
+    static uint32_t s_dropped = 0;
+    static uint32_t s_window_start_ms = 0;
+    static uint16_t s_last_len = 0;
+
+    s_dropped++;
+    s_last_len = len;
+
+    const uint32_t now_ms = esp_log_timestamp();
+    if (s_window_start_ms != 0 && (now_ms - s_window_start_ms) < NEST_BLE_NOTIFY_NOISE_WINDOW_MS) {
+        return;
+    }
+
+    if (s_window_start_ms != 0) {
+        ESP_LOGW(TAG, "unparsable notify x%u in %us (last len=%u rc=%d) - peer protocol revision mismatch",
+                 (unsigned)s_dropped,
+                 (unsigned)((now_ms - s_window_start_ms) / 1000u), (unsigned)s_last_len, rc);
+    } else {
+        ESP_LOGW(TAG, "unparsable notify (len=%u rc=%d) - peer protocol revision mismatch",
+                 (unsigned)s_last_len, rc);
+    }
+    s_dropped = 0;
+    s_window_start_ms = now_ms;
+}
+
 static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
 {
     (void)arg;
@@ -437,17 +477,23 @@ static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_NOTIFY_RX: {
-        uint8_t data[NEST_PAPILLON_STATUS_PACKET_LEN] = { 0 };
+        /* Read into a buffer that is generously larger than any revision of
+         * the status packet rather than one sized to this firmware's idea of
+         * it: a peer running another protocol revision (the v7 butterflies
+         * notify a 14-byte ACK where this build expects a 15-byte status)
+         * used to fail the flatten outright, which reported the length as 0
+         * and hid what the peer actually sent. */
+        uint8_t data[64] = { 0 };
         uint16_t len = 0;
         int rc = ble_hs_mbuf_to_flat(event->notify_rx.om, data, sizeof(data), &len);
         if (rc != 0) {
-            ESP_LOGW(TAG, "status flatten failed: rc=%d", rc);
+            note_unparsable_notify(rc, 0);
             return 0;
         }
 
         nest_papillon_status_t status;
         if (!nest_papillon_decode_status(data, len, &status)) {
-            ESP_LOGW(TAG, "ignore invalid status packet len=%u", len);
+            note_unparsable_notify(0, len);
             return 0;
         }
 
@@ -597,6 +643,59 @@ esp_err_t nest_ble_central_request_current_status(void)
 
     int rc = request_status(device->conn_handle);
     return rc == 0 ? ESP_OK : ESP_FAIL;
+}
+
+/*
+ * One command to every butterfly that is listening.
+ *
+ * send_current_command() addresses nest_device_store_current() - one slot -
+ * which is correct for a setting the user aimed at one device and wrong for
+ * RHYTHM, where the room's pulse is a fact about the room and every butterfly
+ * in it has to hear the same thing at the same time.
+ *
+ * The butterflies are BLE-only: the wing firmware ships papillon_espnow.c but
+ * never calls papillon_espnow_init(), so there is no ESP-NOW peer listening.
+ * Until a wing build enables it, group traffic has to go out over BLE.
+ *
+ * Write-no-response per device rather than a broadcast: BLE has no group
+ * address, so "all" is N unicast writes. A partial failure is not an error -
+ * one butterfly out of range must not stop the other two.
+ */
+typedef struct {
+    const uint8_t *command;
+    size_t command_len;
+    size_t sent;
+    size_t failed;
+} send_all_ctx_t;
+
+static void send_all_visitor(const nest_device_t *device, void *ctx)
+{
+    send_all_ctx_t *c = (send_all_ctx_t *)ctx;
+    if (device->state != NEST_DEVICE_STATE_READY || device->command_val_handle == 0) {
+        return;
+    }
+    const int rc = ble_gattc_write_no_rsp_flat(device->conn_handle, device->command_val_handle,
+                                               c->command, c->command_len);
+    if (rc == 0) {
+        c->sent++;
+    } else {
+        c->failed++;
+    }
+}
+
+esp_err_t nest_ble_central_send_all_command(const uint8_t *command, size_t command_len)
+{
+    if (!command || command_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    send_all_ctx_t ctx = { .command = command, .command_len = command_len };
+    nest_device_store_for_each(send_all_visitor, &ctx);
+
+    if (ctx.sent == 0U) {
+        return ctx.failed == 0U ? ESP_ERR_INVALID_STATE : ESP_FAIL;
+    }
+    return ESP_OK;
 }
 
 esp_err_t nest_ble_central_send_current_simple(nest_papillon_command_id_t id)

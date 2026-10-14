@@ -59,21 +59,18 @@ esp_err_t nest_audio_source_request(nest_audio_source_t source);
 /*
  * Call sites use this macro, never nest_audio_source_request() directly.
  *
- * Criterion 4 of T09: while the H1/H2 hardware questions are open there is no
- * MIC owner, so asking for AUDIO_MIC must fail to build rather than fail at
- * runtime on a device nobody is looking at. For a literal argument the
- * sizeof() below is negative and compilation stops; a computed argument falls
- * through to the runtime refusal inside nest_audio_source_request().
+ * Criterion 4 of T09 used to make AUDIO_MIC a build error here: while the H1/H2
+ * hardware questions were open there was no MIC owner, so asking for it had to
+ * fail on the developer's screen rather than on a device nobody was watching.
  *
- * The enum keeps NEST_AUDIO_SOURCE_MIC because the plan asks the arbiter to
- * expose request(OFF/SD/MIC) and because T10 needs the value for its own
- * ownership checks - only *requesting* it is blocked, not naming it.
+ * That reason is gone. H1 closed with T24 (the PA has no enable GPIO at all)
+ * and H2's capture question closed with T26, which measured a working listen
+ * chain at 16-bit / 48 kHz / mclk 256 and left the configuration in nest_mic.h.
+ * A MIC owner now exists in this module, so the compile-time block would only
+ * be refusing a path that works. It is removed rather than left as a warning:
+ * a guard whose justification expired is a guard that will be routed around.
  */
-#define NEST_AUDIO_SOURCE_REQUEST(source)                                                  \
-    (__builtin_constant_p(source)                                                          \
-         ? ((void)sizeof(char[1 - 2 * ((source) == NEST_AUDIO_SOURCE_MIC)]),               \
-            nest_audio_source_request(source))                                             \
-         : nest_audio_source_request(source))
+#define NEST_AUDIO_SOURCE_REQUEST(source) nest_audio_source_request(source)
 
 /*
  * Ownership queries. `current` is the source holding the path right now;

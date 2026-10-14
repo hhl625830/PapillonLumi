@@ -8,6 +8,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nest_audio.h"
+#include "nest_beat.h"
+#include "nest_mic.h"
 
 static const char *TAG = "nest_audio_src";
 
@@ -57,6 +59,20 @@ static void give_lock(void)
 }
 
 /*
+ * Where the microphone meets the beat detector.
+ *
+ * nest_mic is L0 and must not call up into a service, and nest_beat has no
+ * business knowing where its samples came from, so the two are joined here:
+ * the arbiter owns capture (R4) and this sink is the seam. Runs on the capture
+ * task, never under the LVGL lock (AGENTS.md R6).
+ */
+static void mic_sink(const int16_t *mono, size_t frames, void *ctx)
+{
+    (void)ctx;
+    (void)nest_beat_push_pcm(mono, frames);
+}
+
+/*
  * Runs on the arbiter task only.
  *
  * Two-phase switch: drop whatever holds the path, then grant the target. The
@@ -72,7 +88,11 @@ static void apply_request(nest_audio_source_t target)
         return;
     }
 
-    if (s_stream_running) {
+    if (s_owner == NEST_AUDIO_SOURCE_MIC) {
+        /* Capture runs the opposite direction to playback, so it is stopped by
+         * nest_mic_stop() - nest_audio_stop() only knows about the TX channel. */
+        nest_mic_stop();
+    } else if (s_stream_running) {
         /* The current owner may still be blocked inside an i2s write; the
          * channel is disabled under it, so its next write fails and its decode
          * loop unwinds on its own. */
@@ -90,7 +110,39 @@ static void apply_request(nest_audio_source_t target)
      * sample rate when it has a frame to write. The arbiter deliberately does
      * not know what rates exist. */
     s_owner = target;
-    if (target != NEST_AUDIO_SOURCE_OFF) {
+    if (target == NEST_AUDIO_SOURCE_MIC) {
+        /* The detector has to be told the stream shape before it will accept
+         * anything: nest_beat_push_pcm() drops every block while unconfigured,
+         * and nothing downstream would say why the room looks dead.
+         * Mono at the capture rate - the part is a single mono microphone and
+         * T26 measured both slots carrying the same sample.
+         *
+         * configure() refuses while frames are still queued, so drain first:
+         * a beat left over from the previous visit would otherwise make every
+         * re-entry fail. */
+        if (nest_beat_configured()) {
+            nest_beat_reset();
+        }
+        if (!nest_beat_configure(NEST_MIC_DEFAULT_SAMPLE_RATE_HZ, 1)) {
+            ESP_LOGW(TAG, "MIC granted but the beat detector refused the stream shape");
+            s_owner = NEST_AUDIO_SOURCE_OFF;
+        } else {
+            /* Capture is opened here rather than by an owner "when it has a
+             * frame": the frames arrive on the microphone's own clock, so
+             * there is nothing to wait for, and R4 puts I2S ownership in this
+             * module either way. */
+            const esp_err_t err =
+                nest_mic_start(NEST_MIC_DEFAULT_SAMPLE_RATE_HZ, mic_sink, NULL);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "MIC granted but capture would not start: %s",
+                         esp_err_to_name(err));
+                s_owner = NEST_AUDIO_SOURCE_OFF;
+            } else {
+                ESP_LOGI(TAG, "MIC granted, capture @ %u Hz",
+                         (unsigned)NEST_MIC_DEFAULT_SAMPLE_RATE_HZ);
+            }
+        }
+    } else if (target != NEST_AUDIO_SOURCE_OFF) {
         ESP_LOGI(TAG, "%s granted", nest_audio_source_name(target));
     }
 
@@ -147,12 +199,12 @@ esp_err_t nest_audio_source_request(nest_audio_source_t source)
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* Runtime half of the criterion-4 guard - catches a computed argument that
-     * the macro's compile-time check could not see. */
-    if (source == NEST_AUDIO_SOURCE_MIC) {
-        ESP_LOGW(TAG, "AUDIO_MIC requested but has no owner yet (H1/H2 open); refused");
-        return ESP_ERR_NOT_SUPPORTED;
-    }
+    /* MIC used to be refused outright here - the runtime half of T09's
+     * criterion 4, catching a computed argument the macro could not see.
+     * Removed with the macro: T26 closed H2 and this module now owns the
+     * capture path, so refusing it would only be refusing a working feature.
+     * A failure to actually open the mic is reported by apply_request() when
+     * the grant is applied, which is where the answer is known. */
 
     if (xQueueSend(s_requests, &source, 0) != pdTRUE) {
         ESP_LOGW(TAG, "request queue full; %s request dropped", nest_audio_source_name(source));
@@ -182,8 +234,8 @@ bool nest_audio_source_is_available(nest_audio_source_t source)
     case NEST_AUDIO_SOURCE_OFF:
         return true;
     case NEST_AUDIO_SOURCE_SD:
-        return s_ready;
     case NEST_AUDIO_SOURCE_MIC:
+        return s_ready;
     default:
         return false;
     }

@@ -118,6 +118,21 @@ void papillon_effects_current_leds(uint8_t *led_a, uint8_t *led_b)
 #define MUSIC_ENERGY_STALE_US (300 * 1000)
 #define MUSIC_ENERGY_FLOOR 160   /* idle 时 LED v=160，cap=180 下 final=64/255=25% PWM */
 #define MUSIC_ENERGY_HUE_MAX 280
+
+/* 律动的灯珠级节奏。
+ * 整只翅膀不能是一个同步脉动的色块：那样三只蝴蝶看起来像一盏灯。
+ * 每颗灯珠落在同一条行波的不同相位上——index 把相位沿翼根->翼尖铺开，
+ * 帧计数让波推进，per-device 偏移（MAC 派生）让每只蝴蝶处在波的不同位置。
+ * 12 颗 × step 2 = 24 帧 = 一个完整周期，正好一条波铺满整只翅膀。 */
+#define MUSIC_WAVE_PERIOD 24        /* 帧；周期 = PERIOD / advance（见下） */
+#define MUSIC_LED_PHASE_STEP 2
+#define MUSIC_HUE_SPREAD 40         /* 翼根->翼尖的色相铺开量，制造同色系层次 */
+/* 波每帧推进多少格——**由音乐决定**。
+ * 固定速度（曾为每帧 +1）会让蝴蝶按自己的节拍闪：周期恒为 0.96s，与音乐无关，
+ * 观感就是"明暗闪"而不是"跟着音乐"。改成由 energy 驱动后，静音时波几乎凝住
+ * （只剩一层静态渐变），音乐越强走得越快（0.19~0.32s 一圈），
+ * 于是"每颗灯珠相位不同"与"跟随音乐"两者同时成立。 */
+#define MUSIC_WAVE_ADVANCE_MAX 8
 #define JELLYFISH_FRAME_MS 90
 #define METEOR_FRAME_MS 70
 /* 极光漫游（mode 21 / command 0x21）按 40fps 渲染：60s 循环 2400 帧，
@@ -194,6 +209,8 @@ static uint32_t s_env_alert_frame;
 int64_t s_sun_transition_start_us;
 static uint8_t s_music_energy;
 static int64_t s_music_energy_rx_us;
+static uint32_t s_music_frame;   /* 行波推进计数；见 MUSIC_WAVE_PERIOD */
+static uint8_t s_music_phase;    /* per-device 相位偏移，MAC 派生 */
 static uint32_t s_wave_frame;
 static uint32_t s_jellyfish_frame;
 static uint32_t s_meteor_frame;
@@ -1165,6 +1182,16 @@ static void render_sunset_frame(void)
 
 /* Music 律动: energy (0-255) drives hue (0=red .. 280=purple) and a brightness
  * floor, with time decay so the wings fall back when the nest stops pushing. */
+/* 行波采样：三角波，0..255，周期 MUSIC_WAVE_PERIOD。
+ * 峰在半周期处（p=12 -> 255），谷在两端（p=0 / p=23 -> 0/21），最大值为 255
+ * 不会溢出 uint8。 */
+static uint8_t music_wave_sample(uint8_t phase)
+{
+    const uint8_t p = (uint8_t)(phase % MUSIC_WAVE_PERIOD);
+    const uint8_t d = (p < MUSIC_WAVE_PERIOD / 2) ? p : (uint8_t)(MUSIC_WAVE_PERIOD - p);
+    return (uint8_t)((uint32_t)d * 510u / MUSIC_WAVE_PERIOD);
+}
+
 static void render_music_frame(void)
 {
     uint8_t energy = s_music_energy;
@@ -1172,12 +1199,25 @@ static void render_music_frame(void)
         energy = 0;
     }
 
-    uint16_t hue = (uint16_t)((uint32_t)energy * MUSIC_ENERGY_HUE_MAX / 255);
-    uint8_t value = MUSIC_ENERGY_FLOOR +
-                    (uint8_t)((uint32_t)(255 - MUSIC_ENERGY_FLOOR) * energy / 255);
-    rgb_t color = apply_app_brightness(butterfly_leds_hsv(hue, 255, value));
+    /* energy 驱动两件事：这条波有多大（amp），以及它走得多快（advance）。
+     * 速度也交给音乐，否则蝴蝶闪的是自己的节拍而不是房间的节拍。 */
+    const uint16_t hue = (uint16_t)((uint32_t)energy * MUSIC_ENERGY_HUE_MAX / 255);
+    const uint8_t amp = (uint8_t)((uint32_t)(255 - MUSIC_ENERGY_FLOOR) * energy / 255);
+    s_music_frame += (uint32_t)energy * MUSIC_WAVE_ADVANCE_MAX / 255u;
 
     for (size_t i = 0; i < BOARD_WS2812_LEDS_PER_GROUP; ++i) {
+        /* index 铺开相位（翼根->翼尖），per-device 偏移错开不同蝴蝶，
+         * 累加的推进量让波前进——三者相加取模得到这颗灯此刻的相位。 */
+        const uint8_t phase = (uint8_t)((i * MUSIC_LED_PHASE_STEP + s_music_phase +
+                                         s_music_frame) %
+                                        MUSIC_WAVE_PERIOD);
+        const uint8_t value =
+            MUSIC_ENERGY_FLOOR + (uint8_t)((uint32_t)amp * music_wave_sample(phase) / 255);
+        /* 色相沿翅膀铺开一点，同色系但有层次，不再是"一整块同色"。 */
+        const uint16_t led_hue =
+            (uint16_t)(hue + (uint32_t)i * MUSIC_HUE_SPREAD /
+                                 (BOARD_WS2812_LEDS_PER_GROUP - 1));
+        rgb_t color = apply_app_brightness(butterfly_leds_hsv(led_hue, 255, value));
         s_group_a[i] = color;
         s_group_b[i] = color;
     }
@@ -1676,5 +1716,9 @@ void init_wave_phase(void)
         return;
     }
     s_wave_phase = (uint8_t)((mac[4] + mac[5]) % BOARD_WS2812_LEDS_PER_GROUP);
-    ESP_LOGI(TAG, "wave phase=%u (mac ...%02x%02x)", (unsigned)s_wave_phase, mac[4], mac[5]);
+    /* 律动复用同一个 MAC 偏移，但按灯的相位步长放大：这样三只蝴蝶各自落在
+     * 行波的不同位置，同听一段音乐也不会同步闪烁。 */
+    s_music_phase = (uint8_t)(s_wave_phase * MUSIC_LED_PHASE_STEP);
+    ESP_LOGI(TAG, "wave phase=%u music phase=%u (mac ...%02x%02x)", (unsigned)s_wave_phase,
+             (unsigned)s_music_phase, mac[4], mac[5]);
 }

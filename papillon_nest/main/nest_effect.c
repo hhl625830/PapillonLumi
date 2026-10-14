@@ -222,6 +222,34 @@ static esp_err_t apply_nature_response(const butterfly_response_t *response)
     return ret;
 }
 
+/* MUSIC and RHYTHM both ask the butterflies to follow what the room is
+ * playing, and on the wire that is one mode: a wing stores the energy byte but
+ * only draws it after MUSIC_MODE has put it in that mode (wing app_main.c:334,
+ * render_music_frame). Energy alone is received and then ignored - which is
+ * why a healthy beat readout (bpm locked, energy moving) still produced three
+ * motionless butterflies. Both worlds therefore have to enter the mode first.
+ *
+ * Re-entering when the group mode changes keeps SOLO/SWARM consistent with
+ * what the transport already chose for the energy frames that follow. */
+static esp_err_t ensure_music_mode(butterfly_group_mode_t mode)
+{
+    if (s_music_mode_on && s_music_group_mode == mode) {
+        return ESP_OK;
+    }
+
+    const nest_butterfly_effect_t enter =
+        make_simple_effect(NEST_PAPILLON_CMD_MUSIC_MODE);
+    const esp_err_t ret = nest_radio_send_effect(&enter, mode);
+    if (ret != ESP_OK) {
+        s_music_mode_on = false;
+        return ret;
+    }
+    s_music_mode_on = true;
+    s_music_group_mode = mode;
+    ESP_LOGI(TAG, "enter -> MUSIC_MODE (group=%d)", (int)mode);
+    return ESP_OK;
+}
+
 /* RHYTHM deliberately serializes only activity through the already-supported
  * energy byte. BPM, phase, section and memory do not exist on this wire. */
 static esp_err_t apply_rhythm_response(const butterfly_response_t *response)
@@ -229,8 +257,17 @@ static esp_err_t apply_rhythm_response(const butterfly_response_t *response)
     if (response->duration_ms == BUTTERFLY_RESPONSE_DURATION_RELEASE_MS) {
         const nest_butterfly_effect_t release =
             make_simple_effect(NEST_PAPILLON_CMD_DEFAULT);
+        const esp_err_t ret = nest_radio_send_effect(&release, response->group_mode);
+        if (ret == ESP_OK) {
+            s_music_mode_on = false;
+        }
         ESP_LOGI(TAG, "rhythm response: release -> DEFAULT");
-        return nest_radio_send_effect(&release, response->group_mode);
+        return ret;
+    }
+
+    const esp_err_t entered = ensure_music_mode(response->group_mode);
+    if (entered != ESP_OK) {
+        return entered;
     }
 
     const nest_butterfly_effect_t energy =
@@ -252,18 +289,9 @@ static esp_err_t apply_music_response(const butterfly_response_t *response)
         return ret;
     }
 
-    if (!s_music_mode_on || s_music_group_mode != response->group_mode) {
-        const nest_butterfly_effect_t enter =
-            make_simple_effect(NEST_PAPILLON_CMD_MUSIC_MODE);
-        const esp_err_t ret =
-            nest_radio_send_effect(&enter, response->group_mode);
-        if (ret != ESP_OK) {
-            s_music_mode_on = false;
-            return ret;
-        }
-        s_music_mode_on = true;
-        s_music_group_mode = response->group_mode;
-        ESP_LOGI(TAG, "music response: enter -> MUSIC_MODE");
+    const esp_err_t entered = ensure_music_mode(response->group_mode);
+    if (entered != ESP_OK) {
+        return entered;
     }
 
     const nest_butterfly_effect_t energy =

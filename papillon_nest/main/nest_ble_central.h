@@ -21,6 +21,10 @@ esp_err_t nest_ble_central_request_current_status(void);
 /* Write one already-serialized Papillon command to the focused READY device. */
 esp_err_t nest_ble_central_send_current_command(const uint8_t *command, size_t command_len);
 esp_err_t nest_ble_central_send_current_simple(nest_papillon_command_id_t id);
+/* Every connected butterfly, not just the current one. For facts about the
+ * room (RHYTHM) rather than settings aimed at one device. See the note in
+ * nest_ble_central.c: the butterflies in the field are BLE-only. */
+esp_err_t nest_ble_central_send_all_command(const uint8_t *command, size_t command_len);
 esp_err_t nest_ble_central_set_current_brightness(uint8_t brightness);
 esp_err_t nest_ble_central_set_current_color(uint8_t r, uint8_t g, uint8_t b);
 

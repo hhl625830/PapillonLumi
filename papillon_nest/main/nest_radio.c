@@ -105,15 +105,21 @@ esp_err_t nest_radio_send_effect(const nest_butterfly_effect_t *effect,
         transport = "BLE";
         ret = nest_ble_central_send_current_command(command, command_len);
     } else {
-        if (!nest_radio_broadcast_ready()) {
-            return ESP_ERR_INVALID_STATE;
-        }
-        transport = "ESP-NOW";
-        /* Continuous energy bypasses the 18x110 ms burst: a 2 s delay would
-         * decouple the visual from the music. */
-        const bool continuous =
-            effect->command_id == NEST_PAPILLON_CMD_MUSIC_ENERGY;
-        ret = nest_espnow_send_command(command, command_len, continuous);
+        /* Group traffic goes out over BLE.
+         *
+         * This is a fact about the fleet rather than a preference: the wing
+         * firmware ships papillon_espnow.c but never calls
+         * papillon_espnow_init(), so no peer is listening on ESP-NOW and
+         * anything sent there is lost - which is why a room of three
+         * butterflies stayed still while the log showed a healthy beat.
+         * nest_espnow_send_command() stays in the tree for a wing build that
+         * actually enables it; until then routing to it would be silent loss.
+         *
+         * "All" is N unicast writes - BLE has no group address - and a partial
+         * failure is not an error: one butterfly out of range must not stop
+         * the others. */
+        transport = "BLE(all)";
+        ret = nest_ble_central_send_all_command(command, command_len);
     }
 
     if (ret == ESP_OK) {
