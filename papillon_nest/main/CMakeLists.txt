@@ -10,6 +10,11 @@ idf_component_register(
         "nest_radio.c"
         "nest_pair.c"
         "nest_rhythm_layout.c"
+        # T29-03. L1 pure algorithm: the colour butterfly's six flight states
+        # and four trajectories (Flight Language V1.0). C standard library only,
+        # so it compiles under the target toolchain and on the host with the
+        # same translation unit. Host test: scripts/test_nest_rhythm_flight.c
+        "nest_rhythm_flight.c"
         # STEP 07 T02 (Batch 0, no hardware gate): the global interaction layer.
         # Unlike nest_beat/nest_beat_synth these are NOT inert - app_main.c calls
         # nest_gesture_feed() for every touch event and reads

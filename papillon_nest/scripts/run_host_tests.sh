@@ -31,6 +31,7 @@ TESTS=(
     "radio|-I scripts/host_stubs -I main|scripts/test_nest_radio.c main/nest_radio.c main/nest_papillon_protocol.c|"
     "pair|-I main|scripts/test_nest_pair.c main/nest_pair.c|"
     "rhythm_layout|-I main|scripts/test_nest_rhythm_layout.c main/nest_rhythm_layout.c|-lm"
+    "rhythm_flight|-I main|scripts/test_nest_rhythm_flight.c main/nest_rhythm_flight.c|-lm"
     "gesture|-I scripts/host_stubs -I main|scripts/test_nest_gesture.c main/nest_gesture.c|"
     "transition|-I main|scripts/test_nest_transition.c main/nest_page_manager.c main/nest_transition.c|"
     "saver|-I main|scripts/test_nest_saver.c main/nest_saver.c|"

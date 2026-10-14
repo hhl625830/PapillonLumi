@@ -90,7 +90,8 @@ L2  SERVICE     nest_audio_source · nest_beat · nest_radio · nest_effect · n
                 nest_music_profile · nest_season · nest_lunar · nest_pair · nest_saver · nest_selftest
         ↓
 L1  DOMAIN      纯类型与纯算法，无 SDK 依赖：
-                nest_page_state · nest_response · nest_device_store · nest_papillon_protocol · nest_rhythm_layout
+                nest_page_state · nest_response · nest_device_store · nest_papillon_protocol
+                nest_rhythm_layout · nest_rhythm_flight · nest_rhythm_orbit
         ↓
 L0  HAL         nest_i2c · nest_lcd · nest_touch · nest_audio · nest_sd · nest_rtc · nest_time
                 nest_ble_central · nest_espnow · nest_wifi · nest_wifi_prov · nest_mic_probe（诊断）
@@ -343,7 +344,9 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | `nest_response.h`             | `butterfly_response_t` 跨世界语义契约（与手册 §9.2 一致，**不要加字段**）              |                                                      |
 | `nest_device_store.h/.c`      | 设备槽位与连接状态（transport-independent 地址）                                |                                                      |
 | `nest_papillon_protocol.h/.c` | Butterfly 协议编解码                                                    |                                                      |
-| `nest_rhythm_layout`          | RHYTHM 九白蝶栖息位纯算法（§8.5.2）与几何自检                                      | **已落地，未接线**：宿主测试 79/0，等 T03 接入 `nest_world_rhythm.c` |
+| `nest_rhythm_layout`          | RHYTHM 九白蝶栖息位纯算法（§8.5.2）与几何自检                                      | **已接线**：宿主测试 130,920/0（含 V3.1 生命轨道扩展 `at_ext`） |
+| `nest_rhythm_flight`          | 彩蝶六态 + 四类轨迹（Flight Language V1.0），含 freeze/restore                 | **已落地，未接线**：宿主测试 128,499/0，等 T29-05 接入 L3 |
+| `nest_rhythm_orbit`           | 白蝶星系五态 + Form A/B/C + 相位偏移 + 抽稀选位（T29 §5）                       | **未开工** |
 | `*_table.h`                   | 生成产物（`nest_season_table.h`、`nest_lunar_table.h` 等）—— **禁止手改，改生成器** |                                                      |
 
 ### L0 HAL
