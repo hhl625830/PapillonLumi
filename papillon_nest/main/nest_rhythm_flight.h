@@ -131,9 +131,13 @@ typedef struct {
  * is and coming back continues the same space. A snapshot is a plain struct
  * copy, so the assertion that matters - snapshot, move, restore, compare -
  * can be made field by field on the host. */
+/* Sized to hold the module state; nest_rhythm_flight.c carries a static assert
+ * so growing the internals without growing this fails at compile time rather
+ * than silently truncating a snapshot - which would bring the butterfly back
+ * somewhere it was never heading. */
 typedef struct {
     uint32_t magic;
-    uint32_t reserved_words[30];
+    uint32_t reserved_words[64];
 } nest_rhythm_flight_snapshot_t;
 
 void nest_rhythm_flight_reset(void);

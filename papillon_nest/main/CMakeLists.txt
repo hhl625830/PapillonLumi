@@ -20,6 +20,11 @@ idf_component_register(
         # bit. Pure C over nest_beat types, so the same TU is host-tested.
         # Host test: scripts/test_nest_rhythm_phase.c
         "nest_rhythm_phase.c"
+        # T29-04. L1 pure algorithm: the white butterflies' five galaxy states,
+        # Form A/B/C, the natural phase offset and the count thinning. Asks
+        # nest_rhythm_layout for geometry and owns nothing geometric itself.
+        # Host test: scripts/test_nest_rhythm_orbit.c
+        "nest_rhythm_orbit.c"
         # STEP 07 T02 (Batch 0, no hardware gate): the global interaction layer.
         # Unlike nest_beat/nest_beat_synth these are NOT inert - app_main.c calls
         # nest_gesture_feed() for every touch event and reads

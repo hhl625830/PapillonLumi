@@ -347,7 +347,7 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | `nest_papillon_protocol.h/.c` | Butterfly 协议编解码                                                    |                                                      |
 | `nest_rhythm_layout`          | RHYTHM 九白蝶栖息位纯算法（§8.5.2）与几何自检                                      | **已接线**：宿主测试 130,920/0（含 V3.1 生命轨道扩展 `at_ext`） |
 | `nest_rhythm_flight`          | 彩蝶六态 + 四类轨迹（Flight Language V1.0），含 freeze/restore                 | **已落地，未接线**：宿主测试 128,499/0，等 T29-05 接入 L3 |
-| `nest_rhythm_orbit`           | 白蝶星系五态 + Form A/B/C + 相位偏移 + 抽稀选位（T29 §5）                       | **未开工** |
+| `nest_rhythm_orbit`           | 白蝶星系五态 + Form A/B/C + 相位偏移 + 抽稀选位（T29 §5）                       | **已落地，未接线**：宿主测试 6,398/0 |
 | `*_table.h`                   | 生成产物（`nest_season_table.h`、`nest_lunar_table.h` 等）—— **禁止手改，改生成器** |                                                      |
 
 ### L0 HAL

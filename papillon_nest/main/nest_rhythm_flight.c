@@ -95,6 +95,13 @@ static struct {
     uint16_t last_height;
 } s_flight;
 
+/* A snapshot is a byte copy of this struct, so the reserved area in the public
+ * type has to be big enough. Without the assert, growing the internals would
+ * still compile and would restore a truncated butterfly. */
+_Static_assert(sizeof(s_flight) <= sizeof(nest_rhythm_flight_snapshot_t) -
+                                       sizeof(uint32_t),
+               "nest_rhythm_flight_snapshot_t is too small for the module state");
+
 /* --- helpers ------------------------------------------------------------ */
 
 /* Sine of a folded clock: integer remainder first, then the fraction. */
