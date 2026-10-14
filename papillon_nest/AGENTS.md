@@ -157,7 +157,7 @@ cd main
 # A. L2 及以上不得出现传输原生符号（R1 下半段）
 A=$(grep -nE 'esp_now_send|ble_gatt|ble_gap_|nimble_port|protocomm|wifi_prov_mgr' \
       nest_audio_source.c nest_beat.c nest_effect.c nest_radio.c nest_music_profile.c \
-      nest_player.c nest_season.c nest_page_manager.c \
+      nest_player.c nest_season.c nest_page_manager.c nest_rhythm_phase.c \
       nest_ui.c nest_music.c nest_world_nature.c nest_world_rhythm.c app_main.c \
     | grep -vE ':[0-9]+:[[:space:]]*(\*|/\*|//)' || true)   # 尾段剥掉注释行
 
