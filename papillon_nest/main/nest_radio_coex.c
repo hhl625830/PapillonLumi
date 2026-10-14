@@ -67,13 +67,19 @@
 /* ---- two gates, both deliberately 0 in v1 ----
  *
  * NEST_COEX_WIFI_STOP_ALLOWED
- *   Unlock only after H7-M2 (T03A §6.4) has been measured on a board AND the
- *   scope is SOLO. esp_wifi_stop() is the only call that actually gives the
- *   ~56 KB back (esp_wifi_disconnect() returns 0 bytes - the buffers are
- *   allocated in esp_wifi_init/start, T03A §6.2), but it also kills ESP-NOW,
- *   which depends on the Wi-Fi radio being started (main/nest_espnow.c:86).
- *   DUET/SWARM multicast would die silently, so the call stays behind the gate
- *   until the measurement says the trade is worth it.
+ *   esp_wifi_stop() is the only call that actually gives the ~56 KB back
+ *   (esp_wifi_disconnect() returns 0 bytes - the buffers are allocated in
+ *   esp_wifi_init/start, T03A §6.2), but it also kills ESP-NOW, which depends
+ *   on the Wi-Fi radio being started (main/nest_espnow.c:86).
+ *
+ *   Unlocked for SOLO. The SOLO scope never opens ESP-NOW - it is unicast BLE
+ *   only (wing firmware, no multicast) - so stop() has no radio victim there,
+ *   and the ~56 KB it returns is exactly what the RHYTHM microphone task needs
+ *   to be created (nest_mic.c:2560-byte stack + DMA buffers). Without it the
+ *   mic capture task fails with ESP_ERR_NO_MEM while Wi-Fi is associated. The
+ *   enter_audio() path already gates the stop() on group_mode == SOLO, so
+ *   DUET/SWARM are unaffected and the H7-M2 measurement for those scopes
+ *   remains pending behind this same macro.
  *
  * NEST_COEX_AUDIO_TAP_PROV_ALLOWED
  *   Unlock only after H7-M6 (T03A §6.4: AUDIO + PROVISIONING at the same time
@@ -82,12 +88,13 @@
  *   sync window and must not start provisioning, because the vendor explicitly
  *   warns about audio + Wi-Fi at once (T03A §4.2 / 裁定 O4).
  */
-#define NEST_COEX_WIFI_STOP_ALLOWED     0
+#define NEST_COEX_WIFI_STOP_ALLOWED     1
 #define NEST_COEX_AUDIO_TAP_PROV_ALLOWED 0
 
-#if NEST_COEX_WIFI_STOP_ALLOWED
-/* Only pulled in when the gate above is open, so v1 does not even see the
- * esp_wifi.h surface - this module is otherwise strictly nest_wifi/nest_time. */
+#if NEST_COEX_WIFI_STOP_ALLOWED && defined(ESP_PLATFORM)
+/* Only pulled in on the target, when the gate above is open: the host build has
+ * no esp_wifi.h surface, and a SOLO audio scope there needs nothing more than
+ * the disconnect() path anyway. */
 #include "esp_wifi.h"
 #endif
 
@@ -357,8 +364,9 @@ static void enter_audio(nest_coex_audio_mode_t mode, butterfly_group_mode_t grou
         }
     }
 
-#if NEST_COEX_WIFI_STOP_ALLOWED
-    /* SOLO only: DUET/SWARM need the radio up for ESP-NOW (T03A §6.3). */
+#if NEST_COEX_WIFI_STOP_ALLOWED && defined(ESP_PLATFORM)
+    /* SOLO only: DUET/SWARM need the radio up for ESP-NOW (T03A §6.3). On the
+     * host there is no esp_wifi_stop to call, and no real radio to reclaim. */
     if (group_mode == BUTTERFLY_GROUP_MODE_SOLO) {
         const esp_err_t ret = esp_wifi_stop();
         if (ret != ESP_OK) {

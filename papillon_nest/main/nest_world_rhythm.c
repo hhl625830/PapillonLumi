@@ -681,23 +681,56 @@ static void pull_beat(void)
     }
 }
 
-/*
- * The microphone's health is an L3 judgement only in the sense that L3 is the
- * layer that can ask the arbiter for the source. The decision of what it MEANS
- * belongs to nest_rhythm_phase (L2) - L0 must not know, and L1 must not be
- * told (T29 §7.4).
- */
+/* Asking once is not enough, and the failure is silent.
+ *
+ * The world asks the arbiter for the microphone when it is entered. If that
+ * request lands before the arbiter is ready - or while it is busy handing the
+ * path to somebody else - it is refused and nothing ever retries. The world
+ * then sits on screen with frames=0, every butterfly at rest and no indication
+ * that anything is wrong, which is exactly the "walked into RHYTHM and got a
+ * dead room" failure manual §8.6's MIC_UNAVAILABLE was written for.
+ *
+ * So the request is re-issued while the world is on screen until the arbiter
+ * actually grants it, and a persistent refusal is what finally marks the
+ * microphone unavailable. */
+#define MIC_RETRY_MS 2000
+#define MIC_REFUSE_LIMIT 5
+
+static uint8_t s_mic_refusals;
+
 static void poll_mic_health(void)
 {
     const bool available = nest_audio_source_is_available(NEST_AUDIO_SOURCE_MIC);
-    const nest_rhythm_mic_health_t health =
-        available ? NEST_RHYTHM_MIC_OK : NEST_RHYTHM_MIC_UNAVAILABLE;
-    if (health != nest_rhythm_phase_mic_health()) {
-        ESP_LOGW(TAG, "microphone health %s -> %s",
-                 nest_rhythm_phase_mic_name(nest_rhythm_phase_mic_health()),
-                 nest_rhythm_phase_mic_name(health));
+
+    if (!available) {
+        nest_rhythm_phase_set_mic_health(NEST_RHYTHM_MIC_UNAVAILABLE);
+        return;
     }
-    nest_rhythm_phase_set_mic_health(health);
+
+    if (nest_audio_source_current() == NEST_AUDIO_SOURCE_MIC) {
+        s_mic_refusals = 0u;
+        nest_rhythm_phase_set_mic_health(NEST_RHYTHM_MIC_OK);
+        return;
+    }
+
+    const int64_t now = now_ms();
+    if (now - s_mic_retry_ms < MIC_RETRY_MS) {
+        return;
+    }
+    s_mic_retry_ms = now;
+
+    const esp_err_t err = NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_MIC);
+    if (err != ESP_OK) {
+        ++s_mic_refusals;
+        ESP_LOGW(TAG, "microphone request refused (%s), attempt %u",
+                 esp_err_to_name(err), (unsigned)s_mic_refusals);
+    } else {
+        ESP_LOGI(TAG, "microphone requested, owner now %s",
+                 nest_audio_source_name(nest_audio_source_current()));
+    }
+    if (s_mic_refusals >= MIC_REFUSE_LIMIT) {
+        nest_rhythm_phase_set_mic_health(NEST_RHYTHM_MIC_UNAVAILABLE);
+    }
 }
 
 static void note_rhythm_diag(int64_t now)
@@ -713,7 +746,7 @@ static void note_rhythm_diag(int64_t now)
 
     ESP_LOGI(TAG,
              "diag phase=%s audio=%s mic=%s fly=%s/%s e=%.2f res=%u "
-             "frames=%u bpm=%.1f conf=%.2f butterflies=%u",
+             "frames=%u bpm=%.1f conf=%.2f butterflies=%u owner=%s",
              s_have_phase ? nest_rhythm_phase_state_name(s_phase_out.state) : "-",
              s_have_phase ? nest_rhythm_phase_audio_name(s_phase_out.audio) : "-",
              nest_rhythm_phase_mic_name(nest_rhythm_phase_mic_health()),
@@ -722,7 +755,8 @@ static void note_rhythm_diag(int64_t now)
              (double)s_phase_out.energy01,
              (unsigned)s_phase_out.resonance_permille,
              (unsigned)s_beat_frames_total, (double)s_frame.bpm,
-             (double)s_frame.confidence, (unsigned)s_butterfly_count);
+             (double)s_frame.confidence, (unsigned)s_butterfly_count,
+             nest_audio_source_name(nest_audio_source_current()));
 }
 
 static void push_response(void)
@@ -881,9 +915,11 @@ void nest_world_rhythm_enter(void)
      * arbiter for the microphone. The request is non-blocking on purpose
      * (nest_audio_source.h): starting capture is the arbiter task's business,
      * and page entry can be running on the LVGL task. */
-    (void)NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_MIC);
-    ESP_LOGI(TAG, "entered (continuing): butterflies=%u",
-             (unsigned)count_butterflies());
+    const esp_err_t mic_requested =
+        NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_MIC);
+    ESP_LOGI(TAG, "entered (continuing): butterflies=%u mic_request=%s owner=%s",
+             (unsigned)count_butterflies(), esp_err_to_name(mic_requested),
+             nest_audio_source_name(nest_audio_source_current()));
 }
 
 void nest_world_rhythm_exit(void)
