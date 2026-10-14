@@ -84,6 +84,23 @@ esp_err_t nest_ble_central_send_current_simple(nest_papillon_command_id_t id)
     return ESP_OK;
 }
 
+/* Group traffic: "all" is N unicast writes because BLE has no group address.
+ * The host has no GATT, so this counts the call the radio makes and accepts
+ * every frame - the routing decision is what this suite asserts, not the
+ * transport. Added 2026-10-14: nest_radio.c gained a DUET/SWARM BLE path and
+ * the symbol was missing here, which made the whole suite fail to link. */
+esp_err_t nest_ble_central_send_all_command(const uint8_t *command,
+                                            size_t command_len)
+{
+    ++s_ble_sends;
+    s_last_command_len = command_len;
+    if (command_len > sizeof(s_last_command)) {
+        command_len = sizeof(s_last_command);
+    }
+    memcpy(s_last_command, command, command_len);
+    return ESP_OK;
+}
+
 esp_err_t nest_ble_central_set_current_brightness(uint8_t brightness)
 {
     (void)brightness;
@@ -182,9 +199,20 @@ static void test_solo_uses_ready_ble(void)
           s_last_command[1]);
 }
 
-static void test_groups_use_espnow(void)
+/* Group traffic used to be asserted as ESP-NOW. It is not any more, and the
+ * reason is a measurement rather than a preference: the wing firmware ships
+ * papillon_espnow.c but never calls papillon_espnow_init(), so no peer is
+ * listening on ESP-NOW and a DUET/SWARM frame sent there is silent loss - a
+ * room of three butterflies stayed still while the log showed a healthy beat.
+ * nest_radio.c now routes DUET and SWARM over BLE("all") - N unicast writes,
+ * because BLE has no group address.
+ *
+ * Updated 2026-10-14: this suite still asserted the old routing and had been
+ * red since the change. ESP-NOW stays in the tree for a wing build that
+ * actually enables it; nothing here asserts it is used. */
+static void test_groups_use_ble_unicast_all(void)
 {
-    printf("test_groups_use_espnow\n");
+    printf("test_groups_use_ble_unicast_all\n");
     reset_transport();
     const nest_butterfly_effect_t energy = {
         .command_id = NEST_PAPILLON_CMD_MUSIC_ENERGY,
@@ -193,16 +221,18 @@ static void test_groups_use_espnow(void)
         .priority = 0,
     };
 
-    CHECK(nest_radio_send_effect(&energy, BUTTERFLY_GROUP_MODE_DUET) ==
-              ESP_ERR_INVALID_STATE,
-          "DUET sent while ESP-NOW was unavailable");
-    s_espnow_ready = true;
+    /* Group routing must not depend on ESP-NOW being up: that dependency is
+     * exactly what turned a three-butterfly room into a silent one. */
+    s_espnow_ready = false;
     CHECK(nest_radio_send_effect(&energy, BUTTERFLY_GROUP_MODE_DUET) == ESP_OK,
-          "DUET effect failed");
-    CHECK(s_espnow_sends == 1, "DUET emitted %d ESP-NOW sends",
-          s_espnow_sends);
-    CHECK(s_ble_sends == 0, "DUET incorrectly used BLE");
-    CHECK(s_last_continuous, "energy did not use continuous transport");
+          "DUET effect failed while ESP-NOW was unavailable");
+    CHECK(s_ble_sends == 1, "DUET emitted %d BLE sends, want 1",
+          s_ble_sends);
+    CHECK(s_espnow_sends == 0, "DUET used ESP-NOW instead of BLE");
+    CHECK(s_last_command_len == 2U &&
+              s_last_command[0] == NEST_PAPILLON_CMD_MUSIC_ENERGY &&
+              s_last_command[1] == 123U,
+          "DUET command serialization is wrong");
 
     const nest_butterfly_effect_t mode = {
         .command_id = NEST_PAPILLON_CMD_MUSIC_MODE,
@@ -212,8 +242,8 @@ static void test_groups_use_espnow(void)
     };
     CHECK(nest_radio_send_effect(&mode, BUTTERFLY_GROUP_MODE_SWARM) == ESP_OK,
           "SWARM mode effect failed");
-    CHECK(s_espnow_sends == 2, "SWARM did not use ESP-NOW");
-    CHECK(!s_last_continuous, "discrete command bypassed the burst path");
+    CHECK(s_ble_sends == 2, "SWARM did not use BLE");
+    CHECK(s_espnow_sends == 0, "SWARM used ESP-NOW instead of BLE");
     CHECK(s_last_command_len == 1U &&
               s_last_command[0] == NEST_PAPILLON_CMD_MUSIC_MODE,
           "SWARM command serialization is wrong");
@@ -275,7 +305,7 @@ int main(void)
 {
     printf("nest_radio host test (manual SS8.4/SS15)\n\n");
     test_solo_uses_ready_ble();
-    test_groups_use_espnow();
+    test_groups_use_ble_unicast_all();
     test_group_mode_from_connection_count();
     test_argument_guards();
 

@@ -175,10 +175,20 @@ static void test_weight_scales_only_supported_energy(void)
     response.breath_period_ms = 4321U;
     response.group_sync = 255U;
 
+    /* A cold RHYTHM response emits TWO effects, not one: MUSIC_MODE is
+     * announced once per entry (nest_effect: "announced once per entry and
+     * whenever group transport changes"), then the energy frame rides on the
+     * transport that announcement selected. The assertions below are about
+     * the energy frame, which is always the LAST effect sent.
+     *
+     * Updated 2026-10-14: the mode announcement was added to nest_effect.c
+     * after this suite was written and the count was never revisited, so the
+     * suite had been red since. */
     s_effect_send_count = 0;
     CHECK(nest_effect_apply_response(&response) == ESP_OK,
           "weighted RHYTHM response failed");
-    CHECK(s_effect_send_count == 1, "RHYTHM emitted %d effects, want 1",
+    CHECK(s_effect_send_count == 2,
+          "cold RHYTHM emitted %d effects, want 2 (music mode + energy)",
           s_effect_send_count);
     CHECK(s_last_effect.command_id == NEST_PAPILLON_CMD_MUSIC_ENERGY,
           "RHYTHM emitted command 0x%02x", (unsigned)s_last_effect.command_id);
@@ -192,8 +202,8 @@ static void test_weight_scales_only_supported_energy(void)
     nest_effect_set_response_weight(BUTTERFLY_RESPONSE_SOURCE_RHYTHM, 0U);
     CHECK(nest_effect_apply_response(&response) == ESP_OK,
           "zero-weight RHYTHM response did not resolve cleanly");
-    CHECK(s_effect_send_count == 1,
-          "zero-weight RHYTHM emitted an effect");
+    CHECK(s_effect_send_count == 2,
+          "zero-weight RHYTHM emitted an extra effect");
 
     butterfly_response_init(&response, BUTTERFLY_RESPONSE_SOURCE_TIME);
     response.duration_ms = 1U;
