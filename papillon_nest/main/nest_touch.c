@@ -31,7 +31,13 @@
 /* While a finger is down we sample faster, but not on every loop iteration:
  * two I2C transfers per iteration flooded the bus for no extra accuracy. */
 #define NEST_TOUCH_ACTIVE_POLL_PERIOD_MS 8
-#define NEST_TOUCH_I2C_TIMEOUT_MS 20
+/* A missed transaction must not block the main loop: 5 ms is ~37x the nominal
+ * 400 kHz transfer time for a 5-byte read, so it only trips on a genuinely
+ * stuck controller. Was 20 ms (T39 follow-up). */
+#define NEST_TOUCH_I2C_TIMEOUT_MS 5
+/* When the controller keeps failing to answer, back off so a dead/unresponsive
+ * device cannot pin the main loop on every (8 ms active) poll. */
+#define NEST_TOUCH_FAIL_BACKOFF_MS 50
 #define NEST_TOUCH_DEBOUNCE_MS 120
 #define NEST_TOUCH_SWIPE_MIN_PX 36
 #define NEST_TOUCH_MOVE_MIN_PX 2
@@ -59,6 +65,7 @@ static bool s_release_pending;
 static bool s_swipe_emitted;
 static bool s_read_error_logged;
 static bool s_first_sample_logged;
+static uint32_t s_consec_fail;
 static uint16_t s_last_move_x;
 static uint16_t s_last_move_y;
 
@@ -279,6 +286,12 @@ bool nest_touch_poll(nest_touch_event_t *event)
 
     int64_t now_ms = esp_timer_get_time() / 1000;
     uint32_t min_gap_ms = s_pressed ? NEST_TOUCH_ACTIVE_POLL_PERIOD_MS : NEST_TOUCH_POLL_PERIOD_MS;
+    /* A controller that is not answering must not be hammered every active
+     * poll (8 ms) - that would pin the main loop at the I2C timeout. Back off
+     * to a longer gap until reads recover. */
+    if (s_consec_fail > 0) {
+        min_gap_ms = NEST_TOUCH_FAIL_BACKOFF_MS;
+    }
     if (!s_touch_irq && now_ms - s_last_poll_ms < min_gap_ms) {
         return false;
     }
@@ -288,12 +301,14 @@ bool nest_touch_poll(nest_touch_event_t *event)
     touch_sample_t sample = { 0 };
     esp_err_t ret = read_touch_sample(&sample);
     if (ret != ESP_OK) {
+        s_consec_fail++;
         if (!s_read_error_logged) {
-            ESP_LOGW(TAG, "CST816 touch read failed: %s", esp_err_to_name(ret));
+            ESP_LOGW(TAG, "CST816 touch read failed: %s (consec=%u)", esp_err_to_name(ret), s_consec_fail);
             s_read_error_logged = true;
         }
         return false;
     }
+    s_consec_fail = 0;
     s_read_error_logged = false;
     if (!s_first_sample_logged) {
         ESP_LOGI(TAG, "CST816 first raw sample points=%u x=%u y=%u int=%d", sample.points, sample.x, sample.y,

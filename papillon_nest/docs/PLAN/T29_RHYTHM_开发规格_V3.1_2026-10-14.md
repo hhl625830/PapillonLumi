@@ -546,10 +546,10 @@ COSMOS 九行星是 `nest_ui.c` 的**私有静态实现**（`s_planet_radii[]:22
 | 事实 | 出处 |
 |---|---|
 | 中央是**彩蝶** `butterfly_color`，`CENTER_ZOOM 154` / `CENTER_SIZE_PX 120` | `nest_world_rhythm.c:65-66, 837-844` |
-| 九只白蝶 `SLOT_ZOOM 64` / `SLOT_SIZE_PX 32`，未连接 `SLOT_IDLE_OPA 82`(≈0.32) | `nest_world_rhythm.c:69-70, 143` |
+| 九只白蝶 `SLOT_ZOOM 64` / `SLOT_SIZE_PX 32`；未连接 `SLOT_IDLE_OPA 120`(≈0.47)+ 去饱和 `0xB8B8C0`；**`count==0` 九只全灰（空座），`count∈[1,8]` 仅 thinned 槽白、其余灰，`count==9` 全白**（B+P1, 2026-10-15） | `nest_world_rhythm.c:69-70, 120, 789, 1057` / `nest_rhythm_orbit.c:126` |
 | **只有 2 类对象**：`center_butterfly` + `slots[9]`，**无大白蝶对象** | `nest_world_rhythm.c:258-267` |
 | 布局 `nest_rhythm_layout_at(slot, time_ms, out)`，`time_ms` 是 **elapsed 非墙钟** | `nest_rhythm_layout.h:70-77` |
-| 九个 slot 是**编译期固定基准表**（角 -93°…228°、半径 110~130、周期 47–84 s） | `nest_rhythm_layout.c:16-33` |
+| 九个 slot 是**编译期固定基准表**（角 -93°…228°、半径收敛为 **3 条离散同心轨道 110/122/132 px**、漂移周期 9–19.5 s 每槽抖动非算术、§5.9 群体相干 ~0.45；"80→150px" 原始设想因 95px 中心排除区 + 168px 安全圆 + 32px 蝶宽不可行，P3 仅做 3 带收敛，2026-10-15） | `nest_rhythm_layout.c:30-47` |
 | 帧契约 **7 字段** `{seq, timestamp_ms, energy, onset, bpm, confidence, phase}` | `nest_beat.h:67-75` |
 | stats **9 字段**（含 `samples_seen` / `tempo_locked`），**无频谱** | `nest_beat.h:198-208` |
 | 页面状态机 5 态 `IDLE→LISTENING→BEAT→RESONANCE→EXIT` 在跑 | `nest_world_rhythm.h:70-76` |

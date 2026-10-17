@@ -143,6 +143,42 @@ typedef struct {
     bool              has_latest;
     uint32_t          seq;
     uint32_t          frames_emitted; /* lifetime counter, for the host test */
+
+    /* --- Spectrum (T29 §12, task T29-02) -------------------------------
+     *
+     * Three independent biquads, one per band:
+     *
+     *     low   = lowpass(250 Hz)
+     *     mid   = bandpass(sqrt(250*2000) = 707 Hz, Q = 707/(2000-250))
+     *     high  = highpass(2000 Hz)
+     *
+     * Why not the cheaper trick of subtracting two low-pass outputs
+     * (low = lp1, mid = lp2 - lp1, high = x - lp2)?
+     *
+     * Because that subtraction is in the TIME domain and the two sections have
+     * different phase responses, so the difference is not the band. Measured
+     * at the 250 Hz crossover: lp1 sits at -90 deg and lp2 at about -14 deg,
+     * and |lp2 - lp1| comes out at 1.076 instead of the 0.707 the amplitude
+     * response predicts - a +6 dB error that pushed the measured shares to
+     * 0.28 / 0.71 instead of 0.5 / 0.5 and broke the +/-10% crossover gate in
+     * T29 §12.1. Independent sections cost one extra biquad and make each
+     * band's RMS actually be that band's energy, which is the whole point.
+     *
+     * Transposed Direct Form II: two states per section, and the least
+     * sensitive of the common forms to coefficient quantisation, which matters
+     * because these run at audio rate on a float path that is never reset.
+     *
+     * Coefficients depend on the sample rate and are computed in configure(),
+     * not hard-coded: this module takes 16 kHz as a default, not as a
+     * constant, and a caller asking for 48 kHz must get matching filters. */
+    float    sp_b0[3], sp_b1[3], sp_b2[3], sp_a1[3], sp_a2[3];
+    float    sp_z1[3], sp_z2[3];
+    bool     spectrum_valid_cfg;  /* false when Nyquist <= the mid edge */
+    double   band_sq[3];          /* accumulator, per band, this hop */
+    float    band_rms[3];
+    float    centroid01;
+    float    spectral_balance;
+    bool     spectrum_valid;
 } nest_beat_ctx_t;
 
 static nest_beat_ctx_t s;
@@ -159,6 +195,173 @@ static void     emit_frame(uint32_t now);
 static uint32_t elapsed_ms(void)
 {
     return (uint32_t)(((uint64_t)s.samples_seen * 1000u) / (uint64_t)s.sample_rate_hz);
+}
+
+/* -------------------------------------------------------------------------
+ * Spectrum (T29 §12, task T29-02) - three bands and a heavy/light scalar
+ *
+ * Runs at sample rate inside stage_energy(), because that is already the one
+ * place that walks every sample of the hop; a separate pass would mean walking
+ * the PCM twice or buffering it again.
+ *
+ * The bands are formed by subtracting two low-pass outputs, so the design work
+ * is two RBJ low-pass sections (Butterworth, Q = 1/sqrt(2)) whose coefficients
+ * depend on the sample rate and are therefore computed in configure(), not
+ * hard-coded. At 16 kHz the mid edge sits at 2 kHz, an eighth of Nyquist -
+ * comfortably inside the region where the bilinear-warped RBJ design is
+ * accurate.
+ * ---------------------------------------------------------------------- */
+#define SPECTRUM_Q 0.70710678f   /* Butterworth: maximally flat passband */
+
+/*
+ * Design the three sections for this sample rate (RBJ cookbook).
+ *
+ * The band-pass Q is not a free parameter: it is fixed by the two edges once
+ * the centre is their geometric mean, because Q = f0 / bandwidth. Choosing it
+ * by ear is how the mid band ends up overlapping its neighbours and double
+ * counting energy.
+ */
+static void spectrum_design(uint32_t sample_rate_hz)
+{
+    const float nyquist = 0.5f * (float)sample_rate_hz;
+
+    /* A crossover at or above Nyquist leaves no band above it, so the whole
+     * spectrum is meaningless rather than merely degraded. Say so instead of
+     * producing numbers that look plausible. */
+    if (!(nyquist > NEST_BEAT_SPECTRUM_MID_EDGE_HZ)) {
+        s.spectrum_valid_cfg = false;
+        return;
+    }
+
+    const float fs     = (float)sample_rate_hz;
+    const float f_low  = NEST_BEAT_SPECTRUM_LOW_EDGE_HZ;
+    const float f_mid  = NEST_BEAT_SPECTRUM_MID_EDGE_HZ;
+    const float f_bp   = sqrtf(f_low * f_mid);
+    const float q_bp   = f_bp / (f_mid - f_low);
+
+    /* k = 0 low-pass, 1 band-pass, 2 high-pass. */
+    const float f0[3] = { f_low, f_bp,  f_mid };
+    const float q[3]  = { SPECTRUM_Q, q_bp, SPECTRUM_Q };
+
+    for (int k = 0; k < 3; ++k) {
+        const float w0    = 2.0f * (float)M_PI * f0[k] / fs;
+        const float cw    = cosf(w0);
+        const float sw    = sinf(w0);
+        const float alpha = sw / (2.0f * q[k]);
+        const float a0    = 1.0f + alpha;
+
+        if (k == 0) {              /* low-pass */
+            s.sp_b0[k] = ((1.0f - cw) * 0.5f) / a0;
+            s.sp_b1[k] = (1.0f - cw) / a0;
+            s.sp_b2[k] = ((1.0f - cw) * 0.5f) / a0;
+        } else if (k == 1) {       /* band-pass, 0 dB peak gain */
+            s.sp_b0[k] = alpha / a0;
+            s.sp_b1[k] = 0.0f;
+            s.sp_b2[k] = -alpha / a0;
+        } else {                   /* high-pass */
+            s.sp_b0[k] = ((1.0f + cw) * 0.5f) / a0;
+            s.sp_b1[k] = -(1.0f + cw) / a0;
+            s.sp_b2[k] = ((1.0f + cw) * 0.5f) / a0;
+        }
+        s.sp_a1[k] = (-2.0f * cw) / a0;
+        s.sp_a2[k] = (1.0f - alpha) / a0;
+    }
+    s.spectrum_valid_cfg = true;
+}
+
+static void spectrum_reset(void)
+{
+    for (int k = 0; k < 3; ++k) {
+        s.sp_z1[k] = 0.0f;
+        s.sp_z2[k] = 0.0f;
+    }
+    s.band_sq[0] = s.band_sq[1] = s.band_sq[2] = 0.0;
+    s.band_rms[0] = s.band_rms[1] = s.band_rms[2] = 0.0f;
+    s.centroid01       = 0.0f;
+    s.spectral_balance = 0.0f;
+    s.spectrum_valid   = false;
+}
+
+/* One sample in. x is normalised to the same 0..1 full scale as `energy`. */
+static void spectrum_push_sample(float x)
+{
+    for (int k = 0; k < 3; ++k) {
+        /* Transposed Direct Form II. */
+        const float y = s.sp_b0[k] * x + s.sp_z1[k];
+        s.sp_z1[k] = s.sp_b1[k] * x - s.sp_a1[k] * y + s.sp_z2[k];
+        s.sp_z2[k] = s.sp_b2[k] * x - s.sp_a2[k] * y;
+        s.band_sq[k] += (double)y * (double)y;
+    }
+}
+
+/*
+ * Close out the hop: turn the three accumulators into shares, a centroid and a
+ * balance scalar.
+ *
+ * The centroid is taken on a LOG frequency axis. On a linear axis the high
+ * band (2 kHz..8 kHz) is three quarters of the span and would dominate any
+ * weighted mean, so a signal with a little air in it would read as bright even
+ * when all the energy is in the bass - which is exactly the "balance flips
+ * when the level changes" failure T29 §12.1 warns about. Log spacing gives
+ * each octave equal weight, which is also how the ear trades them off.
+ *
+ * The representative frequency of a band is its geometric centre, not its
+ * arithmetic one: the geometric centre of 40..250 Hz is 100 Hz, and using
+ * 145 Hz instead would pull every bass-heavy frame up by half an octave.
+ */
+static void spectrum_finish_hop(uint32_t samples_in_hop)
+{
+    if (!s.spectrum_valid_cfg || samples_in_hop == 0u) {
+        s.spectrum_valid = false;
+        return;
+    }
+
+    const double inv = 1.0 / (double)samples_in_hop;
+    for (int b = 0; b < 3; ++b) {
+        s.band_rms[b] = (float)sqrt(s.band_sq[b] * inv);
+    }
+
+    const double e_low  = s.band_sq[0];
+    const double e_mid  = s.band_sq[1];
+    const double e_high = s.band_sq[2];
+    const double e_sum  = e_low + e_mid + e_high;
+
+    /* A hop of digital silence has no spectrum. Reporting shares of 1/3 would
+     * be a lie that the trajectory picker then acts on, so refuse. */
+    if (!(e_sum > 1e-12)) {
+        s.centroid01       = 0.0f;
+        s.spectral_balance = 0.0f;
+        s.spectrum_valid   = false;
+        return;
+    }
+
+    /* Non-static on purpose: these are geometric means of the band edges, and
+     * a static initialiser would have to be a compile-time constant, which
+     * sqrt() is not. Recomputing three square roots per hop costs nothing
+     * against the 256 filter evaluations the hop already did. */
+    const double f_centre[3] = {
+        sqrt((double)NEST_BEAT_SPECTRUM_F_MIN_HZ * (double)NEST_BEAT_SPECTRUM_LOW_EDGE_HZ),
+        sqrt((double)NEST_BEAT_SPECTRUM_LOW_EDGE_HZ * (double)NEST_BEAT_SPECTRUM_MID_EDGE_HZ),
+        sqrt((double)NEST_BEAT_SPECTRUM_MID_EDGE_HZ * (double)NEST_BEAT_SPECTRUM_F_MAX_HZ),
+    };
+
+    double log_sum = 0.0;
+    log_sum += e_low  * log2(f_centre[0]);
+    log_sum += e_mid  * log2(f_centre[1]);
+    log_sum += e_high * log2(f_centre[2]);
+    const double centroid_hz = pow(2.0, log_sum / e_sum);
+
+    const double lo = log2((double)NEST_BEAT_SPECTRUM_F_MIN_HZ);
+    const double hi = log2((double)NEST_BEAT_SPECTRUM_F_MAX_HZ);
+    double c01 = (log2(centroid_hz) - lo) / (hi - lo);
+    if (c01 < 0.0) { c01 = 0.0; }
+    if (c01 > 1.0) { c01 = 1.0; }
+
+    s.centroid01       = (float)c01;
+    s.spectral_balance = (float)(2.0 * c01 - 1.0);
+    s.spectrum_valid   = true;
+
+    s.band_sq[0] = s.band_sq[1] = s.band_sq[2] = 0.0;
 }
 
 /* -------------------------------------------------------------------------
@@ -181,6 +384,12 @@ static void stage_energy(const int16_t *pcm, size_t frames)
     for (size_t i = 0; i < frames; ++i) {
         s.window[s.window_count++] = pcm[i * stride];
 
+        /* Spectrum runs on the same sample walk. Normalised to the full scale
+         * here so band_rms is directly comparable with `energy`. */
+        if (s.spectrum_valid_cfg) {
+            spectrum_push_sample((float)pcm[i * stride] / 32768.0f);
+        }
+
         if (s.window_count >= s.hop) {
             uint64_t sum_sq = 0;
             for (uint32_t w = 0; w < s.hop; ++w) {
@@ -192,6 +401,7 @@ static void stage_energy(const int16_t *pcm, size_t frames)
             s.energy_raw = sqrtf(mean_sq) / 32768.0f;
             s.window_count = 0;
 
+            spectrum_finish_hop(s.hop);
             analyse_hop(s.energy_raw);
         }
     }
@@ -440,6 +650,11 @@ static void clear_pipeline(void)
     s.seq             = 0;
     s.frames_emitted  = 0;
     memset(&s.latest, 0, sizeof(s.latest));
+
+    /* The filter states belong to the pipeline, not to the configuration: a
+     * reset between two listening sessions must not leave the second one
+     * inheriting the first one's ringing. */
+    spectrum_reset();
 }
 
 /* -------------------------------------------------------------------------
@@ -463,6 +678,11 @@ bool nest_beat_configure(uint32_t sample_rate_hz, uint16_t channels)
     s.sample_rate_hz = sample_rate_hz;
     s.channels       = channels;
     s.hop            = NEST_BEAT_DEFAULT_HOP_SAMPLES;
+    /* Coefficients depend on the rate, so they are designed here rather than
+     * at compile time: this module takes 16 kHz as a default, not as a
+     * constant, and a caller that asks for 48 kHz must get filters that match
+     * rather than filters that merely run. */
+    spectrum_design(sample_rate_hz);
     return true;
 }
 
@@ -539,6 +759,48 @@ bool nest_beat_stats(nest_beat_stats_t *out)
     out->bpm             = s.bpm;
     out->confidence      = s.confidence;
     out->phase           = s.phase;
+    return true;
+}
+
+bool nest_beat_spectrum(nest_beat_spectrum_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    if (!s.spectrum_valid) {
+        /* Negative shares are the documented "unavailable" marker, so a
+         * consumer that forgets to check `valid` sees something obviously
+         * wrong rather than a plausible-looking third of everything. */
+        out->band_low01 = out->band_mid01 = out->band_high01 = -1.0f;
+        out->centroid01       = -1.0f;
+        out->spectral_balance = 0.0f;
+        out->band_low_rms = out->band_mid_rms = out->band_high_rms = 0.0f;
+        out->valid = false;
+        return true;
+    }
+
+    /* finish_hop() clears the accumulators once it has turned them into RMS,
+     * so the shares have to be recomputed from the RMS values: shares are
+     * ratios of power, and RMS squared is that power. */
+    const double nl = (double)s.band_rms[0] * (double)s.band_rms[0];
+    const double nm = (double)s.band_rms[1] * (double)s.band_rms[1];
+    const double nh = (double)s.band_rms[2] * (double)s.band_rms[2];
+    const double n_sum = nl + nm + nh;
+
+    if (n_sum > 0.0) {
+        out->band_low01  = (float)(nl / n_sum);
+        out->band_mid01  = (float)(nm / n_sum);
+        out->band_high01 = (float)(nh / n_sum);
+    } else {
+        out->band_low01 = out->band_mid01 = out->band_high01 = -1.0f;
+    }
+
+    out->centroid01       = s.centroid01;
+    out->spectral_balance = s.spectral_balance;
+    out->band_low_rms     = s.band_rms[0];
+    out->band_mid_rms     = s.band_rms[1];
+    out->band_high_rms    = s.band_rms[2];
+    out->valid            = true;
     return true;
 }
 

@@ -62,9 +62,12 @@
 2. **代码存在 ≠ 产品需求**：不许因为某个函数已经存在，就把它当作应该保留的功能。
 3. **未确认一律标「待确认 / UNVERIFIED」**：未验证的 GPIO 路由、音频格式、寄存器值、阈值、协议字段与时序，**不准写成常量进固件**；先写成带 `TODO(门禁编号)` 的显式占位并登记到 `docs/PLAN/`。
 
-当前未闭环的硬件门禁：**H2**（麦克风选配电阻实装与连通性）、**H7**（板级射频并发 / 内存实测，见
-`docs/PLAN/H7_实测判据表_2026-10-11.md`）。**IMU 运动交互的产品化 Coding 仍受 H2 阻塞**；
-**麦克风采集已解除阻塞**（见下），纯算法与宿主侧模拟测试不受影响。
+当前未闭环的硬件门禁：**H2**（IMU 连通性与量程标定、麦克风选配电阻实装）、**H7**（板级射频并发 / 内存实测，见
+`docs/PLAN/H7_实测判据表_2026-10-11.md`）。**麦克风采集已解除阻塞**（见下），纯算法与宿主侧模拟测试不受影响。
+
+**IMU 一侧（2026-10-16 T36）**：驱动与姿态状态机已落地并可构建，但**仍停在 H2 后面** ——
+`nest_imu_probe` 上板跑出 `GO` 之前，不得把姿态语境接到任何视觉行为上。探针同时承担 1g 量程标定。
+IMU 中断极性（INT1=EXIO5 / INT2=EXIO4）仍未实测，故一期用 20 Hz 轮询，不走中断。
 
 **麦克风 I2S 格式一项已于 2026-10-12 闭环**（上板实证，见
 `docs/PLAN/T26_mic_listen_chain_established_2026-10-12.md`）：监听链路实测通，
@@ -149,43 +152,40 @@ L0  HAL         nest_i2c · nest_lcd · nest_touch · nest_audio · nest_sd · n
 
 ---
 
-## 4. 分层自检三条 grep（每次提交前必跑，输出必须为空）
+## 4. 分层自检四条 grep（每次提交前必跑，输出必须为空）
 
-```bash
-cd main
+**唯一可执行来源：`bash scripts/run_host_tests.sh`。** 该脚本在编译循环**之前**跑下面 A/B/C/D 四条，全空打印
+`LAYER CHECK OK (R1/R2 clean, SoftAP removal intact)`，任一非空即列出命中行并 `exit 1`（fail-fast）。
 
-# A. L2 及以上不得出现传输原生符号（R1 下半段）
-A=$(grep -nE 'esp_now_send|ble_gatt|ble_gap_|nimble_port|protocomm|wifi_prov_mgr' \
-      nest_audio_source.c nest_beat.c nest_effect.c nest_radio.c nest_music_profile.c \
-      nest_player.c nest_season.c nest_page_manager.c nest_rhythm_phase.c \
-      nest_ui.c nest_music.c nest_world_nature.c nest_world_rhythm.c app_main.c \
-    | grep -vE ':[0-9]+:[[:space:]]*(\*|/\*|//)' || true)   # 尾段剥掉注释行
+> **2026-10-17 变更**：本条此前只以**手工粘贴片段**的形式存在于本节，**从未被自动化**（`grep -rn 'LAYER CHECK OK' scripts/` 零命中）。
+> 也就是说这条规则当时"住在本文件里、但没人跑"。现已搬进脚本并新增 D 条，**本节的命令文本已删除**——
+> **规则住在两个文件里，最后只会在一个文件里被遵守。** 本节只保留语义说明，不再提供可执行的第二份拷贝。
 
-# B. 传输 / HAL 不得触碰 LVGL（R2 的镜像方向）
-#    nest_lcd.c 是 LVGL 显示端口宿主，属既定例外，不在扫描列表内
-B=$(grep -lE '\blv_[a-z_]+\(' \
-      nest_ble_central.c nest_espnow.c nest_wifi_prov.c \
-      nest_i2c.c nest_audio.c nest_sd.c nest_rtc.c nest_touch.c || true)
+### 四条各自的语义
 
-# C. 世界层不得出现任何传输调用（R1 正体）
-C=$(grep -nE 'nest_radio_|nest_espnow_|nest_ble_central|esp_now_send|ble_gatt' \
-      nest_ui.c nest_music.c nest_world_nature.c nest_world_rhythm.c \
-    | grep -vE ':[0-9]+:[[:space:]]*(\*|/\*|//)' || true)
+| | 约束 | 作用域 |
+|---|---|---|
+| **A** | L2 及以上不得出现传输原生符号（R1 下半段）：`esp_now_send` / `ble_gatt` / `ble_gap_` / `nimble_port` / `protocomm` / `wifi_prov_mgr` | **目录级** `main/*.c`（排除三个 L0 传输所有者 + vendored `main/lcd_driver/`） |
+| **B** | 传输 / HAL 不得触碰 LVGL（R2 镜像方向）。`nest_lcd.c` 是 LVGL 显示端口宿主，属既定例外 | `nest_ble_central.c` / `nest_espnow.c` / `nest_wifi_prov.c` / `nest_i2c.c` / `nest_audio.c` / `nest_sd.c` / `nest_rtc.c` / `nest_touch.c` |
+| **C** | 世界层不得出现任何传输调用（R1 正体） | `nest_ui.c` / `nest_music.c` / `nest_world_nature.c` / `nest_world_rhythm.c` |
+| **D** | **SoftAP 配网通道不得回归**：`nest_wifi_prov_softap` / `nest_wifi_prov_portal` / `wifi_prov_mgr` / `network_provisioning` / `protocomm` | `main/`（含 `CMakeLists.txt`）、`scripts/`、`sdkconfig.defaults`、**`dependencies.lock`**（`espressif/network_provisioning` 原先 pin 在此，加回来是同一个回归、只是早一个文件） |
 
-if [ -z "$A" ] && [ -z "$B" ] && [ -z "$C" ]; then
-    echo "LAYER CHECK OK (R1/R2 clean)"
-else
-    echo "LAYER CHECK FAILED - fix before committing:"
-    printf '%s\n%s\n%s\n' "$A" "$B" "$C" | sed '/^$/d'
-    exit 1
-fi
-```
+**A 用目录级扫描而非固定文件列表**：固定列表在有人新增/重命名 `.c` 时会**静默变绿**（新文件根本不在列表里，扫不到也不会红）。这是本节旧片段自带的缺陷。
 
-说明：
+### 实现时必踩的三个坑（2026-10-17 实测，均由"故意种回归"发现，读代码发现不了）
 
-- **不要写成裸 `grep` + `set -e`**： grep 无命中时退出码是 1，`set -e` 会把「干净」误判成「失败」。上面的写法用命令替换 + `|| true` + 显式 `exit 1`，干净时退出码为 0。
-- 三段均输出为空时打印 `LAYER CHECK OK`；有任一段非空即 FAIL 并列出命中行。
-- 2026-10-05 实测：三段干净，脚本退出码 0。新增/**重命名** `.c` 文件时记得把它加进对应列表，否则这条自检会失效。
+1. **不要把 `#` 加进通用注释过滤**。`sdkconfig.defaults` 用 `#` 注释，但 `#` 在 `.c` 里是**预处理符** ⇒
+   会把 `#include "nest_wifi_prov_softap.h"` 当注释剥掉，**而 `#include` 正是该通道最可能的回归方式**。
+   正确做法：C 源文件只剥 `*` / `/*` / `//`，构建与定义文件才剥 `#`；生效的 `CONFIG_...=y` 无前导 `#`，照样抓得到。
+2. **模式串要大小写不敏感**。被删除的那行 sdkconfig 是 **`CONFIG_ESP_PROTOCOMM_...`（全大写）**，
+   小写 `protocomm` 匹配不到 ⇒ 漏掉的正好是它本来要防的那个回归。
+3. **断言会匹配到脚本自身**（模式串就写在脚本里）。排除时按 **basename**，不要按调用路径——否则绝对路径调用时会漏。
+
+### 其它
+
+- **不要写成裸 `grep` + `set -e`**：grep 无命中时退出码是 1，`set -e` 会把「干净」误判成「失败」。用命令替换 + `|| true` + 显式 `exit 1`。
+- **行尾注释不算注释**：`int x = 1; // wifi_prov_mgr fallback` 必须判为命中。
+- 记录删除理由的历史注释（`nest_radio_coex.h:30`、`nest_wifi_ui.c:87,394`、`nest_wifi_ui.h:31`）**必须保留**，靠"先剥注释再判命中"放过它们，**不许为了过断言去删**。
 
 ---
 
@@ -250,7 +250,13 @@ fi
 ```text
 CONFIG_ESP_MAIN_TASK_STACK_SIZE = 3584  字节（sdkconfig:2105 / 3745，务必不要调大来掩盖问题）
 CONFIG_FREERTOS_ISR_STACKSIZE   = 1536
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在内部 DRAM
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 1024    # ≤1 KB 的分配强制落在内部 DRAM
+                                              # 实测值见 sdkconfig:2482 / sdkconfig.defaults:112。
+                                              # 2026-10-17 修正：本文件此前记 16384 已滞后，按 AGENTS §2
+                                              # 「事实源优先级」配置高于本文件，以 1024 为准。
+                                              # 推论：>1 KB 的 malloc() 即可由 PSRAM 兜住，不再存在
+                                              # 「16 KB 级分配必然落内部」这一约束。凡文档/判据中
+                                              # 以 16 KB 为门槛的内存阈值，均已随之失效，须重算。
 ```
 
 - **`app_main()` 调用链上禁止 KB 级局部数组**。超过几百字节一律：`heap_caps_malloc()` 在初始化期申请一次并长期持有，或改为 `static`。
@@ -259,7 +265,12 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
   ESP_LOGI(TAG, "stack left: %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
   ```
   核查，而不是等到 Guru Meditation 才回头查。
-- **PSRAM 不是解的万能药**：上面那条 `ALWAYSINTERNAL=16384` 意味着小分配必定落在内部 DRAM。实测参考：Wi-Fi 建链前内部约 117 KB / max_blk 73 KB，关联后约 61 KB / max_blk 31 KB。**BLE controller 必须在 Wi-Fi 起来之前初始化**（这是本项目历史上反复踩过的坑，见第 7 节）。
+- **PSRAM 不是解的万能药**：上面那条 `ALWAYSINTERNAL=1024` 意味着 **≤1 KB** 的小分配必定落在内部 DRAM（>1 KB 可由 PSRAM 兜住）。实测参考：Wi-Fi 建链前内部约 117 KB / max_blk 73 KB，关联后约 61 KB / max_blk 31 KB。**BLE controller 必须在 Wi-Fi 起来之前初始化**（这是本项目历史上反复踩过的坑，见第 7 节）。
+- **⚠ 连带影响（2026-10-17 上线前全检发现）**：这条从 16384 降到 1024 之后，所有以「16 KB」为门槛的内存判据都失效了——典型是 `docs/PLAN/H7_实测判据表_2026-10-11.md` 的锚点 B（M1/M2/M3/M4 的阈值全部由它推导）。**引用 16 KB 前先回本节核对**，不要沿用旧数。
+  - 更进一步：锚点 B 的**因果假设本身是错的**。`sdkconfig.defaults:107-110` 自己写明 —— **DMA descriptors / I2S buffers / Wi-Fi / BLE / LVGL 一律走 `heap_caps_malloc()` 显式 caps，不受 `ALWAYSINTERNAL` 管辖**。即真正吃掉内部 DRAM 的分配器从来就不看这个 knob。不是"数字过期"，是"从一开始就不该由它推导"。
+- **⚠ 本行上方那条「117 KB → 61 KB / max_blk 73 → 31 KB」实测参考，2026-10-17 上板对不上**：实测稳态为 `internal ≈ 18 KB / max_blk ≈ 10.5 KB / dma ≈ 11.4 KB`（`heap[run]` 打点，未进音频页、未连蝴蝶的最轻场景）。差异原因**未定**（疑为 PSRAM 相关配置变更后口径不同）。
+  ⇒ **引用本行数字前必须重测，不要沿用**。已登记待核，不要凭本节旧数下任何内存结论。
+  ⇒ 附带一条已坐实的风险：稳态 `max_blk ≈ 10.5 KB` **远低于** BLE controller 重建所需的 **>31 KB 连续块**（见 §7 与 `app_main.c:697`）⇒ **稳态下 BLE 一旦掉线就重建不回来**。这使 §6.1 末尾「BLE controller 必须在 Wi-Fi 起来之前初始化」那条从"历史教训"升级为"当前仍然成立的硬约束"。
 
 ### 6.2 阻塞与超时
 
@@ -308,16 +319,16 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | ------------------------ | -------------------------------------------------- | ------------------------------------------ |
 | `app_main.c`             | 启动编排、触摸派发、主循环、看门狗式状态刷新                             | 存在待整理项：音源策略与触摸几何将迁出至各自 Service/手势模块（见 3.3） |
 | `nest_page_manager.c/.h` | 世界切换的唯一出口，持有 `transition_context_t`                | **缺陷**：世界列表环绕，与 N5（线性不循环）冲突                |
-| `nest_gesture`           | 手势几何判定（N1/N4）、HOLD 五态机（§10.4）、按页绑定垂直滑与 HOLD（N2/N3） | **已建**（宿主单测 gesture 46 checks / 0 fail）。五态机已接通；RHYTHM 侧 5 s 阈值未接（见 `nest_world_rhythm` 行） |
+| `nest_gesture`           | 手势几何判定（N1/N4）、HOLD 五态机、按页绑定垂直滑与 HOLD（N2/N3） | **已建**（宿主单测 gesture 46 checks / 0 fail）。**HOLD 阶梯机目前无任何页面调用**（`hold_begin/poll/end` 在 main/ 零调用点）—— RHYTHM 侧 3 s / 5 s 语义已由 **T31 §3 永久取消**，不是「待接」。阶梯机本身保留：手册 §273-277 仍要求「全局 HOLD 状态机由交互层统一实现」，但 §10.4 阈值定义已随 T31 §3 删除 ⇒ 350/1000/3000/5000 现无手册依据，是否一并删除待 team-lead 裁定 |
 
 ### L3 UI / WORLD
 
 | 模块                       | 职责                                               | 状态                                                                                                                                                                                                                  |
 | ------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `nest_ui.c/.h`           | 主 UI、表盘、Wi-Fi 图标、屏保（sleep_layer）、色盘 overlay、页面容器 | **缺陷**：屏保只在 TIME 生效（违反 S1/S5）；色盘 overlay 与 §9.3 冲突，待产品裁定                                                                                                                                                            |
-| `nest_music.c`           | MUSIC 页（基于 LVGL music demo 移植）                   | 2026-10-05 T01/P4-a 已落地音频不可用态：`playback_available() = nest_audio_source_is_available(SD) && nest_player_is_ready()`，不可用时标题「音频输出不可用」+ 真实曲目数 + 隐藏 slider/time_label，无 ES8311 字样。控件与文案归属本文件，`nest_ui.c:1790-1797` 只做转发 |
+| `nest_music.c`           | MUSIC 页（Nest 原生实时频谱，无 LVGL demo 资源）           | 2026-10-16 重做：移除 `CONFIG_LV_USE_DEMO_MUSIC` 及其封面/按钮/滑块图 + `spectrum_1/2/3` 预烘焙表（≈170KB 死重）；60 根环条由 `nest_player_get_music_energy()`（0–255 真实 RMS）经每根包络+攻击/衰减平滑驱动，中央黑胶碟程序化绘制并随能量脉动，控件矢量绘制。音频不可用态：`playback_available() = nest_audio_source_is_available(SD) && nest_player_is_ready()`，不可用时标题「音频输出不可用」+ 真实曲目数，无 ES8311 字样。控件与文案归属本文件，`nest_ui.c:1790-1797` 只做转发 |
 | `nest_world_nature.c/.h` | NATURE 24 节气 / 72 候四层语义                          | **世界层范本**：正确的分层写法，照它写新世界                                                                                                                                                                                            |
-| `nest_world_rhythm.c/.h` | RHYTHM 世界（五态、编号 01–09、HOLD 3/5 s）                | 五态机与 §8.5.2 视觉已落地，Beat 帧靠外部注入（`set_frame()`）。**待办**：HOLD 5 s 结束仪式未接 —— 判定处只比较 `< 3000` ms，5 s 与 3 s 完全等价，**「长按 5 秒解散蝴蝶」在固件中从未存在**。按 T23 §3 补齐：纯视觉（呼吸急促→飞散）、留在 RHYTHM、白蝶归零、允许重新配对。真机 MIC 音源**已解除 H2 阻塞**（2026-10-12 T26，监听链路实测通） |
+| `nest_world_rhythm.c/.h` | RHYTHM 世界（五态、编号 01–09）                         | 五态机与 §8.5.2 视觉已落地，Beat 帧靠外部注入（`set_frame()`）。**HOLD 3 s 退出 / 5 s 结束仪式已由 T31 §3 全部取消**（T23 §3 仪式裁定、T28 §4 与 AC-6~8 连带作废），相关 API 已删除而非留未引用 —— **不要再按旧「待办」把它接回去**。真机 MIC 音源**已解除 H2 阻塞**（2026-10-12 T26，监听链路实测通）。V3.1 视觉（T29/T31/T33/T34）已落地并目视验收。**待办**：T29-06 真机标定与文档收口（所有 UNVERIFIED 数值回填） |
 | `nest_wifi_ui.c`         | 自建 Wi-Fi 配置 UI（AP 列表 + 软键盘）                      | **缺陷**：属旧 BLE 配网路径残留，与 §4.1/H5-a 冲突；且 L3→L0 直连，见 3.3                                                                                                                                                                |
 
 ### L2 SERVICE
@@ -361,11 +372,10 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 16384   # ≤16 KB 的分配强制落在�
 | `nest_sd.c/.h`、`nest_rtc.c/.h`、`nest_time.c` | SD / PCF85063 / 时间 base              | 稳定                                        |
 | `nest_ble_central.c/.h`                      | NimBLE 唯一入口 + Butterfly central GATT | 稳定；R2 合规（无 `lv_*`）                        |
 | `nest_espnow.c/.h`                           | ESP-NOW 组播                           | 稳定                                        |
-| `nest_wifi.c/.h`、`nest_wifi_prov.c/.h`       | Wi-Fi + 配网 GATT                      | **路径待切换**至官方 `wifi_prov_mgr` SoftAP（§4.1） |
+| `nest_wifi.c/.h`、`nest_wifi_prov.c/.h`       | Wi-Fi + 配网 GATT                      | **配网唯一通道（2026-10-16 定案）**：小程序 BLE。`wifi_prov_mgr` SoftAP 通道已整体删除（含 `nest_wifi_prov_softap.*` / `nest_wifi_prov_portal.*` 与外部依赖 `espressif/network_provisioning`），§4.1 的「待切换」作废 |
 | `nest_mic_probe.c/.h`                        | 一次性麦克风硬件探针（诊断）                       | **已重写并结案（2026-10-12，T26）**：`BCK=15 / WS=2 / DIN=39 / MCK=NC`，`NEST_MIC_ENABLE_GPIO=-1`。含三项诊断能力：格式扫描（8 变体，判据=RMS 最低者胜）、悬空脚阴性对照（DIN 改 IO13）、原始位流 dump。监听链路实测通 |
-| `nest_wifi_prov_softap.c/.h`、`nest_wifi_prov_portal.c/.h` | SoftAP / 手机配网兜底通道（配网双通道并存） | 已建；BLE 为主通道，SoftAP 自动兜底 |
-| `nest_mic`（**待建**）                           | **ICS-43434** I2S1 RX（**不是** MSM261S4030H0R，那是旧版已停产型号） | **麦克风侧 H2 已解除**（采样格式已闭环，2026-10-12 T26）；可开工，配置照 §5.4：**16-bit / 48 kHz / `mclk_multiple=256` / slot32 / ws32**，两槽数据相同、取任一槽即可 |
-| `nest_imu_qmi8658`（**待建**）                   | QMI8658C 驱动                          | **仍受 H2 阻塞**（选配电阻实装与连通性未闭环；麦克风那一项已解除，不代表 IMU 也可开工） |
+| `nest_motion.c/.h`                           | **姿态语境**（静置 / 拿起·轻倾 / 放回），L2 | 已建（2026-10-16 T36）。纯 C 无 SDK 依赖，宿主测试 `scripts/test_nest_motion.c`。看三个信号：模长偏离、重力方向偏转、角速度——**只看模长会漏掉"轻倾"**（纯旋转时 \|accel\| 仍是 1g）。阈值全标 TODO(H2) 待标定。**视觉回应尚未接线**，待探针出 GO |（**不是** MSM261S4030H0R，那是旧版已停产型号） | **麦克风侧 H2 已解除**（采样格式已闭环，2026-10-12 T26）；可开工，配置照 §5.4：**16-bit / 48 kHz / `mclk_multiple=256` / slot32 / ws32**，两槽数据相同、取任一槽即可 |
+| `nest_imu_qmi8658.c/.h`                      | **QMI8658** IMU（I2C MAIN @0x6B），L0 HAL  | 已建（2026-10-16 T36）。走 `nest_i2c` 持 handle、WHO_AM_I(0x05) 校验、可降级。**一期轮询不用中断**（INT1=EXIO5/INT2=EXIO4 的极性未实测）。寄存器取自两份厂商代码交叉核对。**量程未写死**——厂商样例自相矛盾，由探针实测 1g |
 | `lcd_driver/esp_lcd_st77916/`                | 第三方 ST77916 实现                       | 不改，除非必要                                   |
 
 ---

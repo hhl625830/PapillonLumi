@@ -183,7 +183,7 @@ static uint32_t micro_event_gap(void)
  * - a step-in/step-out would read as a notification, and NATURE is explicitly
  * not a notification surface (SS6.10 forbids a detail page and a hou list). */
 #define HINT_FADE_IN_MS      600
-#define HINT_HOLD_MS         3200
+#define HINT_HOLD_MS         60000  /* 停留一分钟：候语从头到尾都在，想读随时能读到 */
 #define HINT_FADE_OUT_MS     1400
 #define HINT_VISIBLE_MS      (HINT_FADE_IN_MS + HINT_HOLD_MS + HINT_FADE_OUT_MS)
 #define HINT_MAX_OPA         200
@@ -314,6 +314,7 @@ static struct {
     uint32_t           hint_start_ms;   /* 0 = not showing */
     uint32_t           hint_shown_ms;   /* start of the last show, for the cooldown */
     int32_t            hint_day;        /* UTC day already greeted; -1 = none yet */
+    bool               hint_pending;    /* enter() 置位：下次 tick 显示候语（每次进页都提示） */
     /* Layer C: one micro event at a time. start 0 = resting; next_ms is the
      * earliest instant the following one may begin. */
     uint32_t           evt_start_ms;
@@ -389,6 +390,67 @@ static uint8_t clamp_u8(int v)
  *
  * Drawing all of them from a single object keeps the invalid-area count at 1,
  * so the panel only ships the band the motes actually live in. */
+/* --- T42 lean (2026-10-17) ---------------------------------------------
+ * The mote field leans with the board. Two decisions worth writing down:
+ *
+ * 1. The lean is applied at DRAW time, not folded into the integration. The
+ *    theta / radius integration is the season's own motion and it is what the
+ *    host tests pin; leaning it would mean the drift and the lean can no
+ *    longer be told apart on the glass.
+ * 2. The offset scales with the mote's radius, so the centre of the field
+ *    stays put and the outer ring travels. A rigid translation would slide
+ *    the whole field off-centre and read as a glitch, not as gravity.
+ *
+ * 24 px at full scale: the field stops at FIELD_R_MAX_PX (132) and the panel
+ * is a 360 px circle, so 132 + 24 = 156 still clears the edge. */
+#define NATURE_TILT_MAX_PX 50
+#define NATURE_TILT_SMOOTH_DIV 4
+
+static int16_t s_tilt_in_x; /* permille - written by the app task */
+static int16_t s_tilt_in_y;
+static float s_tilt_px_x; /* smoothed, in pixels; read at draw time */
+static float s_tilt_px_y;
+
+void nest_world_nature_set_tilt(int16_t x_permille, int16_t y_permille)
+{
+    s_tilt_in_x = x_permille;
+    s_tilt_in_y = y_permille;
+}
+
+/* Called from the world tick (10 fps) against a 20 Hz IMU, so the field
+ * settles rather than snapping. Rounds away from zero for the same reason
+ * nest_world_rhythm's follow does: a plain "/N" would strand the last pixels
+ * short of level. */
+static void nature_tilt_follow(void)
+{
+    const float tx = (float)s_tilt_in_x * (float)NATURE_TILT_MAX_PX / 1000.0f;
+    const float ty = (float)s_tilt_in_y * (float)NATURE_TILT_MAX_PX / 1000.0f;
+    float dx = tx - s_tilt_px_x;
+    if (dx > 0.0f) {
+        s_tilt_px_x += dx / (float)NATURE_TILT_SMOOTH_DIV;
+        if (dx < 0.5f) {
+            s_tilt_px_x = tx;
+        }
+    } else if (dx < 0.0f) {
+        s_tilt_px_x += dx / (float)NATURE_TILT_SMOOTH_DIV;
+        if (dx > -0.5f) {
+            s_tilt_px_x = tx;
+        }
+    }
+    float dy = ty - s_tilt_px_y;
+    if (dy > 0.0f) {
+        s_tilt_px_y += dy / (float)NATURE_TILT_SMOOTH_DIV;
+        if (dy < 0.5f) {
+            s_tilt_px_y = ty;
+        }
+    } else if (dy < 0.0f) {
+        s_tilt_px_y += dy / (float)NATURE_TILT_SMOOTH_DIV;
+        if (dy > -0.5f) {
+            s_tilt_px_y = ty;
+        }
+    }
+}
+
 static void field_draw_event_cb(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
@@ -414,8 +476,14 @@ static void field_draw_event_cb(lv_event_t *e)
                        : p->theta;
         const float ca = cosf(th);
         const float sa = sinf(th);
-        const float cx = (float)SCREEN_CENTER_PX + rr * ca;
-        const float cy = (float)SCREEN_CENTER_PX + rr * sa;
+        /* T42: the field leans with the board - outer ring most, centre barely
+         * (see the note above NATURE_TILT_MAX_PX). */
+        float lean = rr / (float)FIELD_R_MAX_PX;
+        if (lean > 1.0f) {
+            lean = 1.0f;
+        }
+        const float cx = (float)SCREEN_CENTER_PX + rr * ca + s_tilt_px_x * lean;
+        const float cy = (float)SCREEN_CENTER_PX + rr * sa + s_tilt_px_y * lean;
         const float sz = (float)p->size * s_motes_size_scale;
         const float half = sz > 1.0f ? sz / 2.0f : 0.5f;
         if (s_motes_dispersion != 0) {
@@ -512,6 +580,26 @@ static uint32_t term_contrast_color(uint8_t r, uint8_t g, uint8_t b, bool light_
     return term_scaled_color(r, g, b, light_bg ? INK_FUTURE_LIGHT : INK_FUTURE_DARK);
 }
 
+/* 候语的颜色 = **当前节气自己的特征色**（小寒偏冷、大暑偏暖），与环上当前那个
+ * 节气名同色系，语义一致 —— 候语本来就说"某节气·某候"。再按场的明暗自适应
+ * 缩放对比度，保证任何季节底色下都读得清。
+ * 早前用的是调色板里固定的 pal->hint（只有明/暗两套），不随节气变，故改此。 */
+static void hint_apply_term_color_locked(void)
+{
+    if (!s_nature.hint || !s_nature.season_valid) {
+        return;
+    }
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    nest_season_term_field_rgb(s_nature.season.term_index, &r, &g, &b);
+    /* 强调级取 INK_NEXT_*（深场上 244 明显比 CURRENT 的 222 亮，浅场上 38 比
+     * 64 更深）——两端都是"对比度更强"，候语在深色调季节里不再发暗。 */
+    const uint32_t c = term_scaled_color(r, g, b,
+                                         s_palette_light ? INK_NEXT_LIGHT : INK_NEXT_DARK);
+    lv_obj_set_style_text_color(s_nature.hint, lv_color_hex(c), 0);
+}
+
 /* Re-styles the whole dial from the current season and palette: ring names
  * (past / next / future / current), the centre date, the mote ink and the hint
  * colour. Walks all 24 labels, so callers must be rare - a term change (twice a
@@ -582,12 +670,22 @@ static void term_dial_refresh_locked(void)
     if (s_nature.term_date) {
         lv_obj_set_style_text_color(s_nature.term_date, lv_color_hex(pal->strong), 0);
     }
-    if (s_nature.hint) {
-        lv_obj_set_style_text_color(s_nature.hint, lv_color_hex(pal->hint), 0);
-    }
-    s_mote_r = pal->mote_r;
-    s_mote_g = pal->mote_g;
-    s_mote_b = pal->mote_b;
+    /* 候语随当前节气特征变色（小寒冷 / 大暑暖），而非固定的明暗两套 hint 色。 */
+    hint_apply_term_color_locked();
+    /* 粒子穿应季色：取**当前节气的特征色**（小寒冷蓝 / 大暑暖赤），再按场的明暗
+     * 缩放对比度，保证在季节底色上仍看得见。
+     * 此前用的是调色板固定的 pal->mote_*（只有明暗两套），一年到头同一个色。
+     * 注意不能用 nest_season_field_rgb()——那是场自己的底色，粒子会同色隐形。 */
+    uint8_t mr = 0;
+    uint8_t mg = 0;
+    uint8_t mb = 0;
+    nest_season_term_field_rgb(s->term_index, &mr, &mg, &mb);
+    const uint32_t mote = term_scaled_color(mr, mg, mb,
+                                            s_palette_light ? INK_CURRENT_LIGHT
+                                                            : INK_CURRENT_DARK);
+    s_mote_r = (uint8_t)((mote >> 16) & 0xFF);
+    s_mote_g = (uint8_t)((mote >> 8) & 0xFF);
+    s_mote_b = (uint8_t)(mote & 0xFF);
 }
 
 /* Light-field / dark-field classification of the field colour. Recomputed on
@@ -836,6 +934,8 @@ static bool hint_show_locked(uint32_t now_ms)
     }
 
     lv_label_set_text(s_nature.hint, text);
+    /* 每次弹出都按当前节气重新取色，不依赖 dial 刷新的时机。 */
+    hint_apply_term_color_locked();
     lv_obj_clear_flag(s_nature.hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_nature.hint);
     lv_obj_set_style_opa(s_nature.hint, LV_OPA_TRANSP, 0);
@@ -855,15 +955,15 @@ static void hint_tick(uint32_t now_ms)
     }
 
     if (s_nature.hint_start_ms == 0) {
-        /* "每日首次进入" trigger (manual SS6.2). It fires on the first tick where
-         * the season is known, and this tick only runs while the world is on
-         * screen - which is what makes it "the first time today". */
-        const int32_t today = (int32_t)((int64_t)time(NULL) / 86400);
-        if (s_nature.season_valid && s_nature.hint_day != today) {
-            /* Consume the day only if the hint really appeared. */
-            if (hint_show_locked(now_ms)) {
-                s_nature.hint_day = today;
-            }
+        /* 进入页面即提示（不再限每日一次）：只要 pending 且过了冷却就显示。
+         * 节流由 HINT_COOLDOWN_MS 把关，来回切页不会刷屏。 */
+        const bool armed = s_nature.hint_pending
+            && s_nature.season_valid
+            && (s_nature.hint_shown_ms == 0
+                || (now_ms - s_nature.hint_shown_ms) >= HINT_COOLDOWN_MS);
+        s_nature.hint_pending = false;
+        if (armed) {
+            hint_show_locked(now_ms);
         }
         return;
     }
@@ -1093,6 +1193,10 @@ static void nature_timer_cb(lv_timer_t *timer)
     /* Integration only - nothing here touches an LVGL object. The motes are one
      * object now (field_draw_event_cb), so a tick advances the numbers and then
      * invalidates that single object once. */
+    /* T42: catch up with whatever the app task last handed us. Before the
+     * integration, so a frame never draws a lean the numbers have not got. */
+    nature_tilt_follow();
+
     for (int i = 0; i < PARTICLE_MAX; ++i) {
         nature_particle_t *p = &s_nature.state[i];
         p->theta += drift * dt_s;
@@ -1156,7 +1260,10 @@ void nest_world_nature_create(lv_obj_t *parent)
     s_nature.field = lv_obj_create(parent);
     lv_obj_set_size(s_nature.field, 360, 360);
     lv_obj_set_pos(s_nature.field, 0, 0);
-    lv_obj_set_style_radius(s_nature.field, 0, 0);
+    /* Round screen: the display is a circle of radius 180, so a square
+     * background leaves clipped corners that read as the panel "cutting a block
+     * off" every side. Make the field a circle concentric with the screen. */
+    lv_obj_set_style_radius(s_nature.field, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(s_nature.field, 0, 0);
     lv_obj_set_style_bg_color(s_nature.field, lv_color_make(78, 118, 168), 0);
     /* Opaque, set once. A translucent field costs the software renderer a
@@ -1234,20 +1341,25 @@ void nest_world_nature_create(lv_obj_t *parent)
     s_nature.days_shown = -1;
     s_nature.lunar_day_shown = -1;
 
-    /* Layer D: a single line at the bottom of the circle, hidden by default.
-     * It lives on the page (not inside the field) so the field's own opacity
-     * breathing cannot tint it, and it is created last so it stacks on top.
-     * y = -58 keeps clear of the 360 px round edge and of nest_ui's page dots. */
+    /* Layer D: a single line, hidden by default. Lives on the page (not inside
+     * the field) so the field's own opacity breathing cannot tint it, and it is
+     * created last so it stacks on top.
+     * Positioned at screen y = 180 + 60 = 240 (LV_ALIGN_CENTER, 0, 60): raised
+     * from y~280 on request, it now hugs the underside of the centre readout
+     * (which ends at y ~221) while staying well inside the 24-term dial
+     * (radius 145, bottom term label at y ~325). No plate/capsule behind the
+     * text - it is bare ink, coloured by the current term's own character. */
     s_nature.hint = lv_label_create(parent);
     lv_obj_set_style_text_font(s_nature.hint, &nest_font_16, 0);
-    lv_obj_set_style_text_color(s_nature.hint, lv_color_hex(0xDCE4F0), 0);
+    lv_obj_set_style_text_color(s_nature.hint, lv_color_hex(0xEAF0F8), 0);
     lv_obj_set_style_text_align(s_nature.hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_opa(s_nature.hint, LV_OPA_TRANSP, 0);
     lv_obj_set_style_opa(s_nature.hint, LV_OPA_TRANSP, 0);
     lv_obj_clear_flag(s_nature.hint, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_nature.hint, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align(s_nature.hint, LV_ALIGN_BOTTOM_MID, 0, -58);
+    lv_obj_align(s_nature.hint, LV_ALIGN_CENTER, 0, 60);
     s_nature.hint_day = -1;
+    s_nature.hint_pending = false;
 
     s_nature.created = true;
     s_nature.last_tick_ms = lv_tick_get();
@@ -1271,6 +1383,9 @@ void nest_world_nature_enter(void)
     /* Season only - no transport here: enter() is called from the UI thread
      * while the LVGL lock is around. The first 50 ms tick emits instead. */
     refresh_season(s_nature.last_tick_ms);
+    /* 每次进入节气页都重新提示候语（不再限每日一次），让用户总能读到。
+     * 真正的节流由 HINT_COOLDOWN_MS 把关，避免来回切页刷屏。 */
+    s_nature.hint_pending = true;
     if (s_nature.timer) {
         lv_timer_resume(s_nature.timer);
     }

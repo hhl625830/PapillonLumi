@@ -26,13 +26,13 @@ typedef enum {
     NEST_COEX_SYNC,            /* time-sync window: associating -> SNTP    */
     /* Provisioning session, bounded by NEST_COEX_PROVISION_TIMEOUT_MS.
      *
-     * Channel-agnostic: whether the session is the BLE GATT service
-     * (9f7d0010) or the SoftAP / wifi_prov_mgr "手机配网" path is decided by
-     * whoever opened it. enter_provisioning() deliberately takes no channel
-     * argument - the policy here only cares that SOME channel is holding the
-     * radio for at most one window, which is what lets the mini program and the
-     * phone channel share one timeout, one audio-precedence rule and one sync
-     * ride-along instead of each growing its own (P1 §4 P0 / T08-C). */
+     * Channel-agnostic on purpose: the session used to be openable over either
+     * the BLE GATT service (9f7d0010) or the SoftAP / wifi_prov_mgr "手机配网"
+     * path. Since 2026-10-16 only the BLE one exists, but enter_provisioning()
+     * still takes no channel argument - the policy here only cares that SOME
+     * channel is holding the radio for at most one window, which is what keeps
+     * the timeout, the audio-precedence rule and the sync ride-along in one
+     * place instead of each channel growing its own (P1 §4 P0 / T08-C). */
     NEST_COEX_PROVISIONING,
     NEST_COEX_AUDIO,           /* MUSIC/RHYTHM: association forbidden     */
     NEST_COEX_DISABLED,        /* no credentials, or nest_wifi_init failed */
@@ -104,7 +104,7 @@ void nest_radio_coex_note_credentials_written(void);
  * leave the provisioning state) in ONE place, executed together.
  *
  * Why an edge and not a callback: this module must not include any L3/L4
- * header (no nest_wifi_ui.h, no nest_wifi_prov.h, no nest_wifi_prov_softap.h),
+ * header (no nest_wifi_ui.h, no nest_wifi_prov.h),
  * so it cannot call into those layers. It only announces that its clock ran
  * out and leaves the acting to whoever owns those objects. */
 bool nest_radio_coex_take_provision_timeout(void);

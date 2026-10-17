@@ -23,6 +23,7 @@
 #include "nest_radio_coex.h"
 #include "nest_time.h"
 #include "nest_wifi.h"
+#include "esp_wifi.h"
 #include "nvs.h"
 
 /* ------------------------------------------------------- nest_wifi / nest_time
@@ -37,6 +38,8 @@ static uint32_t g_sync_generation;   /* bumped by set_time_synced()          */
 static bool g_disconnect_fail;
 static int  g_disconnect_calls;
 static int  g_connect_saved_calls;
+static bool g_wifi_started = true;   /* L0 driver state the source of truth  */
+static bool g_wifi_suspend_fail;
 static nest_wifi_state_t g_state = NEST_WIFI_STATE_IDLE;
 
 bool nest_wifi_has_saved_credentials(void)
@@ -80,6 +83,41 @@ esp_err_t nest_wifi_connect_saved(void)
     }
     g_connected = g_associates;
     return ESP_OK;
+}
+
+/* The two calls the coexistence policy routes through L0 (suspend -> stop,
+ * resume -> start). They forward to the esp_wifi.h stub so the counter that the
+ * assertions below read is the one this file links against. */
+esp_err_t nest_wifi_suspend(void)
+{
+    if (!g_wifi_started) {
+        return ESP_OK;
+    }
+    const esp_err_t ret = esp_wifi_stop();
+    if (ret == ESP_OK) {
+        g_wifi_started = false;
+    }
+    return ret;
+}
+
+esp_err_t nest_wifi_resume(void)
+{
+    if (g_wifi_started) {
+        return ESP_OK;
+    }
+    if (g_wifi_suspend_fail) {
+        return ESP_FAIL;
+    }
+    const esp_err_t ret = esp_wifi_start();
+    if (ret == ESP_OK) {
+        g_wifi_started = true;
+    }
+    return ret;
+}
+
+bool nest_wifi_is_suspended(void)
+{
+    return !g_wifi_started;
 }
 
 bool nest_time_is_synced(void)
@@ -236,6 +274,10 @@ static void reset(bool credentials)
     g_disconnect_fail = false;
     g_disconnect_calls = 0;
     g_connect_saved_calls = 0;
+    g_wifi_started = true;
+    g_wifi_suspend_fail = false;
+    g_wifi_stop_calls = 0;
+    g_wifi_start_calls = 0;
     (void)nest_radio_coex_init();
 }
 
@@ -386,8 +428,9 @@ static void test_provisioning_outranks_audio(void)
     nest_radio_coex_tick(10);
 
     check_eq((long)nest_radio_coex_enter_provisioning(), (long)ESP_OK, "enter provisioning");
-    /* §4.2: dropping SoftAP mid-session would lose credentials the phone has
-     * already typed, so the audio push is ignored. */
+    /* §4.2: dropping the channel mid-session would lose credentials the phone
+     * has already collected (BLE is the only channel since 2026-10-16), so the
+     * audio push is ignored. */
     nest_radio_coex_set_audio(NEST_COEX_AUDIO_MUSIC, BUTTERFLY_GROUP_MODE_SOLO);
     check_eq((long)nest_radio_coex_state(), (long)NEST_COEX_PROVISIONING, "set_audio ignored while provisioning");
 
@@ -788,6 +831,73 @@ static void test_credentials_locked_cases(void)
     g_nvs_open_fail = false;
 }
 
+/* ----------------------------------------------------------------- SOLO/ESP-NOW
+ *
+ * The fix for "Wi-Fi is stopped on entering audio but never started again": the
+ * stop() lives in L0 (nest_wifi_suspend) and is owed a matched start()
+ * (nest_wifi_resume) on every path out of the audio scope. These tests watch the
+ * driver stop/start counters the esp_wifi.h stub exposes:
+ *   - SOLO  : stop exactly once, start once on exit
+ *   - DUET  : never stop, never start (radio must stay up for ESP-NOW)
+ *   - SWARM : never stop, never start
+ *   - SOLO->DUET mid-scope : the driver comes back the moment the group grows
+ *     past SOLO, without waiting for the page to close (ESP-NOW would be silent
+ *     otherwise). */
+
+static void test_solo_stops_wifi_and_exit_restarts_it(void)
+{
+    printf("test_solo_stops_wifi_and_exit_restarts_it\n");
+    reset(true);
+    set_time_synced();
+    nest_radio_coex_tick(10);   /* close the boot window -> IDLE */
+    check_eq((long)g_wifi_stop_calls, 0, "no stop before audio");
+    check_eq((long)g_wifi_start_calls, 0, "no start before audio");
+
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_RHYTHM, BUTTERFLY_GROUP_MODE_SOLO);
+    check_eq((long)g_wifi_stop_calls, 1, "SOLO audio stops Wi-Fi once");
+    check_eq((long)g_wifi_start_calls, 0, "SOLO audio does not start it again yet");
+
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_OFF, BUTTERFLY_GROUP_MODE_SOLO);
+    check_eq((long)g_wifi_start_calls, 1, "leaving SOLO audio restarts Wi-Fi");
+    check_eq((long)g_wifi_stop_calls, 1, "still exactly one stop");
+}
+
+static void test_duet_and_swarm_never_stop_wifi(void)
+{
+    printf("test_duet_and_swarm_never_stop_wifi\n");
+    reset(true);
+    set_time_synced();
+    nest_radio_coex_tick(10);
+
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_RHYTHM, BUTTERFLY_GROUP_MODE_DUET);
+    check_eq((long)g_wifi_stop_calls, 0, "DUET audio never stops Wi-Fi");
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_OFF, BUTTERFLY_GROUP_MODE_DUET);
+    check_eq((long)g_wifi_start_calls, 0, "DUET exit does not start Wi-Fi");
+
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_MUSIC, BUTTERFLY_GROUP_MODE_SWARM);
+    check_eq((long)g_wifi_stop_calls, 0, "SWARM audio never stops Wi-Fi");
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_OFF, BUTTERFLY_GROUP_MODE_SWARM);
+    check_eq((long)g_wifi_start_calls, 0, "SWARM exit does not start Wi-Fi");
+}
+
+static void test_solo_to_duet_mid_scope_restarts_wifi(void)
+{
+    printf("test_solo_to_duet_mid_scope_restarts_wifi\n");
+    reset(true);
+    set_time_synced();
+    nest_radio_coex_tick(10);
+
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_RHYTHM, BUTTERFLY_GROUP_MODE_SOLO);
+    check_eq((long)g_wifi_stop_calls, 1, "SOLO stopped Wi-Fi");
+    /* A second butterfly joins while we are still in the audio scope. */
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_RHYTHM, BUTTERFLY_GROUP_MODE_DUET);
+    check_eq((long)g_wifi_start_calls, 1, "SOLO->DUET restarts Wi-Fi so ESP-NOW is alive");
+    check_eq((long)g_wifi_stop_calls, 1, "still only one stop");
+
+    nest_radio_coex_set_audio(NEST_COEX_AUDIO_OFF, BUTTERFLY_GROUP_MODE_DUET);
+    check_eq((long)g_wifi_start_calls, 1, "exit does not start it a second time");
+}
+
 static void test_state_names_cover_every_value(void)
 {
     printf("test_state_names_cover_every_value\n");
@@ -820,6 +930,9 @@ int main(void)
     test_assoc_fail_streak_unlocks_provisioning();
     test_unlock_streak_survives_a_reboot();
     test_credentials_locked_cases();
+    test_solo_stops_wifi_and_exit_restarts_it();
+    test_duet_and_swarm_never_stop_wifi();
+    test_solo_to_duet_mid_scope_restarts_wifi();
     test_state_names_cover_every_value();
 
     printf("%d checks / %d fail\n", s_checks, s_failures);

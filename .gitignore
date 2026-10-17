@@ -106,3 +106,8 @@ papillon_nest/docs/back/
 *lck
 AUTOSAVE.*
 signoise.run/
+
+# Local OTA test signing key — TEST KEY only; never ship / never commit the private half
+papillon_nest/scripts/ota_signing_key.pem
+# Local release binary archive (build artifacts, kept on disk only)
+papillon_nest/release/

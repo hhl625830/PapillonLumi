@@ -33,20 +33,22 @@ static int s_checks;
         }                                     \
     } while (0)
 
-/* Base geometry before drift is applied: the phase of every slot is a multiple
- * of 0.9 rad, not zero, so the rest positions quoted here are read at each
- * slot's own zero-crossing rather than at t = 0 for the whole group. They are
- * what the manual's row ② table should be updated to. */
+/* Base geometry before drift is applied: the envelope centre of each slot's
+ * travel (midpoint of its x and y swing, measured over one period). P3
+ * (2026-10-15) snapped the nine roosts onto three discrete concentric rings
+ * (radii 110 / 122 / 132 px), so these moved from the old scattered spread.
+ * Tolerance is +/-5 px: whole-pixel rounding plus the asymmetric way a radius
+ * offset bends an arc. */
 static const nest_rhythm_point_t k_expected_base[NEST_RHYTHM_LAYOUT_SLOT_COUNT] = {
-    { 174,  70 },  /* 01 */
-    { 241,  90 },  /* 02 */
-    { 289, 141 },  /* 03 */
-    { 291, 218 },  /* 04 */
-    { 214, 291 },  /* 05 */
-    { 122, 280 },  /* 06 */
-    {  63, 220 },  /* 07 */
-    {  57, 145 },  /* 08 */
-    {  93,  83 },  /* 09 */
+    { 174,  70 },  /* 01  ring 0 (110) */
+    { 249,  79 },  /* 02  ring 1 (122) */
+    { 303, 134 },  /* 03  ring 2 (132) */
+    { 283, 216 },  /* 04  ring 0 (110) */
+    { 216, 296 },  /* 05  ring 1 (122) */
+    { 114, 294 },  /* 06  ring 2 (132) */
+    {  76, 216 },  /* 07  ring 0 (110) */
+    {  63, 145 },  /* 08  ring 1 (122) */
+    {  91,  82 },  /* 09  ring 2 (132) */
 };
 
 static void test_argument_guards(void)

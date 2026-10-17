@@ -14,7 +14,10 @@
 
 const {
   WIFI_CRED_MAX_LEN,
+  WIFI_SSID_MAX_BYTES,
+  WIFI_PASSWORD_MAX_BYTES,
   canSubmitWifi,
+  clampToUtf8Bytes,
   stringToUtf8Bytes,
   encodeWifiCredentials,
   chunkWifiCredentials
@@ -30,6 +33,13 @@ const NEST_PROV_STATUS_UUID = '9f7d0012-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const STATUS_LEN = 4
 const BLE_TARGET_MTU = 247
 const CONNECT_TIMEOUT_MS = 10000
+// 建链前等「系统确认停止扫描」的时间上限。BLE 建链与设备发现不能并发（iOS 微信
+// 下会直接失败），但微信基础库偶尔不回调 stop 的 success/fail，所以不能死等 ——
+// 超时即照常建链。800ms 与蝴蝶链路 mixins/page-ble.js 取同一个值，不另立标准。
+const CONNECT_SCAN_STOP_WAIT_MS = 800
+// 一轮扫描的「认输」时间。要盖过两层兜底（3s 转全扫描 + 6 轮 ×1.2s 拉取 = 7.2s）
+// 再留一倍余量，否则会在降级手段还没跑完时就把扫描判死。
+const SCAN_GIVE_UP_MS = 15000
 // 单片之间的间隔。保守 50ms：固件端在 BLE 写回调里只做内存搬运，
 // 落盘与联网都在 app 任务（nest_wifi_prov_poll），所以这里不需要更长的余量。
 const WRITE_CHUNK_GAP_MS = 50
@@ -52,6 +62,13 @@ const FLAG_STORE_FAILED = 0x04 // bit2: NVS 写失败，没有发起连接
 // 固件约定的「没有 RSSI」哨兵值（0x7F）
 const RSSI_UNKNOWN = 0x7f
 
+// 状态包第 4 字节：固件拒掉上一包凭据的原因（nest_wifi_prov.c 的 NEST_PROV_REJECT_*）。
+// 这一字节原来恒为 0，固件后来用它区分「太长」和「格式错」——两者给用户的指引完全不同：
+// 太长要改短，格式错要重发。不读它的话，两种都只显示「下发失败」。
+const REJECT_NONE = 0
+const REJECT_TOO_LONG = 1
+const REJECT_MALFORMED = 2
+
 function parseStatusPacket(value) {
   if (!value) {
     return null
@@ -65,7 +82,8 @@ function parseStatusPacket(value) {
     state: view[0],
     flags: view[1],
     // int8：负数在 0x80~0xFF 区间，0x7F 是「未联网、没有 RSSI」
-    rssi: rssiRaw === RSSI_UNKNOWN ? null : (rssiRaw > 127 ? rssiRaw - 256 : rssiRaw)
+    rssi: rssiRaw === RSSI_UNKNOWN ? null : (rssiRaw > 127 ? rssiRaw - 256 : rssiRaw),
+    reject: view[3]
   }
 }
 
@@ -77,7 +95,16 @@ function parseStatusPacket(value) {
 //    把状态推到 CONNECTING，所以 bit1 真正可读的窗口只在两次 poll 之间。
 //    若把 bit1 排在前面，用户会一直看到「已收到凭据」而看不到「连接中」，
 //    「它在试了」这个反馈就丢了。规格表里的「bit1 且 state≤2」按此收敛为 state=1。
-function describeStatus(state, flags) {
+function describeStatus(state, flags, reject) {
+  // 拒绝原因排在所有稳态**之前**：它是「刚才那一次下发」的直接结果，比任何稳态都
+  // 更该被看见。否则用户盯着「未配置网络」，没法知道刚填的凭据为什么没生效 ——
+  // 而固件在拒绝时不会把状态推到 FAILED，state 仍是旧值。
+  if (reject === REJECT_TOO_LONG) {
+    return { text: '名称或密码太长（按字节算：名称最多 32、密码最多 64）', tone: 'err' }
+  }
+  if (reject === REJECT_MALFORMED) {
+    return { text: '凭据格式未被接受，请重新下发一次', tone: 'err' }
+  }
   const storeFailed = (flags & FLAG_STORE_FAILED) !== 0
   const credSaved = (flags & FLAG_CRED_SAVED) !== 0
   const blobReceived = (flags & FLAG_BLOB_RECEIVED) !== 0
@@ -241,6 +268,10 @@ Page({
     //    index 页的状态包回调一起摘掉，蝴蝶会「突然不再更新」。
     this._statusListener = this.handleBleValueChange.bind(this)
     this._connListener = this.handleConnectionStateChange.bind(this)
+    // 设备发现回调同样必须固化引用：scanDevices() 每次重扫都是 off → on，
+    // 若现场 bind 则 off 摘不掉旧的、on 又叠一个新的，重扫几轮后同一条广播
+    // 会被 handleDeviceFound 处理 N 次（列表里同一台设备反复进）。
+    this._deviceFoundListener = this.handleDeviceFound.bind(this)
     this.checkPrivacyThenScan()
   },
 
@@ -255,6 +286,20 @@ Page({
     }
     if (wx.offBLEConnectionStateChange) {
       wx.offBLEConnectionStateChange(this._connListener)
+    }
+    if (wx.offBluetoothDeviceFound && this._deviceFoundListener) {
+      wx.offBluetoothDeviceFound(this._deviceFoundListener)
+    }
+    // 离页必须真的放手，代价记在固件侧：Nest 的 s_client_connected 会一直为真，
+    // 它据此不再对任何手机广播（固件审计 P1 §4 D-11 的同一条因果 —— 广播窗口
+    // 只能靠用户手势重开），而连接名额只有 MAX_CONNECTIONS=4，返回首页后这一路
+    // 还白占着。扫描同理：不 stop 的话系统扫描一直在跑，耗电且干扰首页发现。
+    if (wx.stopBluetoothDevicesDiscovery) {
+      wx.stopBluetoothDevicesDiscovery({ complete: () => {} })
+    }
+    if (this._deviceId) {
+      wx.closeBLEConnection({ deviceId: this._deviceId, complete: () => {} })
+      this._deviceId = ''
     }
   },
 
@@ -315,6 +360,10 @@ Page({
     // 上一轮的兜底定时器必须先清：devices 已清空，旧的「全扫描」退化和拉取
     // 节奏会叠在新一轮上。
     this.stopScanTimers()
+    // 扫不到必须有个终点。这一页「扫不到」是最常见的结果 —— 终端有凭据且已连网时
+    // 根本不广播（nest_radio_coex.c:738 只返回 SHOW_STATUS），所以无限转圈等于
+    // 什么都不说：用户分不清是终端没进配网态、手机蓝牙没开，还是设备坏了。
+    this._scanGiveUpTimer = setTimeout(() => this.giveUpScanning(), SCAN_GIVE_UP_MS)
 
     wx.openBluetoothAdapter({
       success: () => this.scanDevices(),
@@ -329,11 +378,16 @@ Page({
   },
 
   scanDevices() {
-    if (wx.offBluetoothDeviceFound) {
-      wx.offBluetoothDeviceFound()
+    // ⚠️ 两条都不能写错，且错法相反：
+    //   off 不带参数 → 把 index 页（mixins/page-ble.js 注册的发现回调）一起摘掉，
+    //     回首页后蝴蝶「不再发现新设备」，且首页不会自动重挂，无法自恢复；
+    //   on 传现场 bind 的新函数 → off 摘不掉旧监听，每次重扫叠一层。
+    // 二者都用 onLoad 里固化好的同一个引用。
+    if (wx.offBluetoothDeviceFound && this._deviceFoundListener) {
+      wx.offBluetoothDeviceFound(this._deviceFoundListener)
     }
-    if (wx.onBluetoothDeviceFound) {
-      wx.onBluetoothDeviceFound(this.handleDeviceFound.bind(this))
+    if (wx.onBluetoothDeviceFound && this._deviceFoundListener) {
+      wx.onBluetoothDeviceFound(this._deviceFoundListener)
     }
     // 终端的 ADV 包里就是这一条完整的 128 位服务 UUID（名字在 scan response 里），
     // 所以连接前就能确定「这是终端」，不必先连上再问。
@@ -424,6 +478,30 @@ Page({
       clearTimeout(this._fallbackTimer)
       this._fallbackTimer = null
     }
+    // 建链前那个「等 stop 回调」的兜底定时器也归这里管：离页/重扫时若不清，
+    // 它会在 800ms 后对着一个已经不存在的页面发起连接。
+    this.clearScanStopTimer()
+    if (this._scanGiveUpTimer) {
+      clearTimeout(this._scanGiveUpTimer)
+      this._scanGiveUpTimer = null
+    }
+  },
+
+  // 一轮扫描到点仍一无所获。不停在这里，用户面对的就是永远的「正在寻找…」，
+  // 而这一页扫不到的**最常见**原因恰恰不在手机侧：终端已连过网时不进配网态、
+  // 不广播（nest_radio_coex.c:738）。所以提示必须指向那一步，而不是泛泛说「重试」。
+  giveUpScanning() {
+    this._scanGiveUpTimer = null
+    if (this._unloaded || !this.data.scanning || this.data.devices.length) {
+      return
+    }
+    if (wx.stopBluetoothDevicesDiscovery) {
+      wx.stopBluetoothDevicesDiscovery({ complete: () => {} })
+    }
+    this.setData({
+      scanning: false,
+      emptyHint: '没找到终端。请先在终端上点 Wi-Fi 图标进入配网（已连过网要先「忘记网络」），再点上面的「继续扫描」。'
+    })
   },
 
   handleDeviceFound(res) {
@@ -493,48 +571,98 @@ Page({
       statusTone: 'idle'
     })
 
-    if (this.data.scanning && wx.stopBluetoothDevicesDiscovery) {
-      wx.stopBluetoothDevicesDiscovery()
-      this.setData({ scanning: false })
-    }
     this.stopScanTimers()
 
-    wx.createBLEConnection({
-      deviceId,
-      timeout: CONNECT_TIMEOUT_MS,
-      success: () => {
-        if (this._unloaded) {
-          return
-        }
-        // MTU 协商：固件端 NimBLE 的 PREFERRED_MTU 已配 247，协商成功时凭据 1 片发完。
-        // 必须在订阅 notify 之前发起；失败安静回退到默认 23（多几片而已，不影响功能）。
-        if (typeof wx.setBLEMTU === 'function') {
-          wx.setBLEMTU({
-            deviceId,
-            mtu: BLE_TARGET_MTU,
-            fail: () => {}
+    const createConnection = () => {
+      wx.createBLEConnection({
+        deviceId,
+        timeout: CONNECT_TIMEOUT_MS,
+        success: () => {
+          if (this._unloaded) {
+            return
+          }
+          // MTU 协商：固件端 NimBLE 的 PREFERRED_MTU 已配 247，协商成功时凭据 1 片发完。
+          // 必须在订阅 notify 之前发起；失败安静回退到默认 23（多几片而已，不影响功能）。
+          if (typeof wx.setBLEMTU === 'function') {
+            wx.setBLEMTU({
+              deviceId,
+              mtu: BLE_TARGET_MTU,
+              fail: () => {}
+            })
+          }
+          setTimeout(() => {
+            this.discoverServices(deviceId)
+          }, 500)
+        },
+        fail: err => {
+          if (this._unloaded) {
+            return
+          }
+          this._deviceId = ''
+          this.setData({
+            connecting: false,
+            connectId: '',
+            ready: false,
+            connected: false,
+            statusText: '未连接终端',
+            statusTone: 'idle',
+            errorText: `连接失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`
           })
         }
-        setTimeout(() => {
-          this.discoverServices(deviceId)
-        }, 500)
-      },
-      fail: err => {
-        if (this._unloaded) {
+      })
+    }
+
+    // BLE 建链与设备发现不能并发 —— 扫描还在跑就建链，iOS 微信下连接直接失败。
+    // 照 mixins/page-ble.js:319-373 的既有约定，三件事一起做：
+    //   ① once 守卫：stop 的 success 与 800ms 超时兜底只有一个真正建链，不会双发；
+    //   ② stop 的 fail **不建链**（环境确实不对，别硬连），且必须顺手取消超时兜底
+    //      并置位 started —— 否则兜底会在 800ms 后绕过这个判断照样发连接，约定形同
+    //      虚设（这个错在蝴蝶链路上犯过一次，见 page-ble.js:350-354 的注释）；
+    //   ③ 800ms 内 success/fail 都不回调也建链：微信基础库偶尔不回调。
+    if (this.data.scanning && wx.stopBluetoothDevicesDiscovery) {
+      let started = false
+      const startOnce = () => {
+        if (started || this._unloaded) {
           return
         }
-        this._deviceId = ''
-        this.setData({
-          connecting: false,
-          connectId: '',
-          ready: false,
-          connected: false,
-          statusText: '未连接终端',
-          statusTone: 'idle',
-          errorText: `连接失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`
-        })
+        started = true
+        this.clearScanStopTimer()
+        this.setData({ scanning: false })
+        createConnection()
       }
-    })
+      this._scanStopTimer = setTimeout(startOnce, CONNECT_SCAN_STOP_WAIT_MS)
+      wx.stopBluetoothDevicesDiscovery({
+        success: () => startOnce(),
+        fail: err => {
+          started = true
+          this.clearScanStopTimer()
+          if (this._unloaded) {
+            return
+          }
+          this._deviceId = ''
+          this.setData({
+            scanning: false,
+            connecting: false,
+            connectId: '',
+            ready: false,
+            connected: false,
+            statusText: '未连接终端',
+            statusTone: 'idle',
+            errorText: `停止扫描失败，无法连接：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`
+          })
+        }
+      })
+      return
+    }
+
+    createConnection()
+  },
+
+  clearScanStopTimer() {
+    if (this._scanStopTimer) {
+      clearTimeout(this._scanStopTimer)
+      this._scanStopTimer = null
+    }
   },
 
   discoverServices(deviceId) {
@@ -758,7 +886,7 @@ Page({
     if (!packet) {
       return
     }
-    const described = describeStatus(packet.state, packet.flags)
+    const described = describeStatus(packet.state, packet.flags, packet.reject)
     this.setData({
       statusText: described.text,
       statusTone: described.tone,
@@ -769,7 +897,14 @@ Page({
   // ---------------------------------------------------------------- 凭据
 
   onSsidInput(event) {
-    const ssidText = event.detail.value
+    // 字节口径，不是字符口径：wxml 的 maxlength 数的是字符，而设备按 UTF-8 字节
+    // 校验（32 字节，中文一个字 3 字节）。字符数合格也可能超限，让超限内容打进去
+    // 的后果是设备拒掉**最后一片**，界面只显示「下发失败」，看不出是长度问题。
+    // 所以这里按字节裁断（不切半个汉字），让超出的部分压根进不来。
+    const clamped = clampToUtf8Bytes(event.detail.value, WIFI_SSID_MAX_BYTES)
+    this.warnOnceOnClamp(clamped.truncated, '_ssidClamped',
+      `网络名称最多 ${WIFI_SSID_MAX_BYTES} 字节`)
+    const ssidText = clamped.text
     this.setData({
       ssidText,
       canSubmit: canSubmitWifi(ssidText, this.data.password)
@@ -777,11 +912,25 @@ Page({
   },
 
   onPasswordInput(event) {
-    const password = event.detail.value
+    const clamped = clampToUtf8Bytes(event.detail.value, WIFI_PASSWORD_MAX_BYTES)
+    this.warnOnceOnClamp(clamped.truncated, '_passClamped',
+      `密码最多 ${WIFI_PASSWORD_MAX_BYTES} 字节`)
+    const password = clamped.text
     this.setData({
       password,
       canSubmit: canSubmitWifi(this.data.ssidText, password)
     })
+  },
+
+  // 裁断提示只弹一次：中文输入是逐字上屏的，被裁之后每打一个字都会再触一次，
+  // 每次都 toast 会糊屏。字段回退到未超限状态时复位，下次再犯会重新提示。
+  warnOnceOnClamp(truncated, flag, message) {
+    if (truncated && !this[flag]) {
+      this[flag] = true
+      wx.showToast({ title: message, icon: 'none', duration: 1800 })
+    } else if (!truncated) {
+      this[flag] = false
+    }
   },
 
   togglePasswordView() {

@@ -479,14 +479,30 @@ static void increase_lvgl_tick(void *arg)
     lv_tick_inc(NEST_LVGL_TICK_PERIOD_MS);
 }
 
+/* The LVGL task's own wait for the display lock. Bounded rather than
+ * portMAX_DELAY (AGENTS.md §6.2); 1000 ms is the project's stated ceiling for
+ * this lock (§6.4). This task is the one that must hold the lock to render, and
+ * the app task only ever holds it briefly, so hitting the ceiling means a holder
+ * is stuck - not that we are merely contending. */
+#define NEST_LVGL_LOCK_WAIT_MS 1000
+
 static void lvgl_task(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG, "LVGL task started");
     while (true) {
-        xSemaphoreTakeRecursive(s_lvgl_lock, portMAX_DELAY);
-        uint32_t wait_ms = lv_timer_handler();
-        xSemaphoreGiveRecursive(s_lvgl_lock);
+        uint32_t wait_ms = NEST_LVGL_TASK_MIN_DELAY_MS;
+        if (xSemaphoreTakeRecursive(s_lvgl_lock, pdMS_TO_TICKS(NEST_LVGL_LOCK_WAIT_MS)) != pdTRUE) {
+            /* Degrade by skipping this round: rendering without the lock would
+             * race the app task, and waiting forever would take the whole UI
+             * down with the stuck holder. Skipping still sleeps below, so this
+             * cannot spin. */
+            ESP_LOGW(TAG, "LVGL lock held longer than %d ms - skipping this tick",
+                     NEST_LVGL_LOCK_WAIT_MS);
+        } else {
+            wait_ms = lv_timer_handler();
+            xSemaphoreGiveRecursive(s_lvgl_lock);
+        }
 
         wait_ms = MAX(wait_ms, NEST_LVGL_TASK_MIN_DELAY_MS);
         wait_ms = MIN(wait_ms, NEST_LVGL_TASK_MAX_DELAY_MS);

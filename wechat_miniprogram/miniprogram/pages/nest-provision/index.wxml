@@ -86,7 +86,14 @@
       <button class="secondary-btn" bindtap="fillCurrentWifi" disabled="{{!ready || deliverState === 'syncing'}}">填入手机当前 Wi-Fi</button>
     </view>
 
-    <view class="wifi-note">凭据写进终端的 NVS：立即生效，断电重启后也会自动重连。换网络只需再走一遍这一页。</view>
+    <!-- 原句「换网络只需再走一遍这一页」是失实文案（P2 审计 #9）：终端已连上网时
+          nest_radio_coex_on_icon_tap() 返回 SHOW_STATUS（nest_radio_coex.c:738），
+          **不会**进入配网态、也就不会广播 —— 这一页根本扫不到它。
+          「连续 3 次关联失败自动解锁」（T18 第 79 条）也救不了正常联网的情形。
+          所以换网络必须先让终端回到配网态：终端上的路径是
+          「Wi-Fi 图标 → 忘记网络」（nest_wifi_ui.c 的 WF_VIEW_MANAGE，
+          忘记后 toast「选一种方式重新配网」）。 -->
+    <view class="wifi-note">凭据写进终端的 NVS：立即生效，断电重启后也会自动重连。要换网络，先在终端上点 Wi-Fi 图标并选择「忘记网络」，终端才会重新被发现。</view>
   </view>
 
 </view>

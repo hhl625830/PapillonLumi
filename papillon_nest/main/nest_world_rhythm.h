@@ -109,6 +109,16 @@ void nest_world_rhythm_exit(void);
  *     active retry to exist). */
 void nest_world_rhythm_disturb(uint16_t x, uint16_t y);
 
+/* T42 (2026-10-17) · tilt play, "no butterfly connected" only.
+ *
+ * This world never decides WHEN tilt play is allowed - the app does, because
+ * "is a wing peripheral connected" is not this world's to answer. It is handed
+ * a lean vector in permille (+-1000) and adds it to wherever the flight model
+ * put the colour butterfly, clamped to the safe circle.
+ *
+ * Safe to call from the app task: it writes two int16 and nothing else. */
+void nest_world_rhythm_set_tilt(int16_t x_permille, int16_t y_permille);
+
 /* Beat seam. Copies the frame in; the world's own timer consumes it on the LVGL
  * task. Safe to call from the capture task. */
 void nest_world_rhythm_set_frame(const nest_beat_frame_t *frame);

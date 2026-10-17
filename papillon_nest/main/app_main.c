@@ -26,7 +26,10 @@
 #include "nest_audio_source.h"
 #include "nest_gesture.h"
 #include "nest_i2c.h"
+#include "nest_imu_probe.h"
+#include "nest_imu_qmi8658.h"
 #include "nest_mic_probe.h"
+#include "nest_motion.h"
 #include "nest_saver.h"
 #include "nest_selftest.h"
 #include "nest_time.h"
@@ -38,7 +41,7 @@
 #include "nest_world_nature.h"
 #include "nest_world_rhythm.h"
 #include "nest_wifi_prov.h"
-#include "nest_wifi_prov_softap.h"
+#include "nest_ota_http.h"
 #include "nest_wifi_ui.h"
 
 static const char *TAG = "papillon_nest";
@@ -52,10 +55,13 @@ static const char *TAG = "papillon_nest";
  * failure, i.e. internal DRAM is exhausted at that point.
  *
  * Internal and PSRAM are printed separately because CONFIG_SPIRAM_USE_MALLOC is
- * on with CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384: every allocation <= 16 KB
- * is forced onto internal DRAM, so 8 MB of PSRAM does not relieve the heap that
- * actually runs out. `max_blk` matters as much as the total - a fragmented heap
- * fails a small allocation just as readily as a full one. */
+ * on: with the threshold now at 1024 (see sdkconfig.defaults - it was 16384
+ * until 2026-10-12, when libhelix's ~8.8 KB of decoder structs were measured
+ * shattering the internal heap) only allocations <= 1 KB are forced onto
+ * internal DRAM. Anything larger a caller wants off internal must ask for
+ * MALLOC_CAP_SPIRAM explicitly, which is what nest_mic.c does for its
+ * non-DMA staging buffers. `max_blk` matters as much as the total - a
+ * fragmented heap fails a small allocation just as readily as a full one. */
 static void log_heap(const char *step)
 {
     ESP_LOGI(TAG, "heap[%s] internal=%u max_blk=%u dma=%u spiram=%u total=%u", step,
@@ -69,6 +75,10 @@ static void log_heap(const char *step)
 /* The loop only samples the touch controller now; event dispatch happens on the
  * LVGL task. Keep it quicker than the touch poll gate so sampling is not delayed. */
 #define NEST_MAIN_LOOP_PERIOD_MS 5
+/* IMU posture sampling. Deliberately decoupled from the loop period: one sample
+ * costs two I2C transactions (~1.3 ms at 100 kHz), and pick-up / put-down are
+ * seconds-scale events, so 20 Hz is already past diminishing returns. */
+#define IMU_SAMPLE_PERIOD_MS 50
 #define NEST_STATUS_REFRESH_PERIOD_MS 5000
 #define NEST_TOUCH_TAP_MAX_PX 22
 #define NEST_TOUCH_LONG_PRESS_MS 700
@@ -114,6 +124,13 @@ static nest_coex_state_t s_last_coex_state = NEST_COEX_IDLE;
  * is why entering MUSIC is detected as an edge rather than as a poll: asking for
  * the SD source on every 5 ms tick would keep re-posting the same request. */
 static nest_page_t s_last_page = NEST_PAGE_TIME;
+/* Last butterfly group mode the audio policy reconciled against. A DUET/SWARM
+ * group can form (or a butterfly can leave) while the page stays put, and that
+ * flips whether the radio may stay stopped (SOLO) or must come back up
+ * (non-SOLO, for ESP-NOW). P0-1's set_audio() already handles a same-scope
+ * group-mode change, but it is only invoked here - so the group-mode edge must
+ * be detected too, not just the page edge. */
+static butterfly_group_mode_t s_last_group_mode = BUTTERFLY_GROUP_MODE_SOLO;
 static QueueHandle_t s_touch_queue;
 static lv_timer_t *s_touch_dispatch_timer;
 
@@ -257,7 +274,6 @@ static void settle_provisioning_timeout(void)
 
     nest_wifi_prov_ble_stop_window();
     nest_wifi_prov_set_mode(false);
-    nest_wifi_prov_softap_stop();
     nest_wifi_ui_show_timeout_result();
     /* coex already left PROVISIONING on the tick that fired the edge; this is
      * idempotent and keeps the third step visible at the call site. */
@@ -272,7 +288,6 @@ static void finish_provisioning_success(void)
 
     nest_wifi_prov_ble_stop_window();
     nest_wifi_prov_set_mode(false);
-    nest_wifi_prov_softap_stop();
     nest_wifi_ui_close();
     /* No network name: manual §19.2 H5-a and the copy table both rule it out -
      * a raw SSID reads as an error message, not as confirmation. */
@@ -590,6 +605,7 @@ static void handle_touch_event(const nest_touch_event_t *event)
                      * simply not associated right now". */
                     (void)nest_radio_coex_request_sync_window();
                     ESP_LOGI(TAG, "coex: TAP_TRY_RECONNECT");
+                    nest_ui_show_toast("正在连接 Wi-Fi…");
                     break;
                 case NEST_COEX_TAP_SHOW_STATUS:
                 default:
@@ -680,18 +696,24 @@ static void touch_dispatch_timer_cb(lv_timer_t *timer)
     }
 
     nest_touch_event_t event;
-    bool handled = false;
     while (xQueueReceive(s_touch_queue, &event, 0) == pdTRUE) {
         ESP_LOGI(TAG, "dispatch: type=%s x=%u y=%u", nest_touch_event_name(event.type), event.x, event.y);
         handle_touch_event(&event);
-        handled = true;
     }
 
-    /* Render straight away instead of waiting for the 33 ms display refresh
-     * timer, so a keypress is visible on the very next frame. */
-    if (handled) {
-        lv_refr_now(NULL);
-    }
+    /* Do NOT force a synchronous redraw here. This callback runs INSIDE
+     * lv_timer_handler() on the LVGL task. Calling lv_refr_now(NULL) re-enters
+     * LVGL's refresh state machine and, far worse, performs a full synchronous
+     * screen flush on every dispatch. Continuous touch - a drag or a held finger
+     * emits MOVE samples roughly every 8 ms, drained here every 10 ms - therefore
+     * triggered this ~100 times per second, saturating the SPI bus and pinning
+     * the LVGL task inside flush so it could not process the next touch. That is
+     * precisely the "touch is sluggish / unresponsive" symptom reported.
+     *
+     * handle_touch_event() marks the affected LVGL objects dirty through the
+     * normal retained-mode API, so LVGL's own display-refresh timer draws them on
+     * the very next lv_timer_handler() pass (<= one dispatch period, imperceptible
+     * latency). Let that cycle do the drawing. */
 }
 
 static bool post_touch_event(const nest_touch_event_t *event)
@@ -709,6 +731,77 @@ static bool post_touch_event(const nest_touch_event_t *event)
     return xQueueSend(s_touch_queue, event, 0) == pdTRUE;
 }
 
+#if CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART
+/* ------------------------------------------------------- bench OTA autostart
+ *
+ * BENCH ONLY (CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART, default n; with n this
+ * block does not exist in the binary). The bench rig has no BLE central, so the
+ * trigger that normally arrives as a 0x04 CTRL write comes from here instead.
+ *
+ * It calls nest_wifi_prov_request_wifi_ota() - the exact entry point the 0x04
+ * handler uses - rather than nest_ota_http_start(), so the measured path keeps
+ * the product flow's memory preflight, task stack and error-code semantics.
+ *
+ * 15 s of headroom so the heap numbers are taken with LVGL, BLE and Wi-Fi all
+ * up; one attempt only, and a single give-up at 30 s if the association never
+ * completes. No retry loop: a bench that silently retries hides the failure it
+ * exists to show.
+ *
+ * One thing the boot policy does that a bench run must not inherit: with saved
+ * credentials the device dials, reads the clock and then calls
+ * nest_wifi_disconnect() ("dial, take the time, let go", nest_radio_coex.c:289).
+ * That happens a few seconds after boot, and mid-download it would abort the
+ * transfer. A phone-driven upgrade always starts from the post-provisioning
+ * state, where the association is kept - so the hook asks coex for that same
+ * state via nest_radio_coex_note_credentials_written() instead of racing the
+ * policy. It is the documented entry for "credentials exist, no session open",
+ * and it re-dials if the window has already let go. */
+#define NEST_BENCH_OTA_AUTOSTART_READY_MS 15000
+#define NEST_BENCH_OTA_AUTOSTART_GIVEUP_MS 30000
+
+static void bench_ota_autostart_tick(void)
+{
+    static bool attempted;
+    static bool link_requested;
+    if (attempted) {
+        return;
+    }
+
+    int64_t uptime_ms = esp_timer_get_time() / 1000;
+    if (uptime_ms < NEST_BENCH_OTA_AUTOSTART_READY_MS) {
+        return;
+    }
+
+    if (!nest_ota_http_configured()) {
+        /* Build-time property: waiting longer cannot fix it. */
+        ESP_LOGW(TAG, "BENCH AUTOSTART 放弃: 未配置 manifest URL");
+        attempted = true;
+        return;
+    }
+
+    if (!link_requested) {
+        link_requested = true;
+        ESP_LOGW(TAG, "BENCH AUTOSTART: 申请保持关联（开机 sync 窗口结束后默认会断开）");
+        nest_radio_coex_note_credentials_written();
+    }
+
+    if (!nest_wifi_is_connected()) {
+        if (uptime_ms < NEST_BENCH_OTA_AUTOSTART_GIVEUP_MS) {
+            return; /* still give the join a chance; this is the same attempt */
+        }
+        ESP_LOGW(TAG, "BENCH AUTOSTART 放弃（Wi-Fi 未连）");
+        attempted = true;
+        return;
+    }
+
+    attempted = true;
+    ESP_LOGW(TAG, "BENCH AUTOSTART: 台架自动触发 Wi-Fi OTA（生产禁用）");
+    if (!nest_wifi_prov_request_wifi_ota()) {
+        ESP_LOGW(TAG, "BENCH AUTOSTART: 已有下载在跑，本次忽略");
+    }
+}
+#endif /* CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART */
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Papillon Nest V0 prototype start");
@@ -720,6 +813,36 @@ void app_main(void)
     /* I2C first: the LCD, RTC, codec and touch controller all hang off buses
      * owned by nest_i2c, so it must exist before any of them initialise. */
     ESP_ERROR_CHECK(nest_i2c_init());
+
+    /* IMU (L0, QMI8658 @0x6B). Degradable by design: AGENTS.md §6 forbids
+     * ESP_ERROR_CHECK on anything but the I2C bus itself, so a missing or
+     * silent IMU logs and moves on - the product loses posture context, not
+     * the device. */
+    esp_err_t imu_ret = nest_imu_init();
+    if (imu_ret != ESP_OK) {
+        ESP_LOGW(TAG, "IMU unavailable (%s) - posture context degraded",
+                 esp_err_to_name(imu_ret));
+    }
+
+    /* 1g in LSB is MEASURED, not derived: the vendor reference contradicts
+     * itself on the accel range (see nest_imu_qmi8658.h), so the probe reads
+     * |accel| at rest - where gravity is the only acceleration - and hands the
+     * number to nest_motion. Without the probe we fall back to the documented
+     * placeholder, which is exactly the kind of unverified constant the gate
+     * exists to prevent. */
+    uint32_t imu_one_g_lsb = 0;
+#if defined(CONFIG_PAPILLON_NEST_IMU_PROBE) && CONFIG_PAPILLON_NEST_IMU_PROBE
+    log_heap("before_imu_probe");
+    nest_imu_probe_run(&imu_one_g_lsb);
+    log_heap("after_imu_probe");
+#endif
+
+    nest_motion_config_t imu_motion_cfg;
+    nest_motion_get_default_config(&imu_motion_cfg);
+    if (imu_one_g_lsb > 0) {
+        imu_motion_cfg.accel_one_g_lsb = imu_one_g_lsb;
+    }
+    nest_motion_init(&imu_motion_cfg);
 
 #if defined(CONFIG_PAPILLON_NEST_MIC_PROBE) && CONFIG_PAPILLON_NEST_MIC_PROBE
     /* STEP 05 T01 hardware probe. Placed here, between nest_i2c_init() and
@@ -810,6 +933,14 @@ void app_main(void)
     nest_ui_show_boot();
     log_heap("boot_shown");
 
+#if defined(CONFIG_PAPILLON_NEST_IMU_PROBE_WATCH) && CONFIG_PAPILLON_NEST_IMU_PROBE_WATCH
+    /* IMU 诊断观察窗。放在 nest_ui_show_boot() 之后，理由与麦克风 listen 那条
+     * 完全一致：此刻 LVGL 任务已经起来了，屏幕是亮的，日志让人"现在拿起它"
+     * 才有人看得见 —— 放在 nest_lcd_init() 之前会让屏黑着等，读起来像死机。
+     * 只通过本地 sdkconfig 打开，绝不写进被跟踪的 defaults。 */
+    nest_imu_probe_watch(15000);
+#endif
+
 #if defined(CONFIG_PAPILLON_NEST_MIC_PROBE_LISTEN) && CONFIG_PAPILLON_NEST_MIC_PROBE_LISTEN
     /* Diagnostic follow-up (H2): a 20 s listen session that marks the slot a
      * clap lands on, so the L/R SELECT strap can be read off the log.
@@ -889,6 +1020,8 @@ void app_main(void)
 
     int64_t last_status_refresh_ms = 0;
     int64_t last_heap_log_ms = 0;
+    /* IMU 采样节流：见主循环里的说明，20 Hz 而不是跟主循环的 5 ms 跑。 */
+    int64_t last_imu_sample_ms = 0;
     s_last_saver_tick_ms = esp_timer_get_time() / 1000;
     while (true) {
         nest_touch_event_t event;
@@ -1021,9 +1154,18 @@ void app_main(void)
          * request() only posts to the arbiter's queue - no codec access - so the
          * ~40 ms stop that a real switch costs never lands on this loop. */
         nest_page_t page = nest_page_manager_get_page();
-        if (page != s_last_page) {
-            ESP_LOGI(TAG, "world %s -> %s", nest_page_name(s_last_page), nest_page_name(page));
+        butterfly_group_mode_t group_mode = nest_radio_group_mode();
+        /* Reconcile on either edge: a page change OR a group-mode change while
+         * the page holds. P0-1's set_audio() already re-applies the group mode
+         * when the scope is unchanged, so pushing on a group-mode edge is what
+         * lets a SOLO->DUET flip wake the radio (ESP-NOW) without leaving the
+         * RHYTHM world. */
+        if (page != s_last_page || group_mode != s_last_group_mode) {
+            ESP_LOGI(TAG, "world %s -> %s (group %d -> %d)",
+                     nest_page_name(s_last_page), nest_page_name(page),
+                     (int)s_last_group_mode, (int)group_mode);
             s_last_page = page;
+            s_last_group_mode = group_mode;
             /* S2: the world we left is forgotten and the one we entered starts
              * from zero, so a five-minute stint cannot be spread across two
              * worlds. Entering is also user activity, which the arbiter applies
@@ -1042,7 +1184,7 @@ void app_main(void)
             } else if (page == NEST_PAGE_RHYTHM) {
                 coex_audio = NEST_COEX_AUDIO_RHYTHM;
             }
-            nest_radio_coex_set_audio(coex_audio, nest_radio_group_mode());
+            nest_radio_coex_set_audio(coex_audio, group_mode);
             if (page == NEST_PAGE_MUSIC) {
                 esp_err_t src_ret = NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_SD);
                 if (src_ret != ESP_OK) {
@@ -1061,10 +1203,100 @@ void app_main(void)
          * provisioning advertisement. */
         nest_wifi_prov_poll();
 
+        /* Bench OTA hook: no-op unless CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART
+         * is on, and then exactly one attempt per boot. Same task context as
+         * the poll (app task), so the download still starts in the poll. */
+#if CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART
+        bench_ota_autostart_tick();
+#endif
+
+        /* The prov channel just started a join? It publishes that as an edge
+         * (L0 must not call into L3), so the panel is handed the name here -
+         * L4 -> L3 is the allowed direction. Must run right after the poll,
+         * because the panel re-seeds its driver edge from the current Wi-Fi
+         * state and a late hand-off would see a join that has already moved on. */
+        char pending_ssid[NEST_WIFI_SSID_LEN];
+        if (nest_wifi_prov_take_pending_connect(pending_ssid, sizeof(pending_ssid))) {
+            nest_wifi_ui_adopt_pending_connect(pending_ssid);
+        }
+
         /* Coexistence policy: the sync window and the provisioning timeout are
          * both counted here, one main-loop period at a time. Same layer as the
          * prov poll and nest_saver_tick - no task of its own. */
         nest_radio_coex_tick(NEST_MAIN_LOOP_PERIOD_MS);
+
+        /* IMU posture context ("静置与陪伴 / 拿起·轻倾 / 放回").
+         *
+         * Sampled at 20 Hz, NOT at the loop's 5 ms: one sample is two I2C
+         * transactions (STATUS0 + 12 data bytes) and at 100 kHz that is worth
+         * ~1.3 ms, so 200 Hz would spend a quarter of the CPU polling the bus.
+         * Pick-up and put-down are seconds-scale events - 20 Hz is far past
+         * the point of diminishing returns. */
+        if (nest_imu_available() && (now_ms - last_imu_sample_ms) >= IMU_SAMPLE_PERIOD_MS) {
+            last_imu_sample_ms = now_ms;
+            nest_imu_sample_t raw;
+            if (nest_imu_read(&raw) == ESP_OK) {
+                nest_motion_sample_t m = {
+                    .acc_x = raw.acc_x,
+                    .acc_y = raw.acc_y,
+                    .acc_z = raw.acc_z,
+                    .gyr_x = raw.gyr_x,
+                    .gyr_y = raw.gyr_y,
+                    .gyr_z = raw.gyr_z,
+                };
+                nest_motion_feed(&m, (uint32_t)now_ms);
+
+                /* T42（2026-10-17）倾斜把玩：**没有蝴蝶外设连接时**，板载 IMU
+                 * 的重力方向就是玩法本身 —— 终端往哪边倾，RHYTHM 中央彩蝶往
+                 * 哪边漂、NATURE 的节气粒子往哪边沉。
+                 *
+                 * 门控在这里而不在世界里：'有没有连蝴蝶'不是世界该回答的问题
+                 * （nest_device_store 是 L1，世界不得反手去查）。有物理蝶时
+                 * 必须清零 —— 那时主角是外面那只蝶，板子的姿态不该抢戏。
+                 *
+                 * 两个 set_tilt 只写各两个 int16，渲染侧再平滑消费，
+                 * 与 nest_world_*_disturb 同源、同为 app task 写内部态，R6 合规。 */
+                if (nest_device_store_connection_count() == 0) {
+                    nest_motion_tilt_t lean;
+                    /* 2026-10-17 修正：IMU 相对圆屏转了 90°（疑似贴反面），
+                     * 必须先把 IMU 帧重映射到屏幕帧，否则"向下倾→彩蝶向右飞"。 */
+                    nest_motion_tilt_screen(&lean);
+                    nest_world_rhythm_set_tilt(lean.x_permille, lean.y_permille);
+                    nest_world_nature_set_tilt(lean.x_permille, lean.y_permille);
+                } else {
+                    nest_world_rhythm_set_tilt(0, 0);
+                    nest_world_nature_set_tilt(0, 0);
+                }
+
+                /* 序曲 IMU（2026-10-16 用户要求"全部做起来"；探针早已 GO，1g=7986 LSB）。
+                 * 边沿正式接线：onset = 拿起/轻倾 → 解锁屏保 + 扰动当前世界（"温和回应"）。
+                 * 两个 disturb 入口与触摸路径同源（handle_touch_event:570/660），仅在 app
+                 * task 内改写世界内部状态、由 LVGL 任务消费，R6 合规。
+                 * 注：FROZEN §4.1 原定"IMU 拿起唤醒本版不启用"，此处经用户授权开启，
+                 * 属本版偏离，需 team-lead 回写手册 §4.1。 */
+                if (nest_motion_take_onset()) {
+                    ESP_LOGI(TAG, "posture: ASTIR (intensity %u) -> wake + disturb",
+                             nest_motion_intensity());
+                    nest_saver_wake();
+                    switch (nest_page_manager_get_page()) {
+                    case NEST_PAGE_NATURE:
+                        nest_world_nature_disturb(180, 180);
+                        break;
+                    case NEST_PAGE_RHYTHM:
+                        nest_world_rhythm_disturb(180, 180);
+                        break;
+                    default:
+                        /* TIME / COSMOS / MUSIC 暂无 disturb 入口：先解锁屏保，
+                         * 其"温和回应"视觉待单独拍板（COSMOS 九行星是 nest_ui.c
+                         * 私有静态，需另开出口）。 */
+                        break;
+                    }
+                }
+                if (nest_motion_take_settle()) {
+                    ESP_LOGI(TAG, "posture: REST");
+                }
+            }
+        }
 
         /* Everything that reacts to the provisioning session is handled here,
          * in order, right after the clock that drives it:
@@ -1079,11 +1311,6 @@ void app_main(void)
              * read below is already stale; the next iteration re-reads it and
              * this branch cannot fire twice for one session. */
         }
-
-        /* SoftAP channel: credentials received on the manager's own task are
-         * copied out there and applied here (NVS + dial), which is the same
-         * split nest_wifi_prov_poll() uses for the BLE channel. */
-        nest_wifi_prov_softap_poll();
 
         /* S4 / H5-a: the screensaver sleeps while a provisioning session is up,
          * and comes back the moment it is not - whichever way it ended. */

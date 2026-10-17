@@ -210,6 +210,74 @@ typedef struct {
 /* Snapshot of the internal stages. False only for a NULL `out`. */
 bool nest_beat_stats(nest_beat_stats_t *out);
 
+/* --------------------------------------------------------------------------
+ * Spectrum (T29 §12, task T29-02)
+ * ------------------------------------------------------------------------ */
+
+/*
+ * A deliberately coarse three-band view of the signal, plus one scalar for
+ * "heavy or light".
+ *
+ * It is a separate struct on purpose: nest_beat_frame_t (7 fields) and
+ * nest_beat_stats_t (9 fields) are frozen contracts that the RHYTHM world,
+ * the serial log and the host tests all read, so T29 §12.1 rules that the
+ * bands must NOT be folded into either of them.
+ *
+ * What the numbers mean
+ * ---------------------
+ *   band_<x>01    share of the frame's energy in that band, 0..1. The three
+ *                 sum to 1 whenever `valid` is true. Negative means
+ *                 "unavailable" (see `valid`).
+ *   centroid01    spectral centre of mass, 0..1 on a log-frequency axis from
+ *                 NEST_BEAT_SPECTRUM_F_MIN_HZ to F_MAX_HZ. Low = heavy.
+ *   spectral_balance  -1 (heavy / low-end) .. +1 (light / airy). Derived from
+ *                 centroid01, so the two can never disagree.
+ *   band_<x>_rms  absolute RMS per band, same 0..1 full-scale basis as
+ *                 `energy`. Kept separate from the shares because the shares
+ *                 are dimensionless: a whisper and a shout have the same
+ *                 balance, and only the RMS can tell them apart.
+ *
+ * Why not a real FFT (T29 §12)
+ * ----------------------------
+ * RHYTHM uses "frequency" for exactly three things: a three-way coarse
+ * classification, a heavy/light scalar, and a direction cue for the star-path
+ * trajectory. All three are coarse. Spectral centre of mass is a weighted
+ * mean, and a weighted mean over 1024 bins differs from one over 3 bands by
+ * far less than the band edges themselves are uncertain. A full FFT would
+ * cost several percent of a core and would drag in esp-dsp, which AGENTS
+ * §10.8 forbids introducing without approval.
+ */
+typedef struct {
+    float band_low01;
+    float band_mid01;
+    float band_high01;
+    float centroid01;
+    float spectral_balance;
+    float band_low_rms;
+    float band_mid_rms;
+    float band_high_rms;
+    bool  valid;
+} nest_beat_spectrum_t;
+
+/* Lower / upper edge of the log-frequency axis `centroid01` is normalised
+ * against, and the two crossover points that split the bands.
+ *
+ * UNVERIFIED (TODO(T29-06)): 250 Hz and 2 kHz are the usual speech/music
+ * split and are what the host sweep tests against, but they have not been
+ * tuned on this board's microphone. Do not treat them as frozen.
+ */
+#define NEST_BEAT_SPECTRUM_F_MIN_HZ 40.0f
+#define NEST_BEAT_SPECTRUM_F_MAX_HZ 8000.0f
+#define NEST_BEAT_SPECTRUM_LOW_EDGE_HZ  250.0f
+#define NEST_BEAT_SPECTRUM_MID_EDGE_HZ  2000.0f
+
+/*
+ * The latest spectrum. False for a NULL `out`; `valid` inside the struct is
+ * false before the first analysed hop and whenever the configured sample rate
+ * is too low to place the 2 kHz crossover below Nyquist.
+ */
+bool nest_beat_spectrum(nest_beat_spectrum_t *out);
+
 /* "no beat" is expressed as zero BPM, and this is the name for the log. */
 const char *nest_beat_state_name(void);
 

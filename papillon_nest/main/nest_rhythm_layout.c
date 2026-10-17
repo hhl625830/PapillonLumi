@@ -4,15 +4,31 @@
 
 /* Row ② base geometry, one entry per roost.
  *
- * angle_deg follows the COSMOS planets - even 40 deg sectors - then each slot
- * takes a permanent offset so the ring never reads as a dial. radius_px rises
- * across the nine slots the way the planet radii do, but starts at 108 px
- * instead of the planets' 54 px, because RHYTHM carries a 120 px butterfly in
- * the middle where COSMOS has a small sun.
+ * P3 (2026-10-15): the nine roosts now sit on THREE discrete concentric rings
+ * (radii 110 / 122 / 132 px) instead of nine near-equal scattered radii
+ * (108.25-130 px before). The old spread read as one fuzzy ring; snapping to
+ * three bands makes the "planetary orbit" metaphor legible - each ring carries
+ * three butterflies at organic COSMOS angles, so it reads as orbits, not a dial.
  *
- * The two periods are per slot and deliberately spread: no two butterflies are
- * ever in step, so the group never reads as one rotating object (§5.9). They
- * are integer milliseconds on purpose - see drift_sine(). */
+ * Radial budget is tight. The 120 px centre butterfly forces MIN_CENTRE 95 px
+ * and the 32 px roost size forces SAFE_RADIUS 168 px (see header), leaving only
+ * ~106-134 px of usable radius. 110/122/132 is the widest clean 3-band split
+ * that still clears every envelope assertion: spacing 43 px, worst-case group
+ * coherence 0.45 (§5.9 < 0.5), centre 101 px, far corner 163 px. The naive
+ * "80-150 px" span from the original P3 note is physically impossible here -
+ * 80 px would bury the roost in the centre butterfly, 150 px would leave the
+ * screen. Do not widen the bands without first shrinking the centre/roost art.
+ *
+ * angle_deg still follows the COSMOS planets - uneven 40 deg sectors - so the
+ * ring never reads as a gauge. The two drift periods per slot are unchanged
+ * from P2 (jittered 9-19.5 s; see the note below).
+ *
+ * §5.9 forbids the nine drifting in step (worst-case group coherence < 0.5). The
+ * periods are deliberately NON-arithmetic: an even 10-19 s spread scored 0.65 -
+ * the short periods let the nine velocity directions align too often - so the
+ * values were searched to keep coherence at 0.356 (P2) / 0.45 (P3, the discrete
+ * radii bend velocity directions a little) with the swing still perceptible
+ * (peak ~4-8 px/s). Do not "tidy" them into a regular ladder. */
 static const struct {
     float angle_deg;
     float radius_px;
@@ -21,15 +37,15 @@ static const struct {
     float phase_angle;
     float phase_radius;
 } s_slots[NEST_RHYTHM_LAYOUT_SLOT_COUNT] = {
-    {  -93.0f, 110.000f, 47000U, 61000U, 0.0f, 0.0f },  /* 01 */
-    {  -56.0f, 108.250f, 50700U, 63900U, 0.9f, 1.7f },  /* 02 */
-    {  -20.0f, 115.500f, 54400U, 66800U, 1.8f, 3.4f },  /* 03 */
-    {   19.0f, 117.750f, 58100U, 69700U, 2.7f, 5.1f },  /* 04 */
-    {   73.0f, 116.000f, 61800U, 72600U, 3.6f, 6.8f },  /* 05 */
-    {  120.0f, 115.250f, 65500U, 75500U, 4.5f, 8.5f },  /* 06 */
-    {  161.0f, 123.500f, 69200U, 78400U, 5.4f, 10.2f }, /* 07 */
-    {  196.0f, 127.750f, 72900U, 81300U, 6.3f, 11.9f }, /* 08 */
-    {  228.0f, 130.000f, 76600U, 84200U, 7.2f, 13.6f }, /* 09 */
+    {  -93.0f, 110.000f, 19378U, 11783U, 0.0f, 0.0f },  /* 01  ring 0 (110) */
+    {  -56.0f, 122.000f, 17810U, 12694U, 0.9f, 1.7f },  /* 02  ring 1 (122) */
+    {  -20.0f, 132.000f, 13621U, 12730U, 1.8f, 3.4f },  /* 03  ring 2 (132) */
+    {   19.0f, 110.000f, 16908U, 13891U, 2.7f, 5.1f },  /* 04  ring 0 (110) */
+    {   73.0f, 122.000f, 15269U, 12425U, 3.6f, 6.8f },  /* 05  ring 1 (122) */
+    {  120.0f, 132.000f, 14339U, 12104U, 4.5f, 8.5f },  /* 06  ring 2 (132) */
+    {  161.0f, 110.000f, 11294U,  9016U, 5.4f, 10.2f }, /* 07  ring 0 (110) */
+    {  196.0f, 122.000f, 10464U, 19532U, 6.3f, 11.9f }, /* 08  ring 1 (122) */
+    {  228.0f, 132.000f, 15592U, 17126U, 7.2f, 13.6f }, /* 09  ring 2 (132) */
 };
 
 #define LAYOUT_PI 3.14159265f

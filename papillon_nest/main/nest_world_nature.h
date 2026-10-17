@@ -48,6 +48,16 @@ void nest_world_nature_exit(void);
  * same tap an "Attention" trigger for the information hint. */
 void nest_world_nature_disturb(uint16_t x, uint16_t y);
 
+/* T42 (2026-10-17) · the mote field answers the board's own lean.
+ *
+ * A lean vector in permille (+-1000), same source as the RHYTHM butterfly's.
+ * It is not a wind and not a new motion: it tilts the whole field the way
+ * gravity tilts dust in a vial - the centre barely moves, the outer ring
+ * travels - so the season's own drift stays visible underneath it.
+ *
+ * Safe to call from the app task: two int16 writes, nothing else. */
+void nest_world_nature_set_tilt(int16_t x_permille, int16_t y_permille);
+
 /* Latest semantic response for the butterflies. Returns false before the first
  * successful season evaluation. */
 bool nest_world_nature_response(butterfly_response_t *out);

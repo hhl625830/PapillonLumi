@@ -24,8 +24,11 @@ const FW_VERSION_UUID = '9f7d0007-3d5a-4f6b-9f8d-8b6f3a2c0001'
 
 // ---------------------------------------------------------------------------
 // papillon_nest 终端（Phase 4）· 与蝴蝶同一个 UUID 家族，但序号段不重叠。
-// 终端只有一件事与小程序有交集：通过 BLE 配网。它不发 20 字节蝴蝶状态包、
-// 没有温湿度 / LED / OTA，所以走独立的服务和独立的页面。
+// 终端仍然**没有** 20 字节蝴蝶状态包 / 温湿度 / LED，所以配网页与蝴蝶首页各自独立。
+// 但终端**已经有固件 OTA**：控制面在本服务（写 ctrl 特征 0x04 = START_WIFI_PULL），
+// 数据面由设备自己连 Wi-Fi 从 HTTPS 拉镜像 —— 与蝴蝶「BLE 发指令、设备自己下载、
+// 重启后手机重连读版本号」是同一个模型。所以下面那组 OTA_* 时序常量直接复用到
+// utils/nest-ota.js，不另造一套（两份口径分叉会表现成「进度条永远卡住」）。
 const NEST_PROV_SERVICE_UUID = '9f7d0010-3d5a-4f6b-9f8d-8b6f3a2c0001'
 
 // 凭据写入：[总长]SSID\0PASSWORD（分片）—— 字节格式与蝴蝶 WIFI_CRED_UUID 逐字节相同
@@ -36,6 +39,32 @@ const NEST_PROV_STATUS_UUID = '9f7d0012-3d5a-4f6b-9f8d-8b6f3a2c0001'
 
 // 当前 SSID（read，UTF-8 变长）
 const NEST_PROV_SSID_UUID = '9f7d0013-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 固件信息（read，UTF-8 变长）："version|build_date|sha256(16B)"，
+// 例：1.0.0|Oct 17 2026 17:00:59|90e19c9a5f3b2c8190e19c9a5f3b2c81。
+// 注意末尾 sha 是 app_elf_sha256 的**前 16 字节**、按 %02x 展开 = 32 个 hex 字符
+// （写成 16 位是截断示意，别按 16 字符校验）。它只作身份 / 存活校验，
+// 不是完整摘要 —— 绝不能拿去和 manifest 里的 sha256(64 hex) 比较。
+const NEST_PROV_FW_INFO_UUID = '9f7d0016-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 固件控制（write + read + notify）：写入见 NEST_PROV_FW_CMD；读 / notify 是
+// [state][progress%][received u32 LE][total u32 LE][error]，那是 **BLE 直传** 的
+// 状态包。产品路径走 Wi-Fi 拉取，此时设备会停掉 BLE，收不到该 notify 属正常，
+// 不能因此判升级失败。
+const NEST_PROV_FW_CTRL_UUID = '9f7d0015-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 固件数据（write / write-no-rsp）：BLE 直传分片，已降级为调试口，小程序**不实现**。
+// （2.84 MiB 固件按 238 B/包要 12,530 包，配网窗口内跑不完，见 OTA 方案文档。）
+// const NEST_PROV_FW_DATA_UUID = '9f7d0014-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 固件控制命令字节。产品路径只有 START_WIFI_PULL：让设备自己连 Wi-Fi 下载。
+//   0x01 START / 0x02 COMMIT / 0x03 ABORT 是 BLE 直传专用（START 要带 total_size +
+//   签名），小程序不发，故此处不登记 —— 少一个"看起来能用"的名字，就少一次误用。
+// 只在设备配网窗口内被接受；窗口外固件回 ATT INSUFFICIENT_AUTHOR(0x08)。
+const NEST_PROV_FW_CMD = { START_WIFI_PULL: 0x04 }
+
+// 固件信息字符串的分隔符（按它 split 成三段，见 utils/nest-ota.js）
+const NEST_FW_INFO_SEPARATOR = '|'
 
 // 设备按 phase3_3_ota.md 从 CONFIG_PAPILLON_OTA_URL 拉取固件；此处固件 URL 由
 // 后台在写入 NVS/构建时注入，小程序侧仅负责触发 0x19。latestVersion 优先从
@@ -330,7 +359,11 @@ module.exports = {
   MODE_BY_COMMAND,
   MODE_TEXT,
   MODE_TEXT_BY_COMMAND,
+  NEST_FW_INFO_SEPARATOR,
   NEST_PROV_CRED_UUID,
+  NEST_PROV_FW_CMD,
+  NEST_PROV_FW_CTRL_UUID,
+  NEST_PROV_FW_INFO_UUID,
   NEST_PROV_SERVICE_UUID,
   NEST_PROV_SSID_UUID,
   NEST_PROV_STATUS_UUID,

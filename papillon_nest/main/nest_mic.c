@@ -41,9 +41,15 @@ static const char *TAG = "nest_mic";
 #define NEST_MIC_WIRE_SLOTS   2
 #define NEST_MIC_BYTES_PER_FRAME (NEST_MIC_WIRE_SLOTS * 4)
 
-/* DMA geometry: modest, matching the playback side's shape. */
+/* DMA geometry. Sized so the channel fits beside an associated Wi-Fi: at
+ * 32-bit slots the wire needs desc_num * frame_num * 8 bytes, and the RHYTHM
+ * page leaves roughly 7.9 KB of DMA-capable heap. 4 x 160 x 8 = 5120 B is
+ * 40 ms of audio at 128 KB/s (16 kHz x 8 B), which still covers one 512-frame
+ * read block (32 ms) with headroom, while leaving ~2.7 KB of the DMA pool for
+ * everything else. The previous 4 x 240 left 191 bytes free, which is not a
+ * margin anyone should ship. */
 #define NEST_MIC_DMA_DESC_NUM  4
-#define NEST_MIC_DMA_FRAME_NUM 240
+#define NEST_MIC_DMA_FRAME_NUM 160
 
 /* Bounded waits everywhere (AGENTS.md SS6). The read timeout is how long a
  * stalled microphone may hold the pump before it loops and re-checks the stop
@@ -109,9 +115,21 @@ static esp_err_t rx_open(uint32_t rate)
      * the slot struct differs between chip revisions (some have msb_right,
      * this one has left_align), and the macro already carries the right
      * answer for Philips on whatever target this is compiled for. Only the
-     * two fields the macro cannot infer are set explicitly. */
+     * two fields the macro cannot infer are set explicitly.
+     *
+     * data_bit_width is 32, not 16, and that is a measured fix rather than a
+     * style choice. i2s_std.c sizes the DMA buffer from data_bit_width, not
+     * from slot_bit_width:
+     *     buf_size = i2s_get_buf_size(handle, norm_slot_cfg.data_bit_width, ...)
+     * so with data_bit_width 16 the driver allocated - and therefore captured -
+     * 4 bytes per frame while the microphone actually delivers 8 (two 32-bit
+     * slots, 64 SCK per WS). Measured on the board with 16: the pump saw a
+     * steady 8000 samples/s against a configured rate of 16000, i.e. exactly
+     * half the stream was never moved. Requesting 32 makes the buffer match
+     * the wire; the sample is still reduced to 16 bits by the >>16 below, so
+     * the "drop the mic's low 8 bits" trade documented in T26 is unchanged. */
     i2s_std_slot_config_t slot_cfg =
-        I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+        I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
     slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
     slot_cfg.ws_width = 32;
     const i2s_std_config_t std_cfg = {
@@ -165,11 +183,18 @@ static void rx_close(void)
 /*
  * Pull one block off the wire and reduce it to mono int16.
  *
- * The wire word sits in the top 16 bits of the 32-bit container (the slot is
- * 32 bits wide but only 16 of them carry audio), so the sample is the container
- * shifted down. Slot 0 is the microphone; slot 1 is the tri-stated half of the
- * frame and is discarded rather than averaged, because averaging it in would
- * halve the level whenever the pull-down has not fully discharged the line.
+ * The microphone drives **slot 1**, not slot 0. Measured on the board with
+ * 32-bit slots: w0=0x00000000 / w1=0xFFF2D000 / w2=0x00000000 / w3=0xFFF38800,
+ * i.e. the even slots read a constant zero (the tri-stated half of the frame,
+ * held down by the 100 kOhm pull-down) while the odd slots carry the audio.
+ * An earlier note that "both slots read the same, take either" was an artefact
+ * of the 16-bit DMA sizing above: with only half of each frame being moved,
+ * the two halves looked alike. With the buffer correct the split is unambiguous.
+ *
+ * The word sits in the top 24 bits of the 32-bit container (ICS-43434 is a
+ * 24-bit part, left-aligned), so >>16 keeps the high 16 bits and drops both the
+ * part's low byte and its zero padding - the documented "lose the bottom 8
+ * bits" trade, which beat detection cannot see.
  */
 static size_t pull_block(uint32_t timeout_ms)
 {
@@ -182,7 +207,7 @@ static size_t pull_block(uint32_t timeout_ms)
     }
     const size_t frames = bytes_read / NEST_MIC_BYTES_PER_FRAME;
     for (size_t i = 0; i < frames; ++i) {
-        s_mono[i] = (int16_t)(s_wire[i * NEST_MIC_WIRE_SLOTS] >> 16);
+        s_mono[i] = (int16_t)(s_wire[i * NEST_MIC_WIRE_SLOTS + 1] >> 16);
     }
     return frames;
 }
@@ -214,11 +239,49 @@ esp_err_t nest_mic_start(uint32_t sample_rate_hz, nest_mic_sink_fn sink, void *c
         nest_mic_stop();
     }
 
-    s_wire = heap_caps_malloc(NEST_MIC_BLOCK_FRAMES * NEST_MIC_WIRE_SLOTS * sizeof(int32_t),
-                              MALLOC_CAP_INTERNAL);
-    s_mono = heap_caps_malloc(NEST_MIC_BLOCK_FRAMES * sizeof(int16_t), MALLOC_CAP_INTERNAL);
+    /* PSRAM, not internal - this is what lets capture coexist with an
+     * associated Wi-Fi.
+     *
+     * Neither buffer is ever touched by GDMA: i2s_channel_read() copies the
+     * DMA payload into s_wire, and pull_block() reduces s_wire into s_mono on
+     * the CPU. They only need to be addressable, so pinning them to
+     * MALLOC_CAP_INTERNAL (as they were) spends 5120 B of the same SRAM the
+     * channel's DMA buffers must come from.
+     *
+     * The budget, measured on this board (T32 §5.1 / §6, 2026-10-15 上板):
+     *   steady state, Wi-Fi associated          dma=10783
+     *   this channel's total footprint          6752 B  (dma_free 10783 -> 4031)
+     *   ... of which the GDMA descriptors        4 desc x 160 frames x 8 B = 5120 B
+     * 5120 < 10783, so the channel fits beside an associated Wi-Fi - and it did
+     * on the board ("capture started @ 16000 Hz" with the link up).
+     *
+     * NOTE on causation, because this comment used to assert one: the buffer
+     * size is NOT why the coexistence policy reaches for esp_wifi_stop(). That
+     * claim was written when the geometry was 4 x 240 (= 7680 B against a
+     * 6243 B pool) and it stopped being true when T32 moved the staging out of
+     * internal SRAM. The SOLO stop() still exists, as the T03A §6.2 fallback
+     * for the RHYTHM capture task's peak - see NEST_COEX_WIFI_STOP_ALLOWED in
+     * main/nest_radio_coex.c, which owns that decision.
+     *
+     * Moving the 5120 B of non-DMA staging to the idle 8 MB of PSRAM is what
+     * put the request back inside the budget. Internal is still used as a
+     * fallback so a board without PSRAM can capture - it just pays the old
+     * fragmentation cost. */
+    const size_t wire_bytes = NEST_MIC_BLOCK_FRAMES * NEST_MIC_WIRE_SLOTS * sizeof(int32_t);
+    const size_t mono_bytes = NEST_MIC_BLOCK_FRAMES * sizeof(int16_t);
+
+    s_wire = heap_caps_malloc(wire_bytes, MALLOC_CAP_SPIRAM);
+    if (s_wire == NULL) {
+        s_wire = heap_caps_malloc(wire_bytes, MALLOC_CAP_INTERNAL);
+    }
+    s_mono = heap_caps_malloc(mono_bytes, MALLOC_CAP_SPIRAM);
+    if (s_mono == NULL) {
+        s_mono = heap_caps_malloc(mono_bytes, MALLOC_CAP_INTERNAL);
+    }
     if (s_wire == NULL || s_mono == NULL) {
-        ESP_LOGE(TAG, "cannot allocate capture buffers");
+        ESP_LOGE(TAG, "cannot allocate capture buffers (dma_free=%u max_blk=%u)",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         heap_caps_free(s_wire);
         heap_caps_free(s_mono);
         s_wire = NULL;
@@ -257,8 +320,16 @@ esp_err_t nest_mic_start(uint32_t sample_rate_hz, nest_mic_sink_fn sink, void *c
         }
     }
 
-    ESP_LOGI(TAG, "capture started @ %" PRIu32 " Hz (%s)", s_rate,
-             sink != NULL ? "pumped" : "polled");
+    /* H7-M4 / M2: the one line that settles whether capture and an associated
+     * Wi-Fi fit together. Read dma_free before and after - T32 §5.1 measured a
+     * 6752 B drop (dma 10783 -> 4031) when the channel grabbed its buffers, so
+     * a drop of that order while Wi-Fi is associated means the budget holds
+     * without esp_wifi_stop() (which the SOLO scope still does as a fallback,
+     * not because of this buffer). */
+    ESP_LOGI(TAG, "capture started @ %" PRIu32 " Hz (%s) dma_free=%u max_blk=%u", s_rate,
+             sink != NULL ? "pumped" : "polled",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     return ESP_OK;
 }
 

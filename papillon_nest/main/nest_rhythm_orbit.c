@@ -126,8 +126,14 @@ uint16_t nest_rhythm_orbit_k_sync_permille(uint16_t group_sync_permille)
 static bool slot_is_present(uint8_t slot)
 {
     const uint8_t count = s_orbit.ctx.butterfly_count;
-    if (count == 0u || count > NEST_RHYTHM_ORBIT_SLOT_COUNT) {
-        return true;
+    /* No butterfly linked yet: show nine EMPTY (grey) seats instead of a full
+     * white constellation, so an unlinked board never reads as "all nine
+     * connected" (B, 2026-10-15). White now means a real link only. */
+    if (count == 0u) {
+        return false;
+    }
+    if (count > NEST_RHYTHM_ORBIT_SLOT_COUNT) {
+        return true;   /* defensive: impossible value, fall back to full */
     }
     if (count == NEST_RHYTHM_ORBIT_SLOT_COUNT) {
         return true;

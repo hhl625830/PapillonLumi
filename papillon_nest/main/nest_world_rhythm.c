@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nest_audio_source.h"
+#include "nest_beat.h"
 #include "nest_device_store.h"
 #include "nest_effect.h"
 #include "nest_rhythm_layout.h"
@@ -55,27 +56,32 @@
  *     an error message, not the state machine's vocabulary.
  * ------------------------------------------------------------------ */
 
-/* The colour butterfly at home: 200 px of artwork shown at 120 px, so its
- * furthest corner is 85 px from the centre. */
+/* Source pixel sizes of the two assets the seat swaps between. The seat has
+ * ONE on-glass size, but the colour butterfly is a 200 px asset and the
+ * empty-seat white a 128 px one, so equal on-glass size means UNEQUAL zooms:
+ * white_zoom = colour_zoom * 200/128. (2026-10-16) */
+#define COLOUR_SRC_PX 200
+#define CORE_SRC_PX 128
+
+/* The colour butterfly at home: 200 px of artwork shown at 120 px. */
 #define CENTER_ZOOM 154
 #define CENTER_SIZE_PX 120
 
-/* The colour butterfly IN FLIGHT is drawn smaller on purpose. A moving object
- * invalidates two boxes per frame - where it was and where it is - so its size
- * is the single largest lever on frame cost, and T28 AC-10's +15 % budget is
- * already gone once it moves at all. 72 px is the top of the 64-80 px range
- * T30 §2.1 recommends.
- *
- * LVGL zoom is 0..256 against the source size: 256 * 72 / 200 = 92. */
-#define FLY_ZOOM 92
-#define FLY_SIZE_PX 72
+/* Box sizes, pinned to the largest size each object is ever drawn at so that
+ * render() never resizes a moving object - a per-frame layout pass is exactly
+ * what cost T30 its frame budget. The colour butterfly's flight size is
+ * energy-driven (T29 §18) up to ZOOM_MAX 163 plus a 5 % tap shimmer, i.e.
+ * ~134 px; the empty-seat white must match that on glass, so 136 px covers
+ * both. The home colour and the resting white are 120 px, so the ~16 px margin
+ * is the price of never re-laying-out while moving. */
+#define FLY_SIZE_PX 136
+#define CORE_SIZE_PX 136
 
-/* The core white: the same 128 px artwork blown up to 120 px. Reusing the
- * existing asset rather than commissioning a new one is T29 §18; the cost is
- * that the artwork is now above its native resolution, which is a visual risk
- * to be checked on the glass, not a reason to add a 2 MB asset. */
+/* The core white's own resting zoom on its 128 px asset: 128 px shown at
+ * 120 px (240/256). Reusing the existing asset rather than commissioning a new
+ * one is T29 §18; being above its native resolution at rest is a visual risk to
+ * be checked on the glass, not a reason to add a 2 MB asset. */
 #define CORE_ZOOM 240
-#define CORE_SIZE_PX 120
 
 /* How long the core takes to appear and to yield. Instant swapping would read
  * as two objects blinking; the seat has to look handed over. */
@@ -116,18 +122,44 @@ static const int16_t s_roost_tilt[NEST_RHYTHM_NUMBER_MAX] = {
  * Faded to nothing it would be gone, and drawn grey at full opacity it would
  * look like a control. This is the only encoding of connection state on the
  * glass. */
-#define SLOT_IDLE_OPA 82 /* LV_OPA_COVER is 255; 82/255 ~= 0.32 */
+#define SLOT_IDLE_OPA 120 /* LV_OPA_COVER is 255; 120/255 ~= 0.47 (P1, 2026-10-15) */
 #define SLOT_IDLE_RECOLOR_OPA 200
 
-/* --- Breathing (T29 §6.3) ------------------------------------------------
+/* --- Breathing (T29 §6.3, §7.3) ----------------------------------------
  * REST and BREATH are different things: REST is a room that has never had
  * anything in it, BREATH is a room that went quiet a moment ago. REST must
- * still breathe - a still butterfly reads as a crashed device. */
-#define CORE_REST_AMPLITUDE 0.02f
-#define CORE_BREATH_BASE 0.04f
-#define CORE_BREATH_GAIN 0.18f
-#define BREATH_FALLBACK_MS 4000
+ * still breathe - a still butterfly reads as a crashed device.
+ *
+ * The core white's five states are DERIVED (§7.3), not a state machine of
+ * their own, and they are the only thing that sets these three channels. */
+#define CORE_AMP_REST 0.02f
+#define CORE_AMP_BREATH_BASE 0.04f
+#define CORE_AMP_BREATH_GAIN 0.18f
+#define CORE_AMP_LISTEN_BASE 0.07f
+#define CORE_AMP_LISTEN_GAIN 0.14f
+#define CORE_AMP_RESONANCE 0.22f
 #define BREATH_EASE_PER_TICK 0.10f
+
+/* Period when there is no tempo to follow. §7.3 asks LISTEN for a faster
+ * breath and RESONANCE for the largest, so they cannot all share one
+ * fallback. REST keeps the slowest: a dead room with no tempo must not be
+ * handed an invented pulse. */
+#define BREATH_PERIOD_REST_MS     4000.0f
+#define BREATH_PERIOD_BREATH_MS   3600.0f
+#define BREATH_PERIOD_LISTEN_MS   2400.0f
+#define BREATH_PERIOD_RECOVER_MS  3200.0f
+
+/* How far the core's presence opens out - "光扩散增加" and "光场扩大" in
+ * §7.3. There is no second asset to fade in (§18 reuses butterfly_white), so
+ * the light spreads by the artwork simply occupying more of the seat. The
+ * ceiling is CORE_ZOOM * (1 + spread) <= 256, LVGL's 1:1 zoom: the core is
+ * already drawn above its native 128 px and pushing past 256 is a resample
+ * the software renderer will charge for. */
+#define CORE_SPREAD_REST       0.00f
+#define CORE_SPREAD_BREATH     0.00f
+#define CORE_SPREAD_LISTEN     0.03f
+#define CORE_SPREAD_RESONANCE  0.06f
+#define CORE_SPREAD_RECOVER    0.02f
 
 /* A tap's visible echo (T29 §23.2). */
 #define TAP_SHIMMER_MS 400
@@ -158,8 +190,54 @@ typedef struct {
 static rhythm_ui_t s_ui;
 
 /* ------------------------------------------------------------------
+ * Dirty-check cache (T37 follow-up): only push a style to LVGL when the
+ * quantized value actually changed. render() runs on the 80 ms tick and used
+ * to call lv_obj_set_style_* / lv_image_set_scale unconditionally on every
+ * object, which invalidates (and so re-renders) it even when the value was
+ * identical - the centre butterfly at rest was re-pushed LV_OPA_COVER every
+ * tick for a value that never moved. Caching the last-pushed int kills those
+ * redundant redraws; the breath still moves things, but only on the ticks where
+ * the rounded value crosses a step.
+ * ------------------------------------------------------------------ */
+typedef struct {
+    int32_t scale;       /* image zoom; -1 = uninitialised */
+    int32_t opa;         /* LV_OPA */
+    int32_t recolor_opa;
+    int32_t tx;          /* translate_x */
+    int32_t ty;          /* translate_y */
+    int32_t hidden;      /* -1 uninit, 0 shown, 1 hidden */
+} rhythm_rdc_t;
+
+static rhythm_rdc_t s_core_rdc;
+static rhythm_rdc_t s_center_rdc;
+static rhythm_rdc_t s_slot_rdc[NEST_RHYTHM_NUMBER_MAX];
+static rhythm_rdc_t s_mic_rdc;
+
+/* ------------------------------------------------------------------
  * State
  * ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------
+ * The core white's five states (T29 §7.3)
+ *
+ * Derived, never stored as a machine of their own. The manual is explicit
+ * that this is not a fourth module: five states that are a pure function of
+ * the global state plus one bit of history would otherwise be a second state
+ * machine that has to be kept in step with the first, and the two would
+ * disagree about whether this is the climax.
+ *
+ * The prefix follows §7.3's naming rule - four families of states live on
+ * this page and three of them have a RESONANCE - and the enumeration is
+ * private because nothing outside this file has any business reading it.
+ * ------------------------------------------------------------------ */
+
+typedef enum {
+    NEST_RHYTHM_CORE_REST = 0,       /* never awake since the page opened */
+    NEST_RHYTHM_CORE_BREATH,         /* was awake, quiet within T_quiet */
+    NEST_RHYTHM_CORE_LISTEN,         /* AWAKENING|FLOW, colour off the seat */
+    NEST_RHYTHM_CORE_RESONANCE,      /* the climax; the flight's centre */
+    NEST_RHYTHM_CORE_RECOVER,        /* FADE_OUT|RETURN_HOME */
+} nest_rhythm_core_state_t;
 
 static nest_rhythm_state_t s_state = NEST_RHYTHM_STATE_IDLE;
 
@@ -197,6 +275,12 @@ static int64_t  s_core_pulse_ms;
 static int64_t  s_core_since_ms;
 static bool     s_core_visible;
 
+/* The derived core state and the one channel it owns that is eased rather
+ * than assigned (§7.3's 光扩散). Kept across ticks so the spread opens and
+ * closes instead of stepping. */
+static nest_rhythm_core_state_t s_core_state = NEST_RHYTHM_CORE_REST;
+static float                    s_core_spread;
+
 /* The L2 arbiter's last broadcast. */
 static nest_rhythm_phase_output_t s_phase_out;
 static bool                       s_have_phase;
@@ -207,6 +291,7 @@ static int64_t  s_mic_retry_ms;
 static int64_t now_ms(void);
 
 static void set_state(nest_rhythm_state_t next);
+static nest_rhythm_core_state_t derive_core_state(bool colour_away);
 static void render(void);
 
 /* ------------------------------------------------------------------
@@ -327,6 +412,63 @@ static void mirror_phase_state(void)
 }
 
 /* ------------------------------------------------------------------
+ * Which of the five the core white is in (T29 §7.3)
+ *
+ * Pure: the global state, the microphone bit and whether the colour butterfly
+ * has left the seat. `colour_away` only matters for LISTEN, which §7.3 words
+ * as "AWAKENING|FLOW and the colour butterfly has left HOME" - while it is
+ * still sitting there is no core on the glass at all, and what the room's
+ * breath is doing is the colour butterfly's business, not the guardian's.
+ * ------------------------------------------------------------------ */
+static nest_rhythm_core_state_t derive_core_state(bool colour_away)
+{
+    if (!s_have_phase) {
+        return NEST_RHYTHM_CORE_REST;
+    }
+
+    /* §7.4: a dead microphone forces the whole page to the resting end of the
+     * range. A guardian breathing hard while the room is deaf would be
+     * claiming to hear something, which is exactly what the error line on the
+     * glass is there to deny. The arbiter has already forced its own state to
+     * IDLE by now, but `ever_awake` is history and would survive that, so the
+     * microphone has to be tested here rather than left to the default arm. */
+    if (s_phase_out.mic == NEST_RHYTHM_MIC_UNAVAILABLE) {
+        return NEST_RHYTHM_CORE_REST;
+    }
+
+    switch (s_phase_out.state) {
+    case NEST_RHYTHM_PHASE_RESONANCE:
+        return NEST_RHYTHM_CORE_RESONANCE;
+    case NEST_RHYTHM_PHASE_FADE_OUT:
+    case NEST_RHYTHM_PHASE_RETURN_HOME:
+        return NEST_RHYTHM_CORE_RECOVER;
+    case NEST_RHYTHM_PHASE_AWAKENING:
+    case NEST_RHYTHM_PHASE_FLOW:
+        return colour_away ? NEST_RHYTHM_CORE_LISTEN
+                           : (s_phase_out.ever_awake ? NEST_RHYTHM_CORE_BREATH
+                                                     : NEST_RHYTHM_CORE_REST);
+    case NEST_RHYTHM_PHASE_CONNECTING:
+    case NEST_RHYTHM_PHASE_EXIT:
+    case NEST_RHYTHM_PHASE_IDLE:
+    default:
+        return s_phase_out.ever_awake ? NEST_RHYTHM_CORE_BREATH
+                                      : NEST_RHYTHM_CORE_REST;
+    }
+}
+
+static const char *core_state_name(nest_rhythm_core_state_t state)
+{
+    switch (state) {
+    case NEST_RHYTHM_CORE_REST:       return "REST";
+    case NEST_RHYTHM_CORE_BREATH:     return "BREATH";
+    case NEST_RHYTHM_CORE_LISTEN:     return "LISTEN";
+    case NEST_RHYTHM_CORE_RESONANCE:  return "RESONANCE";
+    case NEST_RHYTHM_CORE_RECOVER:    return "RECOVER";
+    default:                          return "?";
+    }
+}
+
+/* ------------------------------------------------------------------
  * The long-term inputs: read here, handed down to L1
  *
  * L1 must not call L2 (nest_season) or L0 (the RTC), and L2 must not call L3 -
@@ -365,17 +507,58 @@ static void read_context(nest_rhythm_orbit_context_t *out)
  * Rendering
  * ------------------------------------------------------------------ */
 
-static void place_at(lv_obj_t *img, int16_t x, int16_t y)
+static void rdc_scale(lv_obj_t *o, rhythm_rdc_t *c, int32_t v)
 {
-    if (img == NULL) {
+    if (c->scale == v) {
         return;
     }
-    /* The box is centred on the page once at creation (lv_obj_center, same as
-     * the centre butterfly) and the roost is applied as a translation from the
-     * page centre. That is correct for any source size or zoom, and it is the
-     * convention the boot butterflies already use. */
-    lv_obj_set_style_translate_x(img, x - NEST_RHYTHM_LAYOUT_CENTER_X_PX, 0);
-    lv_obj_set_style_translate_y(img, y - NEST_RHYTHM_LAYOUT_CENTER_Y_PX, 0);
+    c->scale = v;
+    lv_image_set_scale(o, v);
+}
+
+static void rdc_opa(lv_obj_t *o, rhythm_rdc_t *c, lv_opa_t v)
+{
+    const int32_t iv = (int32_t)v;
+    if (c->opa == iv) {
+        return;
+    }
+    c->opa = iv;
+    lv_obj_set_style_img_opa(o, v, 0);
+}
+
+static void rdc_recolor_opa(lv_obj_t *o, rhythm_rdc_t *c, lv_opa_t v)
+{
+    const int32_t iv = (int32_t)v;
+    if (c->recolor_opa == iv) {
+        return;
+    }
+    c->recolor_opa = iv;
+    lv_obj_set_style_img_recolor_opa(o, v, 0);
+}
+
+static void rdc_translate(lv_obj_t *o, rhythm_rdc_t *c, int32_t tx, int32_t ty)
+{
+    if (c->tx == tx && c->ty == ty) {
+        return;
+    }
+    c->tx = tx;
+    c->ty = ty;
+    lv_obj_set_style_translate_x(o, tx, 0);
+    lv_obj_set_style_translate_y(o, ty, 0);
+}
+
+static void rdc_hidden(lv_obj_t *o, rhythm_rdc_t *c, bool hidden)
+{
+    const int32_t h = hidden ? 1 : 0;
+    if (c->hidden == h) {
+        return;
+    }
+    c->hidden = h;
+    if (hidden) {
+        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 /* Ease-out for the 900 ms fly-in: fast off the mark, slow into the roost. */
@@ -389,11 +572,105 @@ static float ease_out(float t)
     return 1.0f - (1.0f - t) * (1.0f - t);
 }
 
+/* --- T42 tilt play (2026-10-17) ---------------------------------------
+ * With no wing peripheral connected the board's own IMU becomes the play
+ * surface: lean the terminal and the colour butterfly drifts the same way,
+ * like a bubble in a spirit level.
+ *
+ * The offset is applied ON TOP of the flight pose here at render time rather
+ * than fed into nest_rhythm_flight (L1): the trajectory model and every host
+ * test that pins it stay untouched, and - more to the point - the butterfly
+ * can be nudged both while it is away AND while it sits at home, which is
+ * what "往哪边动它就往哪边飞" actually asks for.
+ *
+ * 110 px at full scale: 80 px read as "drifting", not flying - the flyer only
+ * reached ~40 px at the lean angles a hand actually uses. The clamp below and
+ * the 168 px safe circle still bound the sum, and the round panel clips past
+ * that, so this is as far as the offset can usefully go. */
+#define TILT_MAX_OFFSET_PX 110
+#define TILT_SMOOTH_DIV    3  /* approach the target 1/3 per render tick:
+                               * at 8 it took ~1.8 s to arrive, which read as
+                               * sluggish; at 3 it lands in ~0.3 s and feels
+                               * attached to the hand. */
+
+static int16_t s_tilt_in_x; /* permille - written by the app task, read here */
+static int16_t s_tilt_in_y;
+static int32_t s_tilt_px_x; /* smoothed, in pixels */
+static int32_t s_tilt_px_y;
+
+/* Newton integer sqrt. Only the clamp below needs it, and this file must not
+ * grow a libm dependency for one call. */
+static int32_t tilt_isqrt(int32_t v)
+{
+    if (v <= 0) {
+        return 0;
+    }
+    int32_t x = v;
+    int32_t y = (x + 1) / 2;
+    while (y < x) {
+        x = y;
+        y = (x + v / x) / 2;
+    }
+    return x;
+}
+
+/* The tilt is added to a position the L1 flight model has already bounded, so
+ * the SUM has to be re-bounded: a hard lean on top of a PEAK trajectory would
+ * otherwise push the butterfly past the 168 px safe circle. Being clamped is
+ * the right feel here anyway - a bubble meeting the wall of its vial. */
+static void clamp_to_safe_circle(int32_t *tx, int32_t *ty)
+{
+    const int32_t max = NEST_RHYTHM_FLIGHT_MAX_RADIUS_PX;
+    const int32_t d2 = (*tx) * (*tx) + (*ty) * (*ty);
+    if (d2 <= max * max) {
+        return;
+    }
+    const int32_t d = tilt_isqrt(d2);
+    if (d == 0) {
+        return;
+    }
+    *tx = (*tx) * max / d;
+    *ty = (*ty) * max / d;
+}
+
+void nest_world_rhythm_set_tilt(int16_t x_permille, int16_t y_permille)
+{
+    s_tilt_in_x = x_permille;
+    s_tilt_in_y = y_permille;
+}
+
+/* The IMU samples at 20 Hz while the world ticks at ~12.5 Hz, so without a
+ * follow the butterfly would step rather than glide.
+ *
+ * The rounding is deliberate: a plain "/ 8" truncates toward zero, so a
+ * residual of 3 px would divide down to 0 and the butterfly would never
+ * actually reach level. Rounding away from zero makes the last few pixels
+ * converge and then stop. */
+static void tilt_follow(void)
+{
+    const int32_t tx = (int32_t)s_tilt_in_x * TILT_MAX_OFFSET_PX / 1000;
+    const int32_t ty = (int32_t)s_tilt_in_y * TILT_MAX_OFFSET_PX / 1000;
+
+    int32_t dx = tx - s_tilt_px_x;
+    if (dx > 0) {
+        s_tilt_px_x += (dx + TILT_SMOOTH_DIV - 1) / TILT_SMOOTH_DIV;
+    } else if (dx < 0) {
+        s_tilt_px_x -= ((-dx) + TILT_SMOOTH_DIV - 1) / TILT_SMOOTH_DIV;
+    }
+    int32_t dy = ty - s_tilt_px_y;
+    if (dy > 0) {
+        s_tilt_px_y += (dy + TILT_SMOOTH_DIV - 1) / TILT_SMOOTH_DIV;
+    } else if (dy < 0) {
+        s_tilt_px_y -= ((-dy) + TILT_SMOOTH_DIV - 1) / TILT_SMOOTH_DIV;
+    }
+}
+
 static void render(void)
 {
     if (!s_ui.center_butterfly) {
         return;
     }
+    tilt_follow();
 
     const int64_t now = now_ms();
     const bool mic_down = s_have_phase &&
@@ -423,11 +700,25 @@ static void render(void)
     flight_in.bpm = s_have_consumed ? s_frame.bpm : 0.0f;
     flight_in.confidence = s_have_consumed ? s_frame.confidence : 0.0f;
     flight_in.phase = s_have_consumed ? s_frame.phase : 0.0f;
-    /* The three bands are unavailable in V1 (T29 §12): -1 is the documented
-     * "not available" marker and the flight module degrades on it. */
-    flight_in.band_low01 = -1.0f;
-    flight_in.band_mid01 = -1.0f;
-    flight_in.band_high01 = -1.0f;
+    /* The three bands come from nest_beat (L2) and are handed to the flight
+     * module (L1) as plain numbers. That direction is deliberate: L1 may not
+     * call up into L2, so the flight module never learns that a spectrum
+     * exists - it only ever sees three floats, and -1 still means "the caller
+     * has none", which is what keeps it host-testable.
+     *
+     * A false `valid` (silence, or a rate too low to place the 2 kHz edge)
+     * leaves the marker at -1 and the module keeps degrading as it did before
+     * T29-02 landed. */
+    nest_beat_spectrum_t spec;
+    if (nest_beat_spectrum(&spec) && spec.valid) {
+        flight_in.band_low01  = spec.band_low01;
+        flight_in.band_mid01  = spec.band_mid01;
+        flight_in.band_high01 = spec.band_high01;
+    } else {
+        flight_in.band_low01  = -1.0f;
+        flight_in.band_mid01  = -1.0f;
+        flight_in.band_high01 = -1.0f;
+    }
     flight_in.resonance_permille = s_phase_out.resonance_permille;
     flight_in.emotion = s_phase_out.emotion;
     flight_in.dt_ms = TICK_PERIOD_MS;
@@ -475,26 +766,67 @@ static void render(void)
 
     /* --- the room's breath ----------------------------------------------
      * Shared by the seat's occupant and by the core, so the room and the
-     * butterflies breathe on one clock. Its period follows the tempo; its
-     * depth follows the room, and REST keeps a floor so a dead room does not
-     * look switched off. */
-    const float breath_target_ms = (s_have_consumed && s_frame.bpm > 0.0f)
-                                       ? (60000.0f / s_frame.bpm)
-                                       : (float)BREATH_FALLBACK_MS;
-    s_breath_period_ms += (breath_target_ms - s_breath_period_ms) *
-                          BREATH_EASE_PER_TICK;
-    float amplitude_target = CORE_REST_AMPLITUDE;
-    if (!mic_down && s_phase_out.ever_awake) {
-        amplitude_target = CORE_BREATH_BASE +
-                           CORE_BREATH_GAIN * s_phase_out.energy01;
+     * butterflies breathe on one clock. How deep, how often and how far the
+     * light spreads are set entirely by the core's derived state - that is
+     * the one thing §7.3's five states exist to differ about. */
+    s_core_state = derive_core_state(!colour_at_home);
+
+    float period_target_ms;
+    float amplitude_target;
+    float spread_target;
+    switch (s_core_state) {
+    case NEST_RHYTHM_CORE_LISTEN:
+        period_target_ms = BREATH_PERIOD_LISTEN_MS;
+        amplitude_target = CORE_AMP_LISTEN_BASE +
+                           CORE_AMP_LISTEN_GAIN * s_phase_out.energy01;
+        spread_target    = CORE_SPREAD_LISTEN;
+        break;
+    case NEST_RHYTHM_CORE_RESONANCE:
+        /* The largest breath of the five, and the seat it is breathing in is
+         * the centre the colour butterfly is flying around. */
+        period_target_ms = BREATH_PERIOD_LISTEN_MS;
+        amplitude_target = CORE_AMP_RESONANCE;
+        spread_target    = CORE_SPREAD_RESONANCE;
+        break;
+    case NEST_RHYTHM_CORE_RECOVER:
+        period_target_ms = BREATH_PERIOD_RECOVER_MS;
+        amplitude_target = CORE_AMP_BREATH_BASE +
+                           CORE_AMP_BREATH_GAIN * s_phase_out.energy01;
+        spread_target    = CORE_SPREAD_RECOVER;
+        break;
+    case NEST_RHYTHM_CORE_BREATH:
+        period_target_ms = BREATH_PERIOD_BREATH_MS;
+        amplitude_target = CORE_AMP_BREATH_BASE +
+                           CORE_AMP_BREATH_GAIN * s_phase_out.energy01;
+        spread_target    = CORE_SPREAD_BREATH;
+        break;
+    case NEST_RHYTHM_CORE_REST:
+    default:
+        period_target_ms = BREATH_PERIOD_REST_MS;
+        amplitude_target = CORE_AMP_REST;
+        spread_target    = CORE_SPREAD_REST;
+        break;
     }
-    /* Eased, not assigned: T29 §6.3 requires the amplitude to fall away
-     * gradually into REST, never to step. */
+
+    /* A tempo is a better clock than a constant, so follow it where there is
+     * one. REST never does: a room that has not heard anything has no tempo
+     * to breathe on, only the slowest fallback, and giving it a faster one
+     * would be claiming the room is alive when it is not. */
+    if (s_have_consumed && (s_frame.bpm > 0.0f) &&
+        (s_core_state != NEST_RHYTHM_CORE_REST)) {
+        period_target_ms = 60000.0f / s_frame.bpm;
+    }
+
+    /* Eased, not assigned: §6.3 requires the amplitude to fall away gradually
+     * into REST rather than step, and the spread answers the same rule. */
+    s_breath_period_ms += (period_target_ms - s_breath_period_ms) *
+                          BREATH_EASE_PER_TICK;
     s_breath_amplitude += (amplitude_target - s_breath_amplitude) *
                           BREATH_EASE_PER_TICK;
-    if (s_breath_amplitude < CORE_REST_AMPLITUDE) {
-        s_breath_amplitude = CORE_REST_AMPLITUDE;
+    if (s_breath_amplitude < CORE_AMP_REST) {
+        s_breath_amplitude = CORE_AMP_REST;
     }
+    s_core_spread += (spread_target - s_core_spread) * BREATH_EASE_PER_TICK;
 
     const float breath_ticks = s_breath_period_ms / (float)TICK_PERIOD_MS;
     s_breath_phase += 1;
@@ -522,56 +854,78 @@ static void render(void)
         }
     }
 
+    /* --- the seat's ONE size --------------------------------------------
+     * The seat holds one of two objects in turn. Whichever it is, it is drawn
+     * to the SAME on-glass size, so the hand-over reads as one object changing
+     * colour rather than two different-sized creatures (2026-10-16). The colour
+     * butterfly sets that size - energy-driven in flight (T29 §18), the calm
+     * breathed seat size at home - and the empty-seat white simply matches it.
+     * They are different assets (200 px vs 128 px), so matching on glass means
+     * white_zoom = colour_zoom * 200/128. */
+    const bool flying = !colour_at_home;
+    const float colour_scale =
+        flying ? (float)pose.zoom * (1.0f + shimmer)
+               : (float)CENTER_ZOOM *
+                     (1.0f - (s_breath_amplitude + shimmer) * swell);
+    const float white_scale =
+        colour_scale * ((float)COLOUR_SRC_PX / (float)CORE_SRC_PX);
+
     /* --- the core white butterfly --------------------------------------- */
     if (s_ui.core_butterfly) {
-        const bool shown = (core_alpha > 0.01f);
-        if (shown) {
-            lv_obj_remove_flag(s_ui.core_butterfly, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_ui.core_butterfly, LV_OBJ_FLAG_HIDDEN);
+        rdc_hidden(s_ui.core_butterfly, &s_core_rdc, core_alpha <= 0.01f);
+        rdc_scale(s_ui.core_butterfly, &s_core_rdc, (int32_t)white_scale);
+        /* §23.2's tap heartbeat: now that the white's size is locked to the
+         * colour butterfly it can no longer be a size pulse, so a tap buys a
+         * brief brightening instead. */
+        lv_opa_t core_opa = (lv_opa_t)(255.0f * core_alpha);
+        if (pulse > 0.0f) {
+            const int32_t boosted =
+                (int32_t)core_opa + (int32_t)(pulse * 120.0f);
+            core_opa = (lv_opa_t)(boosted > 255 ? 255 : boosted);
         }
-        float core_scale = (float)CORE_ZOOM *
-                           (1.0f - (s_breath_amplitude + pulse) * swell);
-        lv_image_set_scale(s_ui.core_butterfly, (int32_t)core_scale);
-        lv_obj_set_style_img_opa(s_ui.core_butterfly,
-                                 (lv_opa_t)(255.0f * core_alpha), 0);
+        rdc_opa(s_ui.core_butterfly, &s_core_rdc, core_opa);
     }
 
     /* --- the colour butterfly ------------------------------------------- */
-    const bool flying = !colour_at_home;
     if (flying) {
-        /* Size is pinned to the flight size while it is away and to the home
-         * size when it is on the seat. Changing size is a layout pass, so it is
-         * done on the transition, never per frame. */
+        /* Box pinned to the flight size while it is away and to the home size
+         * on the seat; a size change is a layout pass, so it is done on the
+         * transition and never per frame. The on-glass scale below still tracks
+         * the effect every frame. */
         if (lv_obj_get_width(s_ui.center_butterfly) != FLY_SIZE_PX) {
             lv_obj_set_size(s_ui.center_butterfly, FLY_SIZE_PX, FLY_SIZE_PX);
         }
-        place_at(s_ui.center_butterfly, pose.x, pose.y);
-        const float scale = (float)pose.zoom * (1.0f + shimmer);
-        lv_image_set_scale(s_ui.center_butterfly, (int32_t)scale);
+        /* T42: the lean rides on top of wherever the flight model put it, then
+         * the sum is re-bounded - see clamp_to_safe_circle(). */
+        int32_t tx = (int32_t)(pose.x) - (int32_t)NEST_RHYTHM_LAYOUT_CENTER_X_PX +
+                     s_tilt_px_x;
+        int32_t ty = (int32_t)(pose.y - (float)NEST_RHYTHM_LAYOUT_CENTER_Y_PX) +
+                     (int32_t)pose.y_offset_px + s_tilt_px_y;
+        clamp_to_safe_circle(&tx, &ty);
+        rdc_translate(s_ui.center_butterfly, &s_center_rdc, tx, ty);
+        rdc_scale(s_ui.center_butterfly, &s_center_rdc, (int32_t)colour_scale);
         /* Altitude: brightness and a small Y offset. Zoom belongs to energy
-         * (T29 §18), so height cannot also use it. */
-        lv_obj_set_style_img_recolor(s_ui.center_butterfly, lv_color_white(), 0);
-        lv_obj_set_style_img_recolor_opa(s_ui.center_butterfly,
-                                         (lv_opa_t)(pose.height_permille * 90 / 1000),
-                                         0);
-        lv_obj_set_style_translate_y(s_ui.center_butterfly,
-                                     (pose.y - NEST_RHYTHM_LAYOUT_CENTER_Y_PX) +
-                                         pose.y_offset_px,
-                                     0);
+         * (T29 §18), so height cannot also use it. Recolor colour is constant
+         * white (set once at creation); only the opacity animates. */
+        rdc_recolor_opa(s_ui.center_butterfly, &s_center_rdc,
+                        (lv_opa_t)(pose.height_permille * 90 / 1000));
     } else {
         if (lv_obj_get_width(s_ui.center_butterfly) != CENTER_SIZE_PX) {
             lv_obj_set_size(s_ui.center_butterfly, CENTER_SIZE_PX,
                             CENTER_SIZE_PX);
         }
-        place_at(s_ui.center_butterfly, NEST_RHYTHM_LAYOUT_CENTER_X_PX,
-                 NEST_RHYTHM_LAYOUT_CENTER_Y_PX);
-        float home_scale = (float)CENTER_ZOOM *
-                           (1.0f - (s_breath_amplitude + shimmer) * swell);
-        lv_image_set_scale(s_ui.center_butterfly, (int32_t)home_scale);
-        lv_obj_set_style_img_recolor_opa(s_ui.center_butterfly, 0, 0);
+        /* T42: at home there is no flight pose to add to, so the lean is the
+         * whole offset. This is the case that makes the page feel like a toy:
+         * no music playing, tilt the board, the butterfly slides. */
+        int32_t tx = s_tilt_px_x;
+        int32_t ty = s_tilt_px_y;
+        clamp_to_safe_circle(&tx, &ty);
+        rdc_translate(s_ui.center_butterfly, &s_center_rdc, tx, ty);
+        rdc_scale(s_ui.center_butterfly, &s_center_rdc, (int32_t)colour_scale);
+        rdc_recolor_opa(s_ui.center_butterfly, &s_center_rdc, 0);
     }
-    lv_obj_set_style_img_opa(s_ui.center_butterfly, LV_OPA_COVER, 0);
+    /* Constant full opacity - push once, then the cache suppresses it. */
+    rdc_opa(s_ui.center_butterfly, &s_center_rdc, LV_OPA_COVER);
 
     /* --- the nine white butterflies ------------------------------------- */
     for (uint8_t i = 0; i < NEST_RHYTHM_NUMBER_MAX; ++i) {
@@ -589,7 +943,11 @@ static void render(void)
             s_slot_connected[i] = true;
             s_slot_flyin_start_ms[i] = now;
         } else if (!node.present && s_slot_connected[i]) {
+            /* Grey is only meaningful while withheld; set it on the way out
+             * and let the arrival fade drive the opacity back to white. */
             s_slot_connected[i] = false;
+            lv_obj_set_style_img_recolor(s_ui.slots[i],
+                                         lv_color_make(0xB8, 0xB8, 0xC0), 0);
         }
 
         float arrival = 1.0f;
@@ -598,28 +956,26 @@ static void render(void)
             arrival = ease_out(dt / (float)NEST_RHYTHM_FLY_IN_MS);
         }
 
-        place_at(s_ui.slots[i], node.x, node.y);
+        const int32_t tx = (int32_t)node.x - (int32_t)NEST_RHYTHM_LAYOUT_CENTER_X_PX;
+        const int32_t ty = (int32_t)node.y - (int32_t)NEST_RHYTHM_LAYOUT_CENTER_Y_PX;
+        rdc_translate(s_ui.slots[i], &s_slot_rdc[i], tx, ty);
 
         /* Breath and brightness are the ONLY channels the group answers the
          * music on (T29 §24-24 L-B). Position came from the orbit and music
          * contributed nothing to it. */
         const float breath01 = (float)node.breath_permille / 1000.0f;
         const float bright01 = (float)node.bright_permille / 1000.0f;
+        (void)bright01;
 
+        lv_opa_t opa;
+        lv_opa_t recolor_opa;
         if (!node.present) {
-            lv_obj_set_style_img_opa(s_ui.slots[i], (lv_opa_t)SLOT_IDLE_OPA, 0);
-            lv_obj_set_style_img_recolor(s_ui.slots[i],
-                                         lv_color_make(0x9A, 0x9A, 0xA2), 0);
-            lv_obj_set_style_img_recolor_opa(s_ui.slots[i],
-                                             (lv_opa_t)SLOT_IDLE_RECOLOR_OPA, 0);
+            opa = (lv_opa_t)SLOT_IDLE_OPA;
+            recolor_opa = (lv_opa_t)SLOT_IDLE_RECOLOR_OPA;
         } else {
-            const lv_opa_t opa =
-                (lv_opa_t)(SLOT_IDLE_OPA + (uint32_t)((255 - SLOT_IDLE_OPA) *
+            opa = (lv_opa_t)(SLOT_IDLE_OPA + (uint32_t)((255 - SLOT_IDLE_OPA) *
                                                       arrival));
-            lv_obj_set_style_img_opa(s_ui.slots[i], opa, 0);
-            lv_obj_set_style_img_recolor_opa(
-                s_ui.slots[i],
-                (lv_opa_t)(SLOT_IDLE_RECOLOR_OPA * (1.0f - arrival)), 0);
+            recolor_opa = (lv_opa_t)(SLOT_IDLE_RECOLOR_OPA * (1.0f - arrival));
         }
 
         /* Size: the resting zoom, breathed. Zoom is what makes a butterfly
@@ -627,22 +983,19 @@ static void render(void)
         float slot_scale = (float)SLOT_ZOOM * (1.0f + 0.10f * breath01);
         if (!node.present) {
             slot_scale = (float)SLOT_ZOOM * (1.0f + 0.06f * swell * 0.3f);
-            (void)bright01;
         }
-        lv_image_set_scale(s_ui.slots[i], (int32_t)slot_scale);
+        rdc_scale(s_ui.slots[i], &s_slot_rdc[i], (int32_t)slot_scale);
+        rdc_opa(s_ui.slots[i], &s_slot_rdc[i], opa);
+        rdc_recolor_opa(s_ui.slots[i], &s_slot_rdc[i], recolor_opa);
     }
 
     /* --- the microphone (§8.6 MIC_UNAVAILABLE) ---------------------------
      * The manual asks for the failure to be SHOWN and for an active retry to
      * exist. It is the only text on this page, and it is an error message
-     * rather than the state machine's vocabulary. */
+     * rather than the state machine's vocabulary. The text is set once at
+     * creation; only the hidden flag flips here, and that is cached. */
     if (s_ui.mic_label) {
-        if (mic_down) {
-            lv_obj_remove_flag(s_ui.mic_label, LV_OBJ_FLAG_HIDDEN);
-            lv_label_set_text(s_ui.mic_label, "麦克风不可用 · 轻触重试");
-        } else {
-            lv_obj_add_flag(s_ui.mic_label, LV_OBJ_FLAG_HIDDEN);
-        }
+        rdc_hidden(s_ui.mic_label, &s_mic_rdc, !mic_down);
     }
 }
 
@@ -697,6 +1050,12 @@ static void pull_beat(void)
 #define MIC_REFUSE_LIMIT 5
 
 static uint8_t s_mic_refusals;
+/* A request that was accepted is not a request that was granted: it only posts
+ * to the arbiter's queue, and the grant is decided later in apply_request(),
+ * which revokes it again when capture will not start
+ * (main/nest_audio_source.c:137). Remember that one is outstanding so the next
+ * poll can tell "still thinking" from "silently revoked". */
+static bool s_mic_request_pending;
 
 static void poll_mic_health(void)
 {
@@ -709,8 +1068,20 @@ static void poll_mic_health(void)
 
     if (nest_audio_source_current() == NEST_AUDIO_SOURCE_MIC) {
         s_mic_refusals = 0u;
+        s_mic_request_pending = false;
         nest_rhythm_phase_set_mic_health(NEST_RHYTHM_MIC_OK);
         return;
+    }
+
+    if (s_mic_request_pending) {
+        /* The previous request answered ESP_OK and the microphone is still not
+         * the owner: apply_request() granted it and took it back. Without this
+         * the counter never moves - request() always succeeds - MIC_REFUSE_LIMIT
+         * is never reached and the page shows a healthy microphone over a dead
+         * room, which is exactly what §8.6's MIC_UNAVAILABLE exists to prevent. */
+        s_mic_request_pending = false;
+        ++s_mic_refusals;
+        ESP_LOGW(TAG, "microphone grant did not stick, attempt %u", (unsigned)s_mic_refusals);
     }
 
     const int64_t now = now_ms();
@@ -725,6 +1096,7 @@ static void poll_mic_health(void)
         ESP_LOGW(TAG, "microphone request refused (%s), attempt %u",
                  esp_err_to_name(err), (unsigned)s_mic_refusals);
     } else {
+        s_mic_request_pending = true;
         ESP_LOGI(TAG, "microphone requested, owner now %s",
                  nest_audio_source_name(nest_audio_source_current()));
     }
@@ -744,10 +1116,20 @@ static void note_rhythm_diag(int64_t now)
     nest_rhythm_flight_pose_t pose;
     (void)nest_rhythm_flight_pose(&pose);
 
+    /* The three shares and the balance are the read-out for T29 §12.1 gate 2:
+     * on real material the balance's sign must be right (bass-heavy negative,
+     * airy positive) and must NOT flip when only the level changes. `bal=n/a`
+     * means no spectrum yet - silence, or the rate cannot place the 2 kHz
+     * edge below Nyquist. */
+    nest_beat_spectrum_t spec;
+    const bool have_spec = nest_beat_spectrum(&spec) && spec.valid;
+
     ESP_LOGI(TAG,
-             "diag phase=%s audio=%s mic=%s fly=%s/%s e=%.2f res=%u "
-             "frames=%u bpm=%.1f conf=%.2f butterflies=%u owner=%s",
+             "diag phase=%s core=%s audio=%s mic=%s fly=%s/%s e=%.2f res=%u "
+             "frames=%u bpm=%.1f conf=%.2f butterflies=%u owner=%s "
+             "bal=%s lo=%.2f mid=%.2f hi=%.2f",
              s_have_phase ? nest_rhythm_phase_state_name(s_phase_out.state) : "-",
+             core_state_name(s_core_state),
              s_have_phase ? nest_rhythm_phase_audio_name(s_phase_out.audio) : "-",
              nest_rhythm_phase_mic_name(nest_rhythm_phase_mic_health()),
              nest_rhythm_flight_state_name(pose.state),
@@ -756,7 +1138,11 @@ static void note_rhythm_diag(int64_t now)
              (unsigned)s_phase_out.resonance_permille,
              (unsigned)s_beat_frames_total, (double)s_frame.bpm,
              (double)s_frame.confidence, (unsigned)s_butterfly_count,
-             nest_audio_source_name(nest_audio_source_current()));
+             nest_audio_source_name(nest_audio_source_current()),
+             have_spec ? "ok" : "n/a",
+             (double)(have_spec ? spec.band_low01 : -1.0f),
+             (double)(have_spec ? spec.band_mid01 : -1.0f),
+             (double)(have_spec ? spec.band_high01 : -1.0f));
 }
 
 static void push_response(void)
@@ -830,6 +1216,12 @@ void nest_world_rhythm_create(lv_obj_t *parent)
     memset(&s_ui, 0, sizeof(s_ui));
     s_ui.root = parent;
 
+    /* Reset dirty-check caches so the first render() pushes every value. */
+    memset(&s_core_rdc, 0xFF, sizeof(s_core_rdc));
+    memset(&s_center_rdc, 0xFF, sizeof(s_center_rdc));
+    memset(&s_slot_rdc, 0xFF, sizeof(s_slot_rdc));
+    memset(&s_mic_rdc, 0xFF, sizeof(s_mic_rdc));
+
     /* The core white goes UNDER the colour butterfly: it is the seat's
      * guardian, so when the colour one is on the seat it must not show
      * through. Created first, hidden until it is needed. */
@@ -851,6 +1243,10 @@ void nest_world_rhythm_create(lv_obj_t *parent)
      * only the white butterflies carry a resting angle. */
     lv_obj_center(s_ui.center_butterfly);
     lv_obj_set_style_img_opa(s_ui.center_butterfly, LV_OPA_COVER, 0);
+    /* Recolor colour is constant white; only the recolor OPACITY animates
+     * (altitude), and render() now pushes that through the dirty-check cache
+     * instead of re-asserting the colour every tick. */
+    lv_obj_set_style_img_recolor(s_ui.center_butterfly, lv_color_white(), 0);
 
     /* The butterflies. Created once, in slot order, and never rebuilt - the
      * track-change path does not touch them, so there is no way to leak one per
@@ -863,7 +1259,7 @@ void nest_world_rhythm_create(lv_obj_t *parent)
         lv_obj_center(img);
         lv_img_set_angle(img, s_roost_tilt[i]);
         lv_obj_set_style_img_opa(img, SLOT_IDLE_OPA, 0);
-        lv_obj_set_style_img_recolor(img, lv_color_make(0x9A, 0x9A, 0xA2), 0);
+        lv_obj_set_style_img_recolor(img, lv_color_make(0xB8, 0xB8, 0xC0), 0);
         lv_obj_set_style_img_recolor_opa(img, SLOT_IDLE_RECOLOR_OPA, 0);
         s_ui.slots[i] = img;
     }
@@ -903,8 +1299,10 @@ void nest_world_rhythm_enter(void)
         nest_rhythm_phase_reset();
         nest_rhythm_flight_reset();
         nest_rhythm_orbit_reset();
-        s_breath_period_ms = (float)BREATH_FALLBACK_MS;
-        s_breath_amplitude = CORE_REST_AMPLITUDE;
+        s_breath_period_ms = BREATH_PERIOD_REST_MS;
+        s_breath_amplitude = CORE_AMP_REST;
+        s_core_spread      = CORE_SPREAD_REST;
+        s_core_state       = NEST_RHYTHM_CORE_REST;
     }
     nest_rhythm_phase_note_exit(false);
 

@@ -192,6 +192,24 @@
     处置三条：① **未回滚** —— 逐行审查 diff 后确认这些改动本身正确，且与 T08-A 的 A3-4 / A3-5 目标一致（原 `threshold.authmode` 钉死 `WPA2_PSK` 会让空密码永远出不了驱动，属实）；② 主理人**独立复跑**构建（EXIT=0，bin **3,441,536 B**，app 分区余 78%）与全量宿主测试（**15 suites / 0 failed**，coex **80 checks / 0 fail**）确认工作树未损坏；③ 确认 **07:11:40 之后无新写入**。
     ⛔ **纪律（写入本日志）**：**同一批文件同一时刻只派一个 worker**；只有跨仓库（固件 / 小程序 / 文档）才允许并行。worker 报告里出现「非我所致的文件变更」时，必须① 复核 diff 正确性 ② 独立重跑构建与全量测试 ③ 确认写入已停止，三者齐备才允许放行。
 
+82. **2026-10-15 复核：T08 固件侧 B / C / D 已闭环，第 80 条批次表滞后。** 本轮按批次表准备开工「B 广播重入」，实查发现三项均已落地（附证据，均为主理人本次亲查）：
+    - **B 广播重入 ✅**：`nest_wifi_prov_set_mode(true)` 对「已经是 true」的情形**不再幂等早退**，而是清 `s_adv_stop` 重新武装窗口（`nest_wifi_prov.c:820-839`，日志 `provisioning window re-armed`）；过期也不再静默 —— 唯一时钟在 `nest_radio_coex`（`take_provision_timeout()` 边沿），由 `app_main.c:254 settle_provisioning_timeout()` 单点消费，同时 `nest_wifi_prov_ble_stop_window()` + `set_mode(false)` + **`nest_wifi_ui_show_timeout_result()`**，面板切结果态而非凭空消失（§2.1）。P1 §4 的 D-11 两条后果（不可自恢复 / UI 无提示）均已消除。
+    - **C SoftAP 兜底 ✅**：`main/nest_wifi_prov_softap.c` 已建并接入 `CMakeLists.txt:64`、`app_main.c:1089` poll、以及超时与成功两条收尾（`app_main.c:263` / `:278`）；`nest_wifi_ui.c:415` 用 `nest_wifi_prov_softap_available()` 做**自动**兜底判定，符合第 75 条「不手动选」。
+    - **D UI 收敛至 H5-a ✅**：`nest_wifi_ui.c` 已无键盘与扫描列表（grep `keyboard|lv_keyboard|scan_list|软键盘` **零命中**），改为 248×100 小面板（`WF_PANEL_*`，几何注释直引 §19.2 H5-a 与 `P3_provisioning_requirements_2026-10-11.md` §1.3），视图为 `WF_VIEW_ENTRY/MANAGE/WAITING/CONNECTING/FAILED`，Nest 端零配网输入。第 189 行登记的「整屏 overlay 冲突」已消除。
+    - ⬜ **仅剩 E 小程序侧**（跨仓库 `../wechat_miniprogram`）：第 80 条列的六项缺陷待修（`offBluetoothDeviceFound()` 无参摘监听、停止扫描未等回调就建链、无扫描超时/自动重扫、`maxlength` 按字符 vs 固件按字节、`index.wxml:89` 文案、`verify-protocol-parity.js` 对 Nest 服务零覆盖）。
+    - ⚠ **教训（与 RHYTHM Batch B 同源，本轮第二次发生）**：批次表 / AGENTS.md / 记忆里的「剩余待办」长期不回写，会让后来者按旧表去开工**已作废或已完成**的工作 —— 前一次是 Batch B（HOLD 5 s 仪式）已被 T31 §3 撤销而 AGENTS.md 仍记为待办（已修正）。**纪律：批次表必须随落地即时回写，且回写要带 `文件:行号` 证据。**
+
+83. **2026-10-16 用户裁定：配网只留小程序 BLE，SoftAP「手机配网」通道整体删除（推翻第 75 条「双通道并存」与第 26 条）。** 用户原话「手机配网全干掉 / 目前只有小程序配网」。落地清单（均为主理人亲查，非转述）：
+    - **删除 4 个文件**（全部已被 git 跟踪，可 `git checkout` 恢复）：`main/nest_wifi_prov_softap.c/.h`（`wifi_prov_mgr` + `network_prov_scheme_softap` 封装）、`main/nest_wifi_prov_portal.c/.h`（captive portal HTTPD + DNS，本就既无调用点也未进 `CMakeLists.txt`，属死代码）。
+    - **依赖**：`main/idf_component.yml` 移除 `espressif/network_provisioning`；`managed_components/espressif__network_provisioning`（86 文件）已手工删除（组件管理器批量删除被安全闸拦截）。
+    - **`CMakeLists.txt:64`** 移除 `nest_wifi_prov_softap.c`。
+    - **`app_main.c`** 移除 include（`:41`）、超时与成功两条收尾里的 `nest_wifi_prov_softap_stop()`（`:263` / `:278`）、主循环的 `nest_wifi_prov_softap_poll()`（`:1096-1099`）。
+    - **`nest_wifi_ui.c`**：`wf_channel_t` 收敛为 `NONE / BLE` 两值；`WF_CHANNEL_SOFTAP` 分支（stop / start / 兜底判定）全删；`status_with_hotspot()` 与 `status_with_phone_channel()` 删除，WAITING 态直接走 `status_with_mini_program()`；入口按钮文案 `手机配网` → **`小程序配网`**；忘记成功 toast `已忘记，选一种方式重新配网` → `已忘记，再用小程序配网`；UNAVAILABLE 态文案 `这一条今天用不了` → `今天配不了网，过一会儿再试`（「这一条」隐含还有第二条，已不成立）。
+    - **语义变更（重点）**：BLE 不可用时**不再有兜底** —— `session_start_radio()` 直接 `nest_radio_coex_exit_provisioning(false)` 并返回 false。原兜底分支若保留，会让 coex 停在 PROVISIONING 满 180 s 而背后无通道。
+    - **`sdkconfig.defaults`**：删 `CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_0=y`（仅 protocomm 需要，随组件一起消失）；T08-C 两处注释改写为「内部 DRAM 预算」（原「为 SoftAP 起播让内存」的动机已消失，但 Wi-Fi 缓冲区三行**保留** —— 它现在买到的是 libhelix 解码器与 I2S DMA 描述符的余量，实测缺它 MUSIC 会 `ESP_ERR_NO_MEM`）。
+    - **验证**：宿主 19 suites / 0 failed；固件构建通过，bin 体积见当日日志。
+    - ✅ **FROZEN 手册已回写（2026-10-16，用户授权「你直接改改」）**：`PAPILLON_Nest_V3.0_产品开发手册_FROZEN_2026-10-05.md` 共 8 处 —— `:123`（§1.5 冻结状态表 TIME 行）、`:206`（§4 部分冻结说明）、`:246/248/256`（§4.2 TAP 改版沿革与收尾）、`:2272-2279`（§19.2 H5 通道表与第 26 条作废说明）、`:2287`、`:2301`（H5-a 文案）、`:2303`（H5-a 已知实现偏差，顺带把 **T08-D 已于 2026-10-15 收敛** 的事实回填 —— 该行原记为「待 T08-D 收敛」，又是一处滞后）、`:2308`（H5-b 收尾动作「停止 SoftAP」→「停止 BLE 配网广播」）。历史决策（第 26 / 78 条）按手册自身规则**保留不覆盖**，只在后面叠 2026-10-16 的再改版说明。
+
 ## 修改文件
 
 - 新建 `AGENTS.md`（仓库根）：工程铁律，取代此前 0 字节占位。

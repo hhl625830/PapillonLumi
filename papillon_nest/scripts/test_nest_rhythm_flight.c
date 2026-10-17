@@ -235,8 +235,9 @@ static void test_envelope_and_speed_ceiling(void)
           worst_step);
 }
 
-/* "No flickering" (T29 §4.3) as a number, and "zoom belongs to energy"
- * (T29 §18) as an ordering. */
+/* "No flickering" (T29 §4.3) as a number, and "zoom belongs to energy" (T29 §18)
+ * as an ordering - restored 2026-10-16, but with a floor at the seat size so the
+ * flyer never shrinks below the empty-seat white that is drawn in its place. */
 static void test_opa_is_rate_limited_and_zoom_follows_energy(void)
 {
     printf("test_opa_is_rate_limited_and_zoom_follows_energy\n");
@@ -263,33 +264,48 @@ static void test_opa_is_rate_limited_and_zoom_follows_energy(void)
         have_previous = true;
     }
 
-    /* Louder music, bigger butterfly. Calm is smaller than climax. */
+    /* 2026-10-16: the flyer's size is EFFECT-DRIVEN (T29 §18 restored) - louder
+     * music, larger wing - but it must NEVER shrink below the seat size (zoom
+     * 154 = 120 px), because the empty-seat white is drawn at the flyer's own
+     * size and must read as the same object. Min/max are sampled because the
+     * wing-beat adds +-3 % on top of the energy term. */
+    uint16_t qmin = 65535u, qmax = 0u;
     nest_rhythm_flight_reset();
     in = base_input();
     in.emotion = NEST_RHYTHM_EMOTION_ACTIVE;
     in.energy01 = 0.1f;
     for (int i = 0; i < 400; ++i) {
         (void)nest_rhythm_flight_step(&in);
+        nest_rhythm_flight_pose_t p;
+        (void)nest_rhythm_flight_pose(&p);
+        if (p.zoom < qmin) { qmin = p.zoom; }
+        if (p.zoom > qmax) { qmax = p.zoom; }
     }
-    nest_rhythm_flight_pose_t quiet;
-    (void)nest_rhythm_flight_pose(&quiet);
 
+    uint16_t lmin = 65535u, lmax = 0u;
     nest_rhythm_flight_reset();
     in = base_input();
     in.emotion = NEST_RHYTHM_EMOTION_ACTIVE;
     in.energy01 = 1.0f;
     for (int i = 0; i < 400; ++i) {
         (void)nest_rhythm_flight_step(&in);
+        nest_rhythm_flight_pose_t p;
+        (void)nest_rhythm_flight_pose(&p);
+        if (p.zoom < lmin) { lmin = p.zoom; }
+        if (p.zoom > lmax) { lmax = p.zoom; }
     }
-    nest_rhythm_flight_pose_t loud;
-    (void)nest_rhythm_flight_pose(&loud);
 
-    CHECK(loud.zoom > quiet.zoom,
-          "quiet music drew a bigger butterfly than loud (%u vs %u) - zoom is "
-          "supposed to belong to energy",
-          (unsigned)loud.zoom, (unsigned)quiet.zoom);
-    printf("  zoom quiet %u -> loud %u\n", (unsigned)quiet.zoom,
-           (unsigned)loud.zoom);
+    CHECK(qmin >= 148u && lmin >= 148u,
+          "the flyer shrank below the seat size (quiet %u, loud %u) - it must "
+          "never be smaller than the empty-seat white it hands the seat to",
+          (unsigned)qmin, (unsigned)lmin);
+    CHECK(lmax > qmax,
+          "louder music did not enlarge the flyer (max %u vs %u) - size is "
+          "supposed to be effect-driven", (unsigned)qmax, (unsigned)lmax);
+    CHECK(lmax <= 172u,
+          "the flyer grew past the effect ceiling (%u)", (unsigned)lmax);
+    printf("  zoom quiet %u..%u -> loud %u..%u (seat floor 154)\n",
+           (unsigned)qmin, (unsigned)qmax, (unsigned)lmin, (unsigned)lmax);
 }
 
 /* Trajectory selection: hysteresis + minimum dwell. Without both, a noisy

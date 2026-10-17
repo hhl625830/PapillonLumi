@@ -17,6 +17,7 @@
 #include "nest_transition.h"
 #include "nest_world_nature.h"
 #include "nest_world_rhythm.h"
+#include "nest_motion.h"
 
 #include "assets/butterfly_color.c"
 #include "assets/butterfly_white.c"
@@ -58,6 +59,9 @@ static const char *TAG = "nest_ui";
 #define NEST_UI_BOOT_FADE_END_MS 18000U
 
 #define NEST_UI_PI 3.14159265358979323846f
+
+/* 常驻把玩球：表盘 hub 跟随倾斜的最大平移幅度（px）。幅度够大才能一眼看出方向。 */
+#define NEST_UI_HUB_TILT_PX 140
 #define NEST_UI_COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
 
 #define NEST_UI_PALETTE_SAT 0.82f
@@ -156,6 +160,8 @@ typedef struct {
     lv_obj_t *clock_ticks[60];
     lv_obj_t *clock_numbers[12];
     lv_obj_t *clock_hands[3];
+    /* T42 校准球：表盘正中 hub 跟随倾斜平移，肉眼确认 IMU→屏幕方向。 */
+    lv_obj_t *clock_hub;
     lv_obj_t *sleep_layer;
     lv_obj_t *sleep_butterfly;
     lv_point_precise_t clock_tick_points[60][2];
@@ -199,6 +205,7 @@ typedef struct {
     int64_t boot_t0_us;
     lv_timer_t *boot_timer;
     lv_timer_t *page_timer;
+    lv_timer_t *hub_tilt_timer; /* 常驻把玩球：30Hz 缓动跟随 + 随机变色 */
 } nest_ui_state_t;
 
 static nest_ui_state_t s_ui;
@@ -1013,6 +1020,79 @@ static void update_clock_page(void)
     update_clock_date();
 }
 
+/* 常驻把玩球（2026-10-17）：表盘正中 hub 跟随倾斜滚动 + 缓慢随机变色，纯视觉趣味。
+ * 倾斜用 nest_motion_tilt_gravity()（绝对重力→水平必归零），方向复用与彩蝶/节气
+ * 同一套已校验的镜面映射。早期版本用 30Hz 无脑改样式，在节气/音乐页也空转，
+ * 拖垮渲染致卡顿；现改为「仅表盘页 + 开机后」才动，且只在数值变化时写样式。 */
+static uint32_t s_hub_col_cur = 0xFFF4E0;
+static uint32_t s_hub_col_tgt = 0xFFF4E0;
+static uint32_t s_hub_col_next_ms = 0;
+static uint32_t s_hub_col_last = 0xFFF4E0;
+static const uint32_t s_hub_palette[12] = {
+    0xFF6B6B, 0xFF9F45, 0xFFD93D, 0x9BE564, 0x4ECDC4, 0x45B7D1,
+    0x5C7CFA, 0x9775FA, 0xC780FA, 0xF06595, 0xFFA8C5, 0xA3E635
+};
+static int32_t s_hub_tx = 0;
+static int32_t s_hub_ty = 0;
+static int32_t s_hub_tx_last = 0;
+static int32_t s_hub_ty_last = 0;
+static void hub_tilt_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    /* 门控：只在表盘页 + 开机动画结束后才动球。其它页完全空转，
+     * 不再每帧改样式，避免拖垮节气粒子/音乐盘等重渲染页面。 */
+    if (!s_ui.boot_finished || s_ui.page != NEST_PAGE_TIME || !s_ui.clock_hub) {
+        return;
+    }
+    const uint32_t now = lv_tick_get();
+    nest_motion_tilt_t lean;
+    nest_motion_tilt_gravity(&lean);
+    int32_t target_x = (int32_t)lean.x_permille * NEST_UI_HUB_TILT_PX / 1000;
+    int32_t target_y = (int32_t)lean.y_permille * NEST_UI_HUB_TILT_PX / 1000;
+    /* 死区：接近水平直接归零，消除微噪导致的 1~2px 残留偏移。 */
+    if (target_x > -4 && target_x < 4) {
+        target_x = 0;
+    }
+    if (target_y > -4 && target_y < 4) {
+        target_y = 0;
+    }
+    /* 指数缓动跟随（每 tick 走剩余 2/5）。 */
+    s_hub_tx += (target_x - s_hub_tx) * 2 / 5;
+    s_hub_ty += (target_y - s_hub_ty) * 2 / 5;
+    /* 接近零时吸附，避免整数截断卡在 1~2px。 */
+    if (target_x == 0 && s_hub_tx > -2 && s_hub_tx < 2) {
+        s_hub_tx = 0;
+    }
+    if (target_y == 0 && s_hub_ty > -2 && s_hub_ty < 2) {
+        s_hub_ty = 0;
+    }
+    if (s_hub_tx != s_hub_tx_last || s_hub_ty != s_hub_ty_last) {
+        lv_obj_set_style_translate_x(s_ui.clock_hub, (lv_coord_t)s_hub_tx, 0);
+        lv_obj_set_style_translate_y(s_ui.clock_hub, (lv_coord_t)s_hub_ty, 0);
+        s_hub_tx_last = s_hub_tx;
+        s_hub_ty_last = s_hub_ty;
+    }
+    /* 颜色：每 ~2.2s 随机挑一色，向目标缓动 ~1/8；仅量化色变化才写样式。 */
+    if (now >= s_hub_col_next_ms) {
+        s_hub_col_next_ms = now + 2200;
+        s_hub_col_tgt = s_hub_palette[((now >> 4) ^ (now >> 9)) % 12];
+    }
+    const int dr = (int)((s_hub_col_tgt >> 16) & 0xFF) - (int)((s_hub_col_cur >> 16) & 0xFF);
+    const int dg = (int)((s_hub_col_tgt >> 8) & 0xFF) - (int)((s_hub_col_cur >> 8) & 0xFF);
+    const int db = (int)(s_hub_col_tgt & 0xFF) - (int)(s_hub_col_cur & 0xFF);
+    int cr = (int)((s_hub_col_cur >> 16) & 0xFF) + dr / 8;
+    int cg = (int)((s_hub_col_cur >> 8) & 0xFF) + dg / 8;
+    int cb = (int)(s_hub_col_cur & 0xFF) + db / 8;
+    if (cr < 0) cr = 0; else if (cr > 255) cr = 255;
+    if (cg < 0) cg = 0; else if (cg > 255) cg = 255;
+    if (cb < 0) cb = 0; else if (cb > 255) cb = 255;
+    s_hub_col_cur = ((uint32_t)(uint8_t)cr << 16) | ((uint32_t)(uint8_t)cg << 8) | (uint8_t)cb;
+    if (s_hub_col_cur != s_hub_col_last) {
+        lv_obj_set_style_bg_color(s_ui.clock_hub, lv_color_hex(s_hub_col_cur), 0);
+        s_hub_col_last = s_hub_col_cur;
+    }
+}
+
 static void update_planet_selection(void)
 {
     for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_ui.planet_images); ++i) {
@@ -1217,6 +1297,7 @@ static void setup_pages(void)
     lv_obj_t *clock_hub = make_ring(s_ui.pages[NEST_PAGE_TIME], 9, 0, 0xFF8C2B, LV_OPA_COVER);
     lv_obj_set_style_bg_opa(clock_hub, LV_OPA_COVER, 0);
     lv_obj_center(clock_hub);
+    s_ui.clock_hub = clock_hub;
 
     /* S5 (§10.7): every world sleeps behind the SAME central butterfly, so this
      * layer belongs to the screen, not to the TIME page. It used to hang off
@@ -1686,6 +1767,9 @@ void nest_ui_init(void)
     }
     if (s_ui.page_timer == NULL) {
         s_ui.page_timer = lv_timer_create(page_timer_cb, 500, NULL);
+    }
+    if (s_ui.hub_tilt_timer == NULL) {
+        s_ui.hub_tilt_timer = lv_timer_create(hub_tilt_timer_cb, 50, NULL);
     }
     if (s_guard_timer == NULL) {
         s_guard_timer = lv_timer_create(guard_timer_cb, 500, NULL);

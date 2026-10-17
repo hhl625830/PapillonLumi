@@ -110,6 +110,24 @@ bool nest_espnow_is_ready(void)
     return s_ready;
 }
 
+/* Wire header, shared by both send paths below - it used to be spelled out
+ * twice, byte for byte.
+ *
+ * TODO(ESP-NOW 全量): 'P' 'N' 是线格式，按 AGENTS.md §3.2「命令 id 与线格式的组装
+ * 属于 L1 的纯函数职责」，它应该住在 nest_papillon_protocol.h；蝴蝶侧
+ * papillon_espnow.c 也各存一份同样的魔数。全量改造时应下沉到 L1 并补 parity
+ * 断言，这里先只做去重，不动线格式本身。 */
+#define NEST_ESPNOW_MAGIC0 0x50 /* 'P' */
+#define NEST_ESPNOW_MAGIC1 0x4E /* 'N' */
+
+static void build_frame(uint8_t *dst, const uint8_t *payload, size_t payload_len)
+{
+    dst[0] = NEST_ESPNOW_MAGIC0;
+    dst[1] = NEST_ESPNOW_MAGIC1;
+    dst[2] = NEST_ESPNOW_FRAME_VERSION;
+    memcpy(&dst[3], payload, payload_len);
+}
+
 static esp_err_t enqueue_frame(const uint8_t *payload, size_t payload_len)
 {
     if (!s_ready) {
@@ -120,10 +138,7 @@ static esp_err_t enqueue_frame(const uint8_t *payload, size_t payload_len)
     }
 
     burst_frame_t frame = { 0 };
-    frame.data[0] = 0x50; /* 'P' */
-    frame.data[1] = 0x4e; /* 'N' */
-    frame.data[2] = NEST_ESPNOW_FRAME_VERSION;
-    memcpy(&frame.data[3], payload, payload_len);
+    build_frame(frame.data, payload, payload_len);
     frame.len = (uint8_t)(payload_len + 3);
 
     /* Overwrite so a fresh gesture always wins over the stale in-flight one. */
@@ -142,10 +157,7 @@ static esp_err_t send_frame_once(const uint8_t *payload, size_t payload_len)
     }
 
     uint8_t frame[NEST_ESPNOW_MAX_PAYLOAD + 3] = {0};
-    frame[0] = 0x50; /* 'P' */
-    frame[1] = 0x4e; /* 'N' */
-    frame[2] = NEST_ESPNOW_FRAME_VERSION;
-    memcpy(&frame[3], payload, payload_len);
+    build_frame(frame, payload, payload_len);
 
     esp_err_t ret = esp_now_send(s_broadcast_addr, frame, payload_len + 3U);
     if (ret != ESP_OK) {

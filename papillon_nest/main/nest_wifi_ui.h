@@ -27,9 +27,10 @@ extern "C" {
  * (180, 85) with a 28 px hit radius is deliberately outside it - the panel owns
  * the bottom third, the icon owns the top.
  *
- * There is exactly ONE provisioning entry: "手机配网". It opens the BLE /
- * mini-program channel first and falls back to the phone hotspot channel only
- * when BLE is unavailable. The wording rules out technical terms entirely - see
+ * There is exactly ONE provisioning entry: "小程序配网", over BLE. The
+ * SoftAP / wifi_prov_mgr "手机配网" channel was removed on 2026-10-16, so BLE
+ * being unusable is now reported as unavailable rather than silently routed to
+ * a second channel. The wording still rules out technical terms entirely - see
  * the copy table in docs/PLAN/P3_provisioning_requirements_2026-10-11.md §1.5.
  *
  * Zero input, four states, no timers of its own beyond the 300 ms UI poll:

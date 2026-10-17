@@ -9,13 +9,15 @@
  * host test on every build and drawn by nobody. A rule about geometry that
  * lives in two files is a rule that gets honoured in one of them.
  *
- * Shape: the COSMOS planets gave the skeleton - even angular sectors on a
- * rising radius (§5.4 pairs butterfly NN with planet NN, so the two worlds
- * should share a spatial grammar). The planet radii were NOT reusable as-is:
- * they start at 54 px around a small sun, while RHYTHM has a 120 px centre
- * butterfly, so slots 01-03 would have perched on top of it. Each slot also
- * takes a permanent angular and radial offset, because an evenly spaced ring
- * reads as a dial and a dial reads as a gauge.
+ * Shape: the COSMOS planets gave the skeleton - uneven angular sectors - and the
+ * roosts sit on THREE discrete concentric rings (radii 110 / 122 / 132 px,
+ * P3 2026-10-15) instead of a single scattered band, so the "planetary orbit"
+ * metaphor reads. A single even ring would read as a dial and a dial as a gauge;
+ * the COSMOS angles stay uneven and each ring carries three butterflies at
+ * organic angles, so the result reads as orbits. The 120 px centre butterfly
+ * caps the radial budget (see MIN_CENTRE / SAFE_RADIUS below), which is why the
+ * three bands are only ~12 px apart and the roost art cannot grow without first
+ * shrinking the centre butterfly.
  *
  * Motion (row ⑧): each butterfly drifts around its own roost on two sines with
  * a period of its own, so the group never moves as one. Amplitudes stay small

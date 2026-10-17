@@ -49,14 +49,19 @@
 #define SILENT_ENERGY 0.05f
 
 /* --- Zoom ---------------------------------------------------------------
- * The source artwork is 200 px. The butterfly is drawn at 64-80 px in flight
- * (T30 §2.1 mitigation 2 - the flying object invalidates two boxes per frame,
- * so its size is the single biggest lever on frame cost), which is zoom 82..102.
- * Zoom is reserved for energy: "energy makes it bigger" is the mapping the
- * product asks for, so altitude cannot also use it (T29 §18). */
-#define ZOOM_BASE 92.0f
-#define ZOOM_MIN  82.0f
-#define ZOOM_MAX  102.0f
+ * The source artwork is 200 px. The flyer's size is EFFECT-DRIVEN (T29 §18,
+ * restored 2026-10-16): louder music, larger wing. The floor is the seat size
+ * (ZOOM_MIN 154 = 120 px, the same as CENTER_ZOOM in nest_world_rhythm.c) so the
+ * flyer never shrinks below the empty-seat white, which is drawn at the flyer's
+ * own size. The old 82..102 range drew the flyer BELOW the seat size (64-80 px),
+ * which is what made it read as a smaller, different creature.
+ *
+ * Trade-off (T30 §2.1): a moving object invalidates two boxes per frame, so a
+ * larger flyer is a heavier repaint. The flight box is pinned at 136 px (in
+ * nest_world_rhythm.c) to cover this range; the cost is watched on-glass. */
+#define ZOOM_BASE 154.0f
+#define ZOOM_MIN  154.0f
+#define ZOOM_MAX  163.0f
 
 /* --- Altitude (T29 §18: brightness + Y offset, zoom belongs to energy) --- */
 #define ALT_Y_OFFSET_PX 12
@@ -554,9 +559,16 @@ bool nest_rhythm_flight_step(const nest_rhythm_flight_input_t *in)
     s_flight.pose.opa =
         (uint8_t)((int32_t)s_flight.pose.opa + opa_delta);
 
-    /* Altitude. With the bands unavailable in V1 (T29 §12) it is derived from
-     * energy: louder music, higher flight. The mapping moves to the bands
-     * without a signature change once they are calibrated. */
+    /* Altitude. Bass-heavy music flies low and heavy, airy music flies high:
+     * the balance is simply "how much more of the frame is in the top band
+     * than the bottom one", which is the whole of what T29 §10 asks of
+     * frequency here - a coarse heavy/light character, not a spectrum display.
+     *
+     * The energy fallback is not dead code. The bands are only available once
+     * a hop has been analysed AND the sample rate puts the 2 kHz crossover
+     * below Nyquist, so a freshly opened microphone still flies by energy for
+     * the first hop, and a caller with no spectrum at all (every host test,
+     * and any future consumer outside RHYTHM) gets the old behaviour. */
     uint16_t height = 500u;
     if (in->band_low01 >= 0.0f && in->band_high01 >= 0.0f) {
         const float balance = clamp01(in->band_high01) - clamp01(in->band_low01);

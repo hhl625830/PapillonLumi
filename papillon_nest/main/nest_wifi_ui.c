@@ -10,7 +10,6 @@
 #include "nest_ui.h"
 #include "nest_wifi.h"
 #include "nest_wifi_prov.h"
-#include "nest_wifi_prov_softap.h"
 
 static const char *TAG = "nest_wifi_ui";
 
@@ -84,10 +83,16 @@ typedef enum {
     WF_HIT_B,
 } wf_hit_t;
 
+/* The mini program over BLE is the ONLY provisioning channel (product ruling
+ * 2026-10-16, reversing the earlier "双通道并存": the SoftAP / wifi_prov_mgr
+ * channel is removed outright). The enum therefore has exactly two reachable
+ * values, and it is kept rather than collapsed into a bool because "which
+ * channel is holding the radio" is still the question stop_active_channel()
+ * asks - a bool would answer it as "yes" and then have nowhere to put the
+ * teardown that goes with each. */
 typedef enum {
     WF_CHANNEL_NONE = 0,
     WF_CHANNEL_BLE,
-    WF_CHANNEL_SOFTAP,
 } wf_channel_t;
 
 typedef struct {
@@ -153,25 +158,9 @@ static void status_set(const char *text)
     }
 }
 
-/* Line one explains, line two is the name to look for in the phone's list. */
-static void status_with_hotspot(void)
-{
-    static char buf[WF_STATUS_MAX];
-    const char *name = nest_wifi_prov_softap_name();
-    buf[0] = '\0';
-    if (name && name[0] != '\0') {
-        snprintf(buf, sizeof(buf), "用手机连上这个网络：\n%s", name);
-    } else {
-        /* No name means BLE registration never ran, so there is no identity to
-         * advertise anyway - say nothing rather than inventing one. */
-        snprintf(buf, sizeof(buf), "用手机连上它，然后回到这里");
-    }
-    status_set(buf);
-}
-
-/* BLE branch: the phone picks the terminal out of a list by NAME, so the name
- * goes on screen even though the mini program filters on the service UUID.
- * Without it the user is told to open an app that then shows them one or more
+/* The phone picks the terminal out of a list by NAME, so the name goes on screen
+ * even though the mini program filters on the service UUID. Without it the user
+ * is told to open an app that then shows them one or more
  * "PAPILLON-NEST-xxxx" rows with no way to tell which one is this clock. */
 static void status_with_mini_program(void)
 {
@@ -183,15 +172,6 @@ static void status_with_mini_program(void)
         snprintf(buf, sizeof(buf), "打开小程序，靠近它配网");
     }
     status_set(buf);
-}
-
-static void status_with_phone_channel(void)
-{
-    if (s_ui.channel == WF_CHANNEL_SOFTAP) {
-        status_with_hotspot();
-        return;
-    }
-    status_with_mini_program();
 }
 
 /* `x` and `width` are the SCREEN-space values from the geometry block, so every
@@ -227,7 +207,7 @@ static void render_view(void)
     switch (s_ui.view) {
     case WF_VIEW_ENTRY:
         status_set("把家里的 Wi-Fi 交给它");
-        show_button(s_ui.btn_a, "手机配网", WF_BTN_A_X, WF_BTN_SINGLE_W, true);
+        show_button(s_ui.btn_a, "小程序配网", WF_BTN_A_X, WF_BTN_SINGLE_W, true);
         show_button(s_ui.btn_b, NULL, 0, 0, false);
         return;
 
@@ -245,8 +225,7 @@ static void render_view(void)
         return;
 
     case WF_VIEW_WAITING:
-        /* SoftAP needs the network name; BLE needs the mini-program route. */
-        status_with_phone_channel();
+        status_with_mini_program();
         show_button(s_ui.btn_a, "取消", WF_BTN_A_X, WF_BTN_SINGLE_W, true);
         show_button(s_ui.btn_b, NULL, 0, 0, false);
         return;
@@ -270,10 +249,10 @@ static void render_view(void)
         return;
 
     case WF_VIEW_UNAVAILABLE:
-        /* Deliberately no entry button. Anything else would be the firmware
-         * quietly switching to a channel the user did not pick, which is the one
-         * thing D1 exists to prevent - saying so plainly costs one line. */
-        status_set("这一条今天用不了，过一会儿再试");
+        /* Deliberately no entry button: BLE registration failed, so there is no
+         * second channel to offer and nothing here can fix it. Say so plainly
+         * instead of showing a button that can only fail. */
+        status_set("今天配不了网，过一会儿再试");
         show_button(s_ui.btn_a, "取消", WF_BTN_A_X, WF_BTN_SINGLE_W, true);
         show_button(s_ui.btn_b, NULL, 0, 0, false);
         return;
@@ -301,9 +280,6 @@ static void stop_active_channel(void)
     case WF_CHANNEL_BLE:
         nest_wifi_prov_ble_stop_window();
         nest_wifi_prov_set_mode(false);
-        break;
-    case WF_CHANNEL_SOFTAP:
-        nest_wifi_prov_softap_stop();
         break;
     case WF_CHANNEL_NONE:
         break;
@@ -376,8 +352,11 @@ static void build_panel(void)
  * success) while the channel module owns the hotspot itself. Starting one from
  * inside the other is what previously left the screen and the radio disagreeing
  * about whether provisioning was running. */
-static void start_session(void)
+/* Runs OUTSIDE the LVGL lock. Reports what the UI needs through the
+ * out-parameters instead of calling set_view() itself - see wf_action_t. */
+static bool session_start_radio(wf_channel_t *channel_out, bool *dropped_out)
 {
+    bool dropped = false;
     stop_active_channel();
 
     /* 重新配网 while a network is already up: drop that association before the
@@ -395,7 +374,7 @@ static void start_session(void)
      * above cannot race with this. */
     if (nest_wifi_is_connected()) {
         (void)nest_wifi_disconnect();
-        s_ui.dropped_association = true;
+        dropped = true;
         ESP_LOGI(TAG, "dropped the current association to make room for a new one");
     }
 
@@ -405,38 +384,30 @@ static void start_session(void)
 
     if (nest_radio_coex_enter_provisioning() != ESP_OK) {
         ESP_LOGW(TAG, "coex refused to enter provisioning");
-        set_view(WF_VIEW_UNAVAILABLE);
-        return;
+        return false;
     }
 
     if (nest_wifi_prov_ble_available()) {
         nest_wifi_prov_set_mode(true);
-        s_ui.channel = WF_CHANNEL_BLE;
-    } else if (nest_wifi_prov_softap_available()) {
-        if (nest_wifi_prov_softap_start() != ESP_OK) {
-            /* Never leave the radio claimed for 180 s by a start that failed. */
-            nest_wifi_prov_softap_stop();
-            nest_radio_coex_exit_provisioning(false);
-            set_view(WF_VIEW_UNAVAILABLE);
-            return;
-        }
-        s_ui.channel = WF_CHANNEL_SOFTAP;
+        *channel_out = WF_CHANNEL_BLE;
     } else {
+        /* Nothing to fall back to: the SoftAP channel (wifi_prov_mgr) was
+         * removed on 2026-10-16, so BLE being unusable means provisioning is
+         * genuinely unavailable. Hand the radio token back before reporting -
+         * leaving coex in PROVISIONING with no channel up is what used to keep
+         * the icon amber for a full 180 s with nothing behind it. */
         nest_radio_coex_exit_provisioning(false);
-        set_view(WF_VIEW_UNAVAILABLE);
-        return;
+        return false;
     }
 
-    /* Re-seed the driver edge: whatever the driver is doing right now predates
-     * this view, so only a NEW transition may move the words again. */
-    s_ui.last_state = nest_wifi_get_state();
-    set_view(WF_VIEW_WAITING);
+    *dropped_out = dropped;
+    return true;
 }
 
 /* User-initiated end of a session: the hotspot goes away and the radio tokes
  * are given straight back. Deliberately does NOT touch the screensaver - that
  * is app_main's reconcile below, which covers this exit and every other one. */
-static void cancel_session(void)
+static void session_cancel_radio(bool was_dropped)
 {
     stop_active_channel();
     nest_radio_coex_exit_provisioning(false);
@@ -445,31 +416,30 @@ static void cancel_session(void)
      * nest_wifi_disconnect() arms the driver's retry counter precisely so that
      * a disconnect is not undone behind our back, which means "I changed my
      * mind" would otherwise leave the terminal offline until the next sync
-     * window - hours later. */
-    if (s_ui.dropped_association) {
-        s_ui.dropped_association = false;
+     * window - hours later.
+     *
+     * `was_dropped` is the flag session_start_radio() reported, snapshotted
+     * under the lock by the caller: this runs unlocked and must not read s_ui. */
+    if (was_dropped) {
         if (nest_wifi_connect_saved() != ESP_OK) {
             ESP_LOGW(TAG, "could not restore the previous network after cancel");
         }
     }
 }
 
-static void forget_network(void)
+/* Erases the credential. The toast and the view change are LVGL work and stay
+ * in apply_action(); this only reports whether the erase worked. */
+static bool network_forget_radio(void)
 {
     /* Nothing to restore afterwards: nest_wifi_forget() drops the association
      * and there are no credentials left to reconnect to. */
-    s_ui.dropped_association = false;
-    if (nest_wifi_forget() == ESP_OK) {
-        nest_ui_show_toast("已忘记，选一种方式重新配网");
+    const bool ok = nest_wifi_forget() == ESP_OK;
+    if (ok) {
         ESP_LOGI(TAG, "forgot the stored network");
     } else {
-        nest_ui_show_toast("清除失败");
         ESP_LOGW(TAG, "forget failed");
     }
-    /* The panel stays where it is and becomes the entry panel. Closing it here
-     * would push the user back to a bare dial they have to tap again for
-     * something they already said they wanted to do. */
-    set_view(nest_wifi_has_saved_credentials() ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
+    return ok;
 }
 
 static void sheet_closed(void)
@@ -563,7 +533,44 @@ static wf_hit_t hit_test(uint16_t x, uint16_t y)
     return WF_HIT_NONE;
 }
 
-static void handle_hit(wf_hit_t hit)
+/* --------------------------------------------------------------- tap handling
+ *
+ * A tap used to be handled whole inside the LVGL lock. That was wrong:
+ * nest_lcd_lock(ms) bounds only how long we WAIT for the lock - once taken it is
+ * held until unlock, so a Wi-Fi reconnect or an NVS erase inside it froze the
+ * whole screen for as long as they took (AGENTS.md R6). The radio
+ * half may not run under the lock and the widget half may not run outside it, so
+ * one tap is now three steps:
+ *
+ *   1. decide_action()  - under the lock: read the view, say WHAT to do
+ *   2. perform_action() - unlocked: the radio / NVS / flash work
+ *   3. apply_action()   - under the lock again: set_view / toast / sheet_closed
+ *
+ * The lock is dropped between 1 and 3, so step 1 snapshots everything step 3
+ * needs (including the dropped-association flag) instead of re-reading it later.
+ */
+
+typedef enum {
+    WF_ACT_NONE = 0,
+    WF_ACT_CLOSE,               /* sheet_closed()                              */
+    WF_ACT_START,               /* open a provisioning session (radio)         */
+    WF_ACT_CANCEL,              /* end the session, keep the panel             */
+    WF_ACT_CANCEL_AND_CLOSE,
+    WF_ACT_FORGET,              /* erase the stored credential (NVS)           */
+    WF_ACT_VIEW_FORGET,         /* pure UI: go to the confirm step             */
+    WF_ACT_VIEW_MANAGE_OR_ENTRY /* pure UI: back out of the confirm step       */
+} wf_action_t;
+
+/* What the unlocked half learned that the locked half needs. */
+typedef struct {
+    bool started;
+    bool forgot;
+    bool has_credentials; /* read after a forget, decides the next view */
+    wf_channel_t channel;
+    bool dropped;
+} wf_side_effect_t;
+
+static wf_action_t decide_action(wf_hit_t hit)
 {
     if (hit == WF_HIT_NONE) {
         /* A tap that misses both buttons dismisses: with no X anywhere on the
@@ -571,17 +578,12 @@ static void handle_hit(wf_hit_t hit)
          * gesture, and "tap somewhere empty" is the one already used everywhere
          * else on this product. */
         if (s_ui.view == WF_VIEW_FORGET) {
-            set_view(nest_wifi_has_saved_credentials() ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
-            return;
+            return WF_ACT_VIEW_MANAGE_OR_ENTRY;
         }
         const bool in_session = s_ui.view == WF_VIEW_WAITING || s_ui.view == WF_VIEW_CONNECTING ||
                                 s_ui.view == WF_VIEW_FAILED || s_ui.view == WF_VIEW_TIMEOUT ||
                                 s_ui.view == WF_VIEW_UNAVAILABLE;
-        if (in_session) {
-            cancel_session();
-        }
-        sheet_closed();
-        return;
+        return in_session ? WF_ACT_CANCEL_AND_CLOSE : WF_ACT_CLOSE;
     }
 
     /* Button A means something different in every view, and so does a miss:
@@ -590,50 +592,92 @@ static void handle_hit(wf_hit_t hit)
     const bool primary = (hit == WF_HIT_A);
     switch (s_ui.view) {
     case WF_VIEW_ENTRY:
-        if (primary) {
-            start_session(); /* 手机配网 */
-        } else {
-            sheet_closed();
-        }
-        break;
+        return primary ? WF_ACT_START : WF_ACT_CLOSE;
 
     case WF_VIEW_WAITING:
     case WF_VIEW_CONNECTING:
     case WF_VIEW_UNAVAILABLE:
-        if (primary) {
-            cancel_session();
-            sheet_closed();
-        }
-        break;
+        return primary ? WF_ACT_CANCEL_AND_CLOSE : WF_ACT_NONE;
 
     case WF_VIEW_FAILED:
     case WF_VIEW_TIMEOUT:
-        if (primary) {
-            /* One more try means a whole new window, not a continuation of the
-             * old one: coex restarts its clock when it is entered again, which
-             * is exactly what makes the 180 s a real wall clock. */
-            start_session();
-        } else {
-            cancel_session();
-            sheet_closed();
-        }
-        break;
+        /* One more try means a whole new window, not a continuation of the old
+         * one: coex restarts its clock when it is entered again, which is
+         * exactly what makes the 180 s a real wall clock. */
+        return primary ? WF_ACT_START : WF_ACT_CANCEL_AND_CLOSE;
+
     case WF_VIEW_MANAGE:
-        if (primary) {
-            /* 重新配网: same session start as the entry view, credentials and
-             * all. The only difference is that here an association may have to
-             * be dropped first - start_session() owns that. */
-            start_session();
+        /* 重新配网: same session start as the entry view, credentials and all.
+         * The only difference is that here an association may have to be dropped
+         * first - session_start_radio() owns that. */
+        return primary ? WF_ACT_START : WF_ACT_VIEW_FORGET;
+
+    case WF_VIEW_FORGET:
+        return primary ? WF_ACT_FORGET : WF_ACT_VIEW_MANAGE_OR_ENTRY;
+    }
+    return WF_ACT_NONE;
+}
+
+static void perform_action(wf_action_t action, bool was_dropped, wf_side_effect_t *se)
+{
+    switch (action) {
+    case WF_ACT_START:
+        se->started = session_start_radio(&se->channel, &se->dropped);
+        break;
+    case WF_ACT_CANCEL:
+    case WF_ACT_CANCEL_AND_CLOSE:
+        session_cancel_radio(was_dropped);
+        break;
+    case WF_ACT_FORGET:
+        se->forgot = network_forget_radio();
+        se->has_credentials = nest_wifi_has_saved_credentials();
+        break;
+    default:
+        break;
+    }
+}
+
+static void apply_action(wf_action_t action, const wf_side_effect_t *se)
+{
+    switch (action) {
+    case WF_ACT_START:
+        if (se->started) {
+            s_ui.channel = se->channel;
+            s_ui.dropped_association = se->dropped;
+            /* Re-seed the driver edge: whatever the driver is doing right now
+             * predates this view, so only a NEW transition may move the words. */
+            s_ui.last_state = nest_wifi_get_state();
+            set_view(WF_VIEW_WAITING);
         } else {
-            set_view(WF_VIEW_FORGET);
+            set_view(WF_VIEW_UNAVAILABLE);
         }
         break;
-    case WF_VIEW_FORGET:
-        if (primary) {
-            forget_network();
-        } else {
-            set_view(nest_wifi_has_saved_credentials() ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
-        }
+    case WF_ACT_CANCEL:
+        s_ui.dropped_association = false;
+        break;
+    case WF_ACT_CANCEL_AND_CLOSE:
+        s_ui.dropped_association = false;
+        sheet_closed();
+        break;
+    case WF_ACT_FORGET:
+        s_ui.dropped_association = false;
+        nest_ui_show_toast(se->forgot ? "已忘记，再用小程序配网" : "清除失败");
+        /* The panel stays where it is and becomes the entry panel. Closing it
+         * here would push the user back to a bare dial they have to tap again
+         * for something they already said they wanted to do. */
+        set_view(se->has_credentials ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
+        break;
+    case WF_ACT_VIEW_FORGET:
+        set_view(WF_VIEW_FORGET);
+        break;
+    case WF_ACT_VIEW_MANAGE_OR_ENTRY:
+        set_view(nest_wifi_has_saved_credentials() ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
+        break;
+    case WF_ACT_CLOSE:
+        sheet_closed();
+        break;
+    case WF_ACT_NONE:
+    default:
         break;
     }
 }
@@ -651,10 +695,27 @@ bool nest_wifi_ui_touch(const nest_touch_event_t *event)
         return true;
     }
 
+    /* Two locked windows with the radio work in between - see the note above
+     * wf_action_t for why one tap is no longer one critical section. */
     if (!nest_lcd_lock(30)) {
         return true;
     }
-    handle_hit(hit_test(event->x, event->y));
+    const wf_hit_t hit = hit_test(event->x, event->y);
+    const wf_action_t action = decide_action(hit);
+    /* Snapshot: perform_action() runs unlocked and must not read s_ui. */
+    const bool was_dropped = s_ui.dropped_association;
+    nest_lcd_unlock();
+
+    wf_side_effect_t se = { 0 };
+    perform_action(action, was_dropped, &se);
+
+    if (!nest_lcd_lock(30)) {
+        /* The side effect has already happened, so dropping the view update is
+         * the lesser evil compared with blocking the render task a second time. */
+        ESP_LOGW(TAG, "touch: could not re-take the lock, view not updated");
+        return true;
+    }
+    apply_action(action, &se);
     nest_lcd_unlock();
     return true;
 }
@@ -692,8 +753,7 @@ void nest_wifi_ui_open(void)
     /* Starting the entry view from the channel's availability answers D6 in the
      * other direction too: there is no button to press when the channel is not
      * there, rather than a button that fails when pressed. */
-    if (s_ui.view == WF_VIEW_ENTRY && !nest_wifi_prov_ble_available() &&
-        !nest_wifi_prov_softap_available()) {
+    if (s_ui.view == WF_VIEW_ENTRY && !nest_wifi_prov_ble_available()) {
         s_ui.view = WF_VIEW_UNAVAILABLE;
     }
     render_view();

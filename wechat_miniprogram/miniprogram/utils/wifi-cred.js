@@ -14,10 +14,49 @@
 const WIFI_CRED_CHUNK_PAYLOAD = 15
 const WIFI_CRED_MAX_LEN = 128
 
+// ⚠️ 以下两个上限的口径是**字节**，不是字符。
+// 固件 main/nest_wifi.h:13-14 的 NEST_WIFI_SSID_LEN 33 / NEST_WIFI_PASS_LEN 65 是
+// **含结尾 NUL 的数组长度**，即可用内容 32 / 64 字节。中文一个字 3 字节，所以
+// SSID 超过 10 个汉字、密码超过 21 个汉字设备就会拒。
+//
+// 而 wxml 的 maxlength 数的是字符，两侧口径不一致时症状最坏：手机侧前几片写入
+// 成功、最后一片被设备判超长，界面上只看到「下发失败」，用户无从判断是长度问题
+// （P2 审计 P0 #3）。所以字节校验必须与设备同口径，且拦在手机侧。
+const WIFI_SSID_MAX_BYTES = 32
+const WIFI_PASSWORD_MAX_BYTES = 64
+
 // 「下发凭据」按钮可用性的唯一判定源：手机侧草稿是否填全。
 // 视图构建与输入回调共用，避免两处各写一份密码长度规则。
 function canSubmitWifi(ssid, password) {
-  return !!(ssid && password && password.length >= 8)
+  if (!ssid || !password || password.length < 8) {
+    return false
+  }
+  // 长度按**字节**判，不按字符：字符数过关而字节超限时必须拦在手机侧，不能指望
+  // 设备侧拒绝 —— 设备拒的是最后一片，界面表现是「下发失败」，看不出是长度问题。
+  return stringToUtf8Bytes(ssid).length <= WIFI_SSID_MAX_BYTES &&
+    stringToUtf8Bytes(password).length <= WIFI_PASSWORD_MAX_BYTES
+}
+
+// 把输入裁到 maxBytes 字节以内，按 UTF-8 字符边界裁（不会切出半个汉字），
+// 返回 { text, truncated }。让它「打不进去」比让它「打进去再报错」好：
+// 后者正是设备侧拒最后一片的成因。
+function clampToUtf8Bytes(text, maxBytes) {
+  const source = text || ''
+  if (stringToUtf8Bytes(source).length <= maxBytes) {
+    return { text: source, truncated: false }
+  }
+  let out = ''
+  let used = 0
+  // for...of 按码点迭代，emoji / 代理对不会被拆成两半
+  for (const ch of source) {
+    const size = stringToUtf8Bytes(ch).length
+    if (used + size > maxBytes) {
+      break
+    }
+    out += ch
+    used += size
+  }
+  return { text: out, truncated: out !== source }
 }
 
 function stringToUtf8Bytes(text) {
@@ -81,7 +120,10 @@ function chunkWifiCredentials(buffer) {
 module.exports = {
   WIFI_CRED_CHUNK_PAYLOAD,
   WIFI_CRED_MAX_LEN,
+  WIFI_SSID_MAX_BYTES,
+  WIFI_PASSWORD_MAX_BYTES,
   canSubmitWifi,
+  clampToUtf8Bytes,
   stringToUtf8Bytes,
   encodeWifiCredentials,
   chunkWifiCredentials

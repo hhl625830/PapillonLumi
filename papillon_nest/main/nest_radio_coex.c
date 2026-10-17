@@ -67,6 +67,15 @@
 /* ---- two gates, both deliberately 0 in v1 ----
  *
  * NEST_COEX_WIFI_STOP_ALLOWED
+ *   ==== stop/start MUST STAY PAIRED. ====
+ *   Any change that removes or short-circuits a nest_wifi_resume() brings back
+ *   "once you have visited an audio page, provisioning and time sync are dead
+ *   until the next reboot". That is not a theoretical regression: the driver
+ *   stays down, provisioning reports success but never associates, the 24 h NTP
+ *   window never fires again, and ESP-NOW stays silent. Every path that leaves
+ *   the audio scope (leave_to_idle / enter_sync / request_sync_window) owes a
+ *   resume; a stop without one is a bug, not a saving.
+ *
  *   esp_wifi_stop() is the only call that actually gives the ~56 KB back
  *   (esp_wifi_disconnect() returns 0 bytes - the buffers are allocated in
  *   esp_wifi_init/start, T03A §6.2), but it also kills ESP-NOW, which depends
@@ -88,15 +97,11 @@
  *   sync window and must not start provisioning, because the vendor explicitly
  *   warns about audio + Wi-Fi at once (T03A §4.2 / 裁定 O4).
  */
+/* Kept at 1 by product ruling - do NOT flip it back to 0 to "fix" a Wi-Fi
+ * problem. The stop is legal; what was missing was its counterpart. See the
+ * pairing note above. */
 #define NEST_COEX_WIFI_STOP_ALLOWED     1
 #define NEST_COEX_AUDIO_TAP_PROV_ALLOWED 0
-
-#if NEST_COEX_WIFI_STOP_ALLOWED && defined(ESP_PLATFORM)
-/* Only pulled in on the target, when the gate above is open: the host build has
- * no esp_wifi.h surface, and a SOLO audio scope there needs nothing more than
- * the disconnect() path anyway. */
-#include "esp_wifi.h"
-#endif
 
 static const char *TAG = "nest_radio_coex";
 
@@ -304,8 +309,42 @@ static void close_sync_window(bool success)
     s_phase_elapsed_ms = 0;
 }
 
+/* Pay back the stop() that enter_audio() took out.
+ *
+ * Called from every path that can leave the audio scope, and idempotent: while
+ * the driver is up it does nothing, so the three call sites may overlap without
+ * double-counting. A failure is logged and left as-is - Wi-Fi is a degradable
+ * peripheral (AGENTS.md §6.3), so a driver that refuses to come back must not
+ * take the UI down with it; the next path out tries again. */
+static void resume_wifi_if_suspended(void)
+{
+    if (!nest_wifi_is_suspended()) {
+        return;
+    }
+    const esp_err_t ret = nest_wifi_resume();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "wifi resume failed (%d); radio stays down", ret);
+    }
+}
+
+/* The group mode decides whether the radio may be stopped at all, so a scope
+ * that has grown past SOLO has to give it back immediately: DUET/SWARM carry
+ * their effects over ESP-NOW, which is silent while the driver is stopped
+ * (main/nest_espnow.c:86). Waiting for the page to be left would leave the
+ * group dead for as long as the user stays on it. */
+static void apply_group_mode(butterfly_group_mode_t group_mode)
+{
+    s_group_mode = group_mode;
+    if (group_mode != BUTTERFLY_GROUP_MODE_SOLO) {
+        resume_wifi_if_suspended();
+    }
+}
+
 static esp_err_t enter_sync(void)
 {
+    /* One of the three ways out of the audio scope: the radio has to be up
+     * before anything dials (see resume_wifi_if_suspended). */
+    resume_wifi_if_suspended();
     s_state = NEST_COEX_SYNC;
     s_phase = NEST_COEX_PHASE_ASSOC;
     s_phase_elapsed_ms = 0;
@@ -328,8 +367,12 @@ static esp_err_t enter_sync(void)
 
 static void leave_to_idle(void)
 {
-    /* T03A §4.3: leaving the audio scope never asserts a reconnect. Whether a
-     * window is due is decided by the IDLE branch of the tick. */
+    /* The audio scope is over, so the driver it stopped comes back. Restoring
+     * the *association* is a separate question - T03A §4.3: leaving the audio
+     * scope never asserts a reconnect. Whether a window is due is decided by
+     * the IDLE branch of the tick. But the driver itself must not stay down:
+     * a stopped radio is what makes provisioning and NTP die until a reboot. */
+    resume_wifi_if_suspended();
     s_state = nest_radio_coex_has_credentials() ? NEST_COEX_IDLE : NEST_COEX_DISABLED;
 }
 
@@ -364,19 +407,24 @@ static void enter_audio(nest_coex_audio_mode_t mode, butterfly_group_mode_t grou
         }
     }
 
-#if NEST_COEX_WIFI_STOP_ALLOWED && defined(ESP_PLATFORM)
-    /* SOLO only: DUET/SWARM need the radio up for ESP-NOW (T03A §6.3). On the
-     * host there is no esp_wifi_stop to call, and no real radio to reclaim. */
+#if NEST_COEX_WIFI_STOP_ALLOWED
+    /* SOLO only: DUET/SWARM need the radio up for ESP-NOW (T03A §6.3).
+     *
+     * nest_wifi_suspend(), never esp_wifi_stop() directly: L0 owns the driver
+     * and is the only place that can keep "is it started" honest, and the
+     * counterpart (nest_wifi_resume(), owed by every exit path above) is
+     * defined in terms of it. Same spirit as R4's single owner - one module
+     * moves the radio, everybody else asks. */
     if (group_mode == BUTTERFLY_GROUP_MODE_SOLO) {
-        const esp_err_t ret = esp_wifi_stop();
+        const esp_err_t ret = nest_wifi_suspend();
         if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "wifi stop failed (%d)", ret);
+            ESP_LOGW(TAG, "wifi suspend failed (%d)", ret);
         }
     }
 #endif
 
     s_audio_mode = mode;
-    s_group_mode = group_mode;
+    apply_group_mode(group_mode);
     s_state = NEST_COEX_AUDIO;
     ESP_LOGI(TAG, "state -> AUDIO (%s)", mode == NEST_COEX_AUDIO_MUSIC ? "music" : "rhythm");
 }
@@ -568,14 +616,17 @@ void nest_radio_coex_set_audio(nest_coex_audio_mode_t mode,
     }
 
     if (s_state == NEST_COEX_AUDIO && s_audio_mode == mode) {
-        /* Same scope pushed again: only the group mode can have changed. */
-        s_group_mode = group_mode;
+        /* Same scope pushed again: only the group mode can have changed - and
+         * that change matters. A scope entered as SOLO stopped the driver; the
+         * moment a second butterfly joins, this scope needs ESP-NOW and the
+         * radio has to come back now, not when the page is finally left. */
+        apply_group_mode(group_mode);
         return;
     }
 
-    /* §4.2: provisioning outranks audio power saving. Tearing down the
-     * provisioning channel mid-session would throw away credentials the phone
-     * has already typed (BLE today, SoftAP once that fallback is wired). */
+    /* §4.2: provisioning outranks audio power saving. Tearing the BLE
+     * advertising window down mid-session would strand a mini program that has
+     * already collected the credentials from the user. */
     if (s_state == NEST_COEX_PROVISIONING) {
         ESP_LOGW(TAG, "set_audio ignored: provisioning in progress");
         return;
@@ -602,6 +653,10 @@ esp_err_t nest_radio_coex_request_sync_window(void)
         ESP_LOGI(TAG, "sync window requested during audio -> deferred");
         return ESP_ERR_INVALID_STATE;
     }
+    /* A request that reaches here is not running inside the audio scope (that
+     * case deferred above), so the driver the audio scope stopped comes back
+     * here too. Third of the three exit paths; idempotent with enter_sync(). */
+    resume_wifi_if_suspended();
     if (s_state == NEST_COEX_DISABLED) {
         s_state = NEST_COEX_IDLE;
     }
