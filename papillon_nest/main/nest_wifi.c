@@ -41,6 +41,12 @@ static char s_active_ssid[NEST_WIFI_SSID_LEN];
 static int s_retry_count;
 static bool s_netif_ready;
 static bool s_wifi_started;
+/* "Down, and a nest_wifi_resume() is owed" - the flag that makes the
+ * suspend/resume pair auditable from the outside. Kept separate from
+ * s_wifi_started on purpose: both are false before nest_wifi_init() has run,
+ * and a caller that cannot tell those two apart would try to start a driver
+ * that was never initialised. */
+static bool s_wifi_suspended;
 static bool s_scan_in_flight;
 /* Set by nest_wifi_disconnect() and cleared by the next connect attempt.
  *
@@ -233,6 +239,7 @@ esp_err_t nest_wifi_init(void)
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start Wi-Fi failed");
 
     s_wifi_started = true;
+    s_wifi_suspended = false;
     ESP_LOGI(TAG, "Wi-Fi STA started (%s)", have_credentials ? s_active_ssid : "no credentials");
     return ESP_OK;
 }
@@ -387,6 +394,66 @@ esp_err_t nest_wifi_disconnect(void)
     s_user_disconnect = true;
     set_state(NEST_WIFI_STATE_IDLE);
     return esp_wifi_disconnect();
+}
+
+esp_err_t nest_wifi_suspend(void)
+{
+    if (!s_wifi_started) {
+        /* Already down - either never initialised or stopped earlier. Nothing
+         * to pair up later, so this is deliberately not an error: callers ask
+         * for "the radio is not holding memory", not for a state transition. */
+        return ESP_OK;
+    }
+
+    esp_err_t ret = esp_wifi_stop();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_stop failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    s_wifi_started = false;
+    s_wifi_suspended = true;
+    /* The driver is gone, so nothing is associated any more. Without this the
+     * state machine keeps reporting CONNECTED while the radio is off and every
+     * consumer - the icon, the sync window, the restore logic - plans around a
+     * link that cannot carry a packet. */
+    set_state(NEST_WIFI_STATE_IDLE);
+    ESP_LOGI(TAG, "Wi-Fi driver suspended");
+    return ESP_OK;
+}
+
+esp_err_t nest_wifi_resume(void)
+{
+    if (!s_wifi_suspended) {
+        return ESP_OK;
+    }
+
+    esp_err_t ret = esp_wifi_start();
+    if (ret != ESP_OK) {
+        /* Degraded, not dead: the driver stays down and the caller keeps its
+         * "no Wi-Fi" behaviour. Explicitly not ESP_ERROR_CHECK - AGENTS.md
+         * §6.3 forbids it for anything that can degrade. */
+        ESP_LOGW(TAG, "esp_wifi_start failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    s_wifi_suspended = false;
+    s_wifi_started = true;
+
+    /* Re-arm both counters the way nest_wifi_connect_saved() does, for the same
+     * reason: the path that suspended us (nest_wifi_disconnect()) parks
+     * s_retry_count at MAX_RETRY to stop the driver's own reconnect loop, and
+     * esp_wifi_start() re-emits STA_START, which dials immediately. Leaving
+     * the counter parked would make that first attempt also the last one - the
+     * driver would go straight to FAILED and coex would count it as a bad
+     * credential. */
+    s_retry_count = 0;
+    s_user_disconnect = false;
+    ESP_LOGI(TAG, "Wi-Fi driver resumed");
+    return ESP_OK;
+}
+
+bool nest_wifi_is_suspended(void)
+{
+    return s_wifi_suspended;
 }
 
 /* Drop an incomplete UTF-8 sequence left at the end by an SSID truncation,

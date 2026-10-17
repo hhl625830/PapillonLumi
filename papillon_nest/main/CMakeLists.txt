@@ -61,8 +61,15 @@ idf_component_register(
         "nest_ui.c"
         "nest_wifi.c"
         "nest_wifi_prov.c"
-        "nest_wifi_prov_softap.c"
         "nest_wifi_ui.c"
+        # M2 OTA (L0): sole owner of esp_ota_*. Pure C over esp_ota / mbedtls /
+        # NVS, no LVGL / nest_ui / nest_world (R2/R6). Host-tested framing is in
+        # nest_ota_framing.h; the embedded ECDSA pubkey is nest_ota_pubkey.h.
+        "nest_ota.c"
+        # M3 OTA data plane (L0): Wi-Fi/HTTPS pull. Owns esp_https_ota /
+        # esp_http_client. Blocks for the whole download, so it only ever runs on
+        # its own task (spawned from nest_wifi_prov_poll on the app task).
+        "nest_ota_http.c"
         "nest_season.c"
         "nest_lunar.c"
         "nest_world_nature.c"
@@ -103,16 +110,40 @@ idf_component_register(
         # will start it and register the sink that pumps PCM into nest_beat.
         # Unreferenced until then, so it costs no flash.
         "nest_mic.c"
+        # IMU · L0 HAL (QMI8658 @0x6B on I2C MAIN) + L2 posture state machine.
+        # 前者受 H2 门禁：寄存器值取自厂商参考（两份交叉核对一致），量程由
+        # nest_imu_probe 上板标定，不写死。后者 nest_motion.c 是纯 C 无 SDK
+        # 依赖，宿主测试 scripts/test_nest_motion.c 跑的是同一个 TU。
+        "nest_imu_qmi8658.c"
+        "nest_motion.c"
+        # 一次性 IMU 硬件探针（诊断）。CONFIG_PAPILLON_NEST_IMU_PROBE=n 时
+        # 整个 TU 编译为空，删这一行也是等效且安全的（同 nest_mic_probe）。
+        "nest_imu_probe.c"
+        # H7 板级内存测量探针（诊断，2026-10-17 QA 新增）。量化
+        # esp_wifi_disconnect() / esp_wifi_stop() 的内部 DRAM 回收，这两个数
+        # 目前只有推断值（T03A §6.2 标【待实测】）。
+        # CONFIG_PAPILLON_NEST_RADIO_COEX_TEST=n（默认）时整个 TU 编译为空，
+        # 删这一行也是等效且安全的（同 nest_mic_probe / nest_imu_probe）。
+        # 注意：本探针没有开机调用点，见 nest_h7_probe.h 头注释。
+        "nest_h7_probe.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES
+        app_update
         bt
         driver
+        esp_app_format
         esp_driver_gpio
+        mbedtls
         esp_driver_i2c
         esp_driver_i2s
         esp_driver_ledc
         esp_driver_sdmmc
         esp_driver_spi
+        # M3: esp_https_ota pulls the image over TLS and esp_http_client fetches
+        # the ~300 B manifest. Both are L0-internal (only nest_ota_http.c uses
+        # them); the CA bundle comes from mbedtls, already required above.
+        esp_http_client
+        esp_https_ota
         esp_lcd
         esp_netif
         esp_timer

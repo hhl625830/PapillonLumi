@@ -111,6 +111,64 @@ menu "Papillon Nest Configuration"
           sdkconfig（已 gitignore），不要写进 sdkconfig.defaults。
 
 
+    config PAPILLON_NEST_IMU_PROBE
+        bool "Run the one-shot IMU probe at boot (H2 closure + 1g calibration)"
+        default y
+        help
+          开机自跑一次 QMI8658（I2C MAIN @0x6B）硬件核验，用来闭环 AGENTS.md
+          §5.3 的 H2 在 IMU 这一侧：probe 地址 -> 校验 WHO_AM_I(0x05) ->
+          软复位并按厂商序列配置 -> **静置采样 64 次求 |accel| 均值**。
+
+          最后一步同时是**量程标定**：厂商参考代码里 `ACC_SENSITIVITY`
+          (4/32768, 即 4G) 与它自己写进 CTRL2 的 0x95（反解为 8G）自相矛盾，
+          所以 1g 等于多少 LSB 不能算，只能测 —— 静置时重力是唯一已知的
+          加速度，|accel| 就是 1g。测出的值交给 nest_motion 做换算。
+
+          仅诊断用，不新增产品可见行为。设为 n 时 nest_imu_probe.c 整个
+          TU 编译为空（不需要删代码）。硬件查清并标定完成后建议关掉。
+
+    config PAPILLON_NEST_RADIO_COEX_TEST
+        bool "Run the H7 memory measurement probe (diagnostic)"
+        default n
+        help
+          H7 板级实测探针（2026-10-17 QA 新增）。测两个数，它们目前都只有
+          推断值、没有实测值（T03A §6.2 表里标注【待实测】）：
+
+            1. M1 —— esp_wifi_disconnect() 前后内部 DRAM / max_blk 的差值
+            2. M2 —— esp_wifi_stop() 前后差值，外加 stop/start 连做 5 轮
+                     看堆能否回到起点（碎片化泄漏）
+
+          只打原始差值，**不打 PASS/FAIL**。理由：H7 判据表的阈值是从锚点
+          B = 16 KB 推出来的，而锚点 B 源自
+          CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384 —— 本板该项实为
+          **1024**（sdkconfig:2482，2026-10-12 由 16384 改下），所以
+          H7:41-42 / :181 / :284-285 / :290-292 / :398 / :406-407 这批阈值
+          正在重推。把基于失效锚点的判定写进固件，等于发布一个用错误前提
+          算出来的结论。请从日志读数，与当时有效的阈值比对。
+
+          M2 会杀掉 ESP-NOW（nest_espnow.c:86 依赖 Wi-Fi radio started），
+          属预期现象不是 bug。M1 阻塞约 30 s，M2 阻塞约 2–3 min。
+
+          仅诊断用，不新增产品可见行为。设为 n（默认）时 nest_h7_probe.c
+          整个 TU 编译为空（不需要删代码）。
+
+          ⚠ 当前**没有开机调用点**：本探针只提供 nest_h7_probe_m1() /
+          nest_h7_probe_m2_burst() 两个入口，需要由 app_main.c 在
+          nest_wifi_init() 之后显式调用才会跑。仅把本项设为 y 不会执行。
+
+    config PAPILLON_NEST_IMU_PROBE_WATCH
+        bool "Also watch for pick-up / tilt at boot (diagnostic)"
+        default n
+        depends on PAPILLON_NEST_IMU_PROBE
+        help
+          探针跑完后再开一段观察窗：每 200 ms 打一次 |accel|，提示"现在
+          拿起/倾斜它"。判据与麦克风那条一致 —— **「数据有变化」不算数**，
+          必须是静置基线稳定、拿起时 peak 明显偏离。若 peak ≈ mean 且
+          spread ≈ 0，说明数据被钉死了，那不是静止，那是没通。
+
+          会阻塞开机，仅诊断用。默认关闭，需要时只改本地 sdkconfig
+          （已 gitignore），不要写进 sdkconfig.defaults。
+
     config PAPILLON_NEST_PA_GPIO
         int "Speaker amplifier (APA2068A) enable GPIO"
         default -1
@@ -131,5 +189,83 @@ menu "Papillon Nest Configuration"
 
           注意：此项**不是**产品音量默认值，也不影响 I2S 引脚分配
           （BCK=IO48 / WS=IO38 / DOUT=IO47 见 AGENTS.md §1.1）。
+
+    # ---------------------------------------------------------------- OTA (M3)
+    #
+    # 控制面走 BLE（0x16 读版本 / 0x15 写 0x04 触发），数据面走 HTTPS 拉取。
+    # 原「BLE 直传」路径仍在（nest_ota.c），但已降级为调试兜底：2.98 MB 经
+    # MTU 247 的 BLE 要 12,530 包，按小程序实测 3–10 KB/s 需要 5–10 分钟，而
+    # 配网窗口只有 180 s（nest_radio_coex.c 的 NEST_COEX_PROVISION_TIMEOUT_MS）。
+    # 详见 docs/PLAN/OTA_固件空中升级_技术开发方案_2026-10-17.md「D1 决策记录」。
+
+    config PAPILLON_NEST_OTA_MANIFEST_URL
+        string "OTA release manifest URL"
+        default ""
+        help
+          发布清单（JSON，约 300 B）的 HTTPS 地址。镜像名是相对路径时，按
+          清单 URL 的最后一个 '/' 拼成绝对地址。清单格式：
+
+            {"version":"1.1.0","image":"papillon_nest-1.1.0.bin",
+             "size":2982256,"sha256":"<64 hex>","sig":"<ECDSA P-256 DER>"}
+
+          `sig` 覆盖 `sha256` 原文（不是 json、不是 bin），与现有
+          scripts/sign_ota.py 的口径完全一致；hex 与 base64 都接受。
+          `size` 缺省时只跳过体积交叉校验，摘要与签名仍必须通过。
+
+          留空（默认）= **整条 Wi-Fi 数据面关闭**。此时 0x15 的 0x04
+          START_WIFI_PULL 会回错误码 9（不是静默失败），设备只保留 BLE
+          直传的调试兜底能力。
+
+          配了 https:// 就会用下面选择的 TLS 模式校验证书；这里不允许填
+          http://（CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP 保持 n）。
+
+    config PAPILLON_NEST_OTA_HTTP_TIMEOUT_MS
+        int "OTA HTTP timeout in milliseconds"
+        default 30000
+        range 5000 180000
+        help
+          清单请求与镜像下载的单次 HTTP 超时。镜像 2.84 MiB、Wi-Fi 实测
+          15–30 s，30 s 是留了余量的默认值；弱网现场可按需放大，但注意
+          esp_https_ota 是把整体耗时摊在多次 read 上，不是总时长上限。
+
+    menu "OTA transport security"
+
+        choice PAPILLON_NEST_OTA_TLS_MODE
+            prompt "OTA server certificate verification"
+            default PAPILLON_NEST_OTA_TLS_BUNDLE
+            help
+              下载固件那条 HTTPS 连接如何验证服务器身份。两个都不选（或选
+              INSECURE）等于让同网段任何人顶替 DNS 供货——不许出厂。
+
+            config PAPILLON_NEST_OTA_TLS_BUNDLE
+                bool "Verify against the ESP certificate bundle"
+                help
+                  用 esp_crt_bundle_attach()，随固件打包公共 CA 集合，不需要
+                  单独放证书文件。生产默认。
+
+            config PAPILLON_NEST_OTA_TLS_INSECURE
+                bool "Do not verify (bench debugging only — 生产禁用)"
+                help
+                  保留 TLS 加密但不校验服务器身份。**生产禁用**：这只适用于
+                  台架上用自签证书跑通链路。开了它，摘要与 ECDSA 验签仍在
+                  （坏镜像装不进去），但清单本身可被中间人替换，等于把
+                  「升不升级」的决定权交给了网络上的任何人。
+        endchoice
+
+    endmenu
+
+    config PAPILLON_NEST_OTA_BENCH_AUTOSTART
+        bool "BENCH ONLY: auto-start Wi-Fi OTA shortly after boot"
+        default n
+        help
+          台架专用。上电后等待若干秒，若 manifest URL 已配置且 Wi-Fi 已连上，
+          就直接触发一次 Wi-Fi OTA（与小程序写 0x04 走完全相同的路径：
+          同一个 pending 标志、同一套内存预检、同一个任务栈、同一套错误码），
+          用于在没有 BLE 中央设备（没有手机）的情况下验证
+          下载 → 摘要 → 验签 → 写分区 → 重启 → 版本号变化 这条链。
+
+          生产必须为 n。为 n 时相关代码整段被编译掉，不占 flash；
+          为 y 时串口会出现 BENCH AUTOSTART 告警，出厂固件的串口里
+          出现这条字样即说明这一项被误开。
 
 endmenu

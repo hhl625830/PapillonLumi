@@ -80,6 +80,30 @@ esp_err_t nest_wifi_forget(void);
 
 esp_err_t nest_wifi_disconnect(void);
 
+/* Suspend / resume the Wi-Fi driver - the pair that exists so the audio scope
+ * can reclaim the ~56 KB esp_wifi_init/start allocated (T03A §6.2).
+ *
+ * Pairing is the contract, not a detail: stop() without a matching start()
+ * leaves the driver down for good, and the damage is silent - provisioning
+ * "succeeds" but never associates, the 24 h NTP window never fires again, and
+ * ESP-NOW stays dead because it needs the radio started
+ * (main/nest_espnow.c:86). Only a reboot brings it back.
+ *
+ * nest_wifi_suspend()/resume() are the ONLY way to move the driver in and out
+ * of that state; every other module calls these rather than esp_wifi_stop()
+ * so that s_wifi_started cannot drift away from what the driver is actually
+ * doing. Failures are reported, never fatal: a missing radio is a degraded
+ * device, not a broken one (AGENTS.md §6.3). */
+esp_err_t nest_wifi_suspend(void);
+esp_err_t nest_wifi_resume(void);
+
+/* True while the driver is down because *we* stopped it and it has not been
+ * brought back - i.e. while a nest_wifi_resume() is owed. False both when the
+ * radio is up and before nest_wifi_init() has ever succeeded: "never started"
+ * is not the same thing as "suspended", and callers must not try to resume
+ * out of the former. */
+bool nest_wifi_is_suspended(void);
+
 /* Blocking scan (~1.5 s). Results are RSSI-sorted, deduplicated. */
 esp_err_t nest_wifi_scan(nest_wifi_ap_t *aps, uint8_t max, uint8_t *count);
 

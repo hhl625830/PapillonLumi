@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -19,6 +20,64 @@ extern "C" {
  *   9f7d0011  write / write-no-rsp   [total_len]SSID\0PASSWORD, chunked
  *   9f7d0012  notify + read          4 bytes: state, flags, rssi, reject
  *   9f7d0013  read                   current SSID (UTF-8, may be empty)
+ *   9f7d0016  read                   FIRMWARE_INFO "version|build_date|sha256"
+ *                                     ('|' separated, no newline; the digest is
+ *                                      the first 16 BYTES of app_elf_sha256 as
+ *                                      32 hex CHARACTERS - not 16)
+ *                                     (v1: lets the mini program read the running
+ *                                      firmware version for OTA upgrade decisions)
+ *   9f7d0014  write / write-no-rsp   FIRMWARE_DATA (M2 OTA): chunked image
+ *                                     [offset:u32 LE][len:u16 LE][payload:len]
+ *                                     offsets explicit => out-of-order + resume OK
+ *   9f7d0015  write + read + notify  FIRMWARE_CTRL (M2 OTA):
+ *             WRITE command byte first:
+ *               0x01 START  [total:u32 LE][version:NUL-term ASCII, max 31]
+ *                          [sha256:32][sig_len:u16 LE][sig:sig_len]
+ *                          (BLE direct push - debug fallback since D1)
+ *               0x02 COMMIT          (verify + set boot partition, then restart)
+ *               0x03 ABORT
+ *               0x04 START_WIFI_PULL [mode:u8, optional and ignored]
+ *                          (product path since D1: no payload, the image is
+ *                           fetched over HTTPS by nest_ota_http; answered on the
+ *                           status channel, and by ATT error when the build has
+ *                           no manifest URL)
+ *             READ / notify status packet (11 bytes):
+ *               [state:1][progress%:1][received:4 LE][total:4 LE][error:1]
+ *               state: 0 idle 1 receiving 2 verifying 3 committed 4 failed 5 aborted
+ *                      On the 0x04 path `state` stays 0 (idle) for the whole
+ *                      download: nest_ota_http does not drive the session state
+ *                      machine, so the phone keys its phases off `error` plus
+ *                      its own deadline. progress% / received / total ARE live
+ *                      on that path (published every 256 KB or 2 points).
+ *               error: 0 none, 1 too_big, 2 rollback, 3 sig, 4 bounds,
+ *                      5 state, 6 hash, 7 ota, 8 nvs, 9 wifi-ota disabled in
+ *                      this build (not retryable), 10 wifi-ota not associated
+ *                      (retryable; remedy: finish provisioning), 12 wifi-ota
+ *                      out of internal RAM (retryable; remedy: reboot then
+ *                      retry), 11 wifi-ota failed (manifest / digest /
+ *                      signature / flash - do not retry blindly),
+ *                      13 CTRL write refused (provisioning window closed).
+ *                      13 is set before the command byte is read, so it
+ *                      deliberately replaces a 9/11/12 from an earlier attempt:
+ *                      it answers "why did this one not start". READ of 0x15 is
+ *                      NOT window-gated, which is what lets the phone read this
+ *                      byte after a refused write.
+ *                      (see nest_ota_errcode_t)
+ *
+ * All OTA writes (0x14 / 0x15) are accepted ONLY while a provisioning window is
+ * open (s_mode == true) - FR9 / hallway-attack mitigation. The phone reads
+ * 9f7d0016 to decide whether an upgrade is even offered.
+ *
+ * Data plane (D1, 2026-10-17): the image is pulled over Wi-Fi/HTTPS, not pushed
+ * over BLE. 2.98 MB at MTU 247 is 12,530 packets, i.e. 16.2 KB/s sustained to
+ * fit the 180 s window, against 3-10 KB/s measured from the mini program. 0x14
+ * / 0x01 remain as an offline-debug fallback, not as a supported product path.
+ *
+ * Firmware signature (D2 stage-1): the image SHA-256 is signed with our ECDSA
+ * P-256 private key (scripts/ota_signing_key.pem, TEST KEY) and verified on-device
+ * against the embedded public key (main/nest_ota_pubkey.h) before COMMIT. Soft
+ * anti-rollback rejects versions below PROJECT_VER. See
+ * docs/PLAN/OTA_固件空中升级_技术开发方案_2026-10-17.md (M2).
  *
  * The 4th byte of 9f7d0012 used to be a reserved 0. It now carries the reason
  * the last credential blob was refused, because except for it the phone cannot
@@ -37,9 +96,12 @@ extern "C" {
  *
  * Why a separate service instead of reusing the butterfly's 9f7d0001: once
  * connected the mini program has to do something completely different here -
- * no 20-byte butterfly status packet, no sensor gauges, no OTA, no version
- * comparison. Sharing the service would force a pile of "meaningless in nest
- * mode" special cases into the mini program.
+ * no 20-byte butterfly status packet, no sensor gauges, no OTA *data path* in
+ * this module, no live version *comparison*. (The running version IS exposed
+ * read-only on 9f7d0016 so the phone can decide whether to push an upgrade;
+ * the upgrade *transfer* itself is intentionally a separate concern - see
+ * docs/PLAN/OTA_*.md.) Sharing the service would force a pile of "meaningless
+ * in nest mode" special cases into the mini program.
  *
  * Semantics differ too, and that is the point: the butterfly's provisioning is
  * a *drop-off* (credentials are parked in RAM, the OTA task picks them up), the
@@ -76,8 +138,8 @@ esp_err_t nest_wifi_prov_ble_register(void);
 void nest_wifi_prov_set_mode(bool enabled);
 
 /* True once the BLE provisioning service was registered into NimBLE and can be
- * offered as the primary phone channel. False means the UI should fall back to
- * the SoftAP channel if that one is available. */
+ * offered to the mini program. This is the ONLY provisioning channel: false
+ * means provisioning is unavailable, full stop - there is no fallback. */
 bool nest_wifi_prov_ble_available(void);
 
 /* Close this channel's advertising window. Called by the single consumer of
@@ -88,11 +150,10 @@ void nest_wifi_prov_ble_stop_window(void);
  * "PAPILLON-NEST-A1B2C3". Read-only; empty until nest_wifi_prov_ble_register()
  * has run (it builds the string from the MAC).
  *
- * Exported rather than duplicated because the phone channel must offer the same
- * name this one advertises - two independent MAC reads would sooner or later
+ * Exported rather than duplicated because the panel must show the same name
+ * this one advertises - two independent MAC reads would sooner or later
  * produce two different names for one device, which is exactly the thing a user
- * staring at "networks to join" cannot debug. This is a read-only query; no
- * SoftAP knowledge lives in this file. */
+ * staring at "which one is mine" cannot debug. This is a read-only query. */
 const char *nest_wifi_prov_device_name(void);
 
 /* Drain the provisioning state machine. Call from the app main loop.
@@ -108,6 +169,28 @@ const char *nest_wifi_prov_device_name(void);
  * the module lock is held - otherwise the host task (host lock -> module lock)
  * and the app task (module lock -> host lock) would deadlock. */
 void nest_wifi_prov_poll(void);
+
+/* Take the "a join was just started with this network name" edge, if one is
+ * pending; false when there is none. Writes at most `out_size` bytes (NUL
+ * included), so a short buffer yields a truncated name rather than an overflow.
+ *
+ * Why an edge and not a callback: this module is L0 and must not include any L3
+ * header, so it cannot call the panel itself - it publishes the fact once and
+ * leaves the acting to the layer that drives the poll (app_main, L4), which
+ * hands it to nest_wifi_ui_adopt_pending_connect(). Same shape as
+ * nest_radio_coex_take_provision_timeout(). */
+bool nest_wifi_prov_take_pending_connect(char *ssid_out, size_t out_size);
+
+/* Raise the same Wi-Fi-OTA request a 0x04 CTRL write raises: clear the previous
+ * attempt's error code and byte counters, then let the poll create the download
+ * task. Returns false if a download is already running (not an error).
+ *
+ * Exported for the bench-only autostart hook (CONFIG_PAPILLON_NEST_OTA_BENCH_
+ * AUTOSTART). Anything else should use 0x04, and the hook deliberately calls
+ * this rather than nest_ota_http_start() so that what gets measured on the
+ * bench is the shipped flow - 0x04's preflight gate, stack size and errcode
+ * semantics included - and not a shortcut that skips them. */
+bool nest_wifi_prov_request_wifi_ota(void);
 
 #ifdef __cplusplus
 }

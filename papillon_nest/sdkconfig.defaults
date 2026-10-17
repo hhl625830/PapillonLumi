@@ -3,6 +3,14 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
+# OTA（M3b）：mbedTLS 的 SSL 缓冲放 PSRAM，不放内部 RAM。
+# 原因：内部 DRAM 稳态 max_blk 只有 11,776 B，而 CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN
+# 是 16384 —— 一次要一块 16.4 KB 的连续内部 RAM 才做得了 TLS 握手，装不下。
+# PSRAM 空闲 8.37 MB，而 TLS 缓冲从不需要 DMA，放 PSRAM 没有副作用（证书链、
+# 签名验签都只是 CPU 读写）。内部 RAM 因此只承担任务栈与 http 客户端结构。
+# 依赖：SPIRAM_USE_MALLOC=y（IDF 默认值，本板 sdkconfig 已确认）。改这一项必须
+# 同时改工作树里的 sdkconfig，否则旧值会静默赢过 defaults。
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
@@ -62,17 +70,20 @@ CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_USE_FONT_COMPRESSED=y
 CONFIG_LV_BUILD_EXAMPLES=n
 CONFIG_LV_USE_DEMO_WIDGETS=n
-# Music player page reuses the LVGL music demo assets and spectrum tables.
-CONFIG_LV_USE_DEMO_MUSIC=y
+# Music page draws its own ring/disc/controls procedurally from real playback
+# energy (nest_player_get_music_energy); the LVGL music demo assets and
+# pre-baked spectrum tables are no longer linked, saving ~170 KB of flash.
+CONFIG_LV_USE_DEMO_MUSIC=n
 CONFIG_FATFS_LFN_HEAP=y
 
-# T08-C · internal DRAM budget for the SoftAP channel.
+# Internal DRAM budget.
 #
 # Measured on the board, before this line: internal DRAM settles at ~10.7 KB free
 # with a largest free block of only ~5 KB, while 8 MB of PSRAM sits unused.
-# Bringing the SoftAP up in that state panics inside the Wi-Fi driver
-# (ieee80211_hostap_attach -> LoadProhibited) on most boots and returns
-# ESP_ERR_HTTPD_TASK on the rest.
+# The tight budget is what made the Wi-Fi driver panic back when a SoftAP had to
+# be brought up (ieee80211_hostap_attach -> LoadProhibited); that channel is gone
+# since 2026-10-16, but the budget itself is still the binding constraint for the
+# MP3 decoder and the microphone, so the measurement is kept.
 #
 # Tried first because it is the targeted version: move the Wi-Fi and LWIP buffers
 # into PSRAM. Measured: NO CHANGE AT ALL - heap[peripherals] stays at
@@ -108,36 +119,16 @@ CONFIG_FATFS_LFN_HEAP=y
 # unaffected by this knob.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 
-# T08-C · internal DRAM reclaimed for the SoftAP bring-up.
-#
-# With the shipped values the board settles at internal=10747 / max_blk=4864..6656
-# and ieee80211_hostap_attach() NULL-derefs inside the Wi-Fi driver (it wants a
-# contiguous block that is NOT available). These four give the largest single
-# contiguous block back:
+# Internal DRAM headroom: these four give back the largest single contiguous
+# block:
 #   - 4 fewer static RX buffers (1600 B each)          -> ~6.4 KB
 #   - 8 fewer dynamic RX buffers                       -> frees the pool headroom
 #   - 16 fewer management short buffers                -> ~1 KB
 #
-# NOT attempted, on purpose: CONFIG_ESP_WIFI_SOFTAP_BEACON_MAX_LEN has
-# `range 752 1256` in components/esp_wifi/Kconfig:242, so the 192 that the
-# driver's own fallback prints ("m f beacon l=192") cannot be requested - Kconfig
-# silently clamps it back to 752. The SoftAP beacon buffer therefore always
-# costs 752 B and cannot be bought down.
-#
 # The cost is Wi-Fi RX depth. This product associates to fetch NTP once every
-# 24 h and to serve a provisioning phone - it has no throughput workload to
-# protect, so depth is the right thing to spend.
+# 24 h and nothing else - it has no throughput workload to protect, so depth is
+# the right thing to spend, and the headroom goes to libhelix and the I2S DMA
+# descriptors (both measured to fail without it).
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
 CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
-
-# T08-C "手机配网" (SoftAP).
-#
-# protocomm security version 0/1 STOP defaulting to y in IDF 6.0 (see the
-# release-6.0 provisioning migration guide). This channel deliberately runs with
-# NO proof of possession - the product ruling rejects a PIN because reading one
-# out would require a numeric pad on a 360 px round screen, i.e. reinstating the
-# full-screen overlay this batch deleted. So V0 has to be asked for explicitly;
-# without this line network_prov_mgr_start_provisioning() fails at runtime with
-# ESP_ERR_NOT_SUPPORTED and the button silently does nothing.
-CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_0=y

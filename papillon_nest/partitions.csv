@@ -1,5 +1,15 @@
-# Name,   Type, SubType, Offset,   Size, Flags
-# Keep the single app layout, but use the available 16 MB flash for future UI assets.
-nvs,      data, nvs,     ,         0x6000,
-phy_init, data, phy,     ,         0x1000,
-factory,  app,  factory, 0x10000,  0xF00000,
+# Name,      Type, SubType,  Offset,   Size,     Flags
+# OTA layout (reserve-only this version): nvs_key + otadata + ota_0/ota_1 added.
+# App slot = 0x480000 (4.5 MB) >= 2,964,432 B firmware + ~59% margin (requirement: >= 50%).
+# No factory partition: initial `idf.py flash` burns to ota_0; bootloader boots ota_0 on empty otadata
+#   (bootloader_utility.c:415 "No factory image, trying OTA 0").
+# nvs_key present with `encrypted` flag but NVS encryption NOT enabled in sdkconfig this version.
+# otadata present but OTA transport NOT implemented this version (no OTA server, no efuse burns).
+# ERASE=1 full reflash REQUIRED: partition map changed; old factory data is not compatible.
+# Backup of pre-change on-board image: release/papillon_nest_onboard_2026-10-17_a81e774.bin
+nvs,         data, nvs,      0x9000,   0x6000,
+nvs_key,     data, nvs_keys, 0xf000,   0x1000,   encrypted
+otadata,     data, ota,      0x10000,  0x2000,
+phy_init,    data, phy,      0x12000,  0x1000,
+ota_0,       app,  ota_0,    0x20000,  0x480000,
+ota_1,       app,  ota_1,    ,         0x480000,
