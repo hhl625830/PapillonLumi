@@ -1095,6 +1095,15 @@ static void hub_tilt_timer_cb(lv_timer_t *timer)
 
 static void update_planet_selection(void)
 {
+    /* Cache: the 500 ms timer used to rewrite all nine planets' transform /
+     * alpha / label styles every tick even when the selected effect had not
+     * changed (P1-2). Skip the whole loop when effect_index is unchanged. */
+    static int s_last_effect_index = -1;
+    if (s_ui.effect_index == s_last_effect_index) {
+        return;
+    }
+    s_last_effect_index = s_ui.effect_index;
+
     for (uint8_t i = 0; i < NEST_UI_COUNT_OF(s_ui.planet_images); ++i) {
         int32_t zoom = s_planet_base_zooms[i];
         if (i == s_ui.effect_index) {
@@ -1120,6 +1129,24 @@ static void update_effect_page(void)
 
 static void update_color_page(void)
 {
+    /* Cache: the 500 ms page timer used to recompute the palette and rewrite
+     * its styles/labels every tick even when hue/brightness had not moved
+     * (P1-1). Skip the whole redraw when nothing changed. */
+    static bool     s_color_inited = false;
+    static uint16_t s_last_hue = 0;
+    static float    s_last_bright_angle = 0.0f;
+    static uint8_t  s_last_brightness = 0;
+    if (s_color_inited &&
+        (uint16_t)s_ui.hue == s_last_hue &&
+        s_ui.bright_angle == s_last_bright_angle &&
+        s_light_brightness == s_last_brightness) {
+        return;
+    }
+    s_color_inited = true;
+    s_last_hue = (uint16_t)s_ui.hue;
+    s_last_bright_angle = s_ui.bright_angle;
+    s_last_brightness = s_light_brightness;
+
     uint8_t r, g, b;
     hsv_to_rgb(s_ui.hue, NEST_UI_PALETTE_SAT, 1.0f, &r, &g, &b);
     if (s_ui.color_core) {
@@ -1171,9 +1198,24 @@ static void sync_brightness_from_device_locked(void);
 static void page_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
-    update_clock_page();
-    update_effect_page();
-    update_color_page();
+    /* Only refresh the page that is actually on screen. The 500 ms tick used
+     * to repaint the clock, the COSMOS effect planets and the colour overlay
+     * on EVERY world, so a steady music or screensaver page kept churning
+     * objects it could not even see (P1-3). The clock only matters on TIME;
+     * the planets only on COSMOS; the palette only while its overlay is open. */
+    switch (s_ui.page) {
+    case NEST_PAGE_TIME:
+        update_clock_page();
+        break;
+    case NEST_PAGE_COSMOS:
+        update_effect_page();
+        break;
+    default:
+        break;
+    }
+    if (nest_ui_color_overlay_visible()) {
+        update_color_page();
+    }
     /* Pull, never pushed: this is where the device store reaches the screen. */
     sync_brightness_from_device_locked();
 }

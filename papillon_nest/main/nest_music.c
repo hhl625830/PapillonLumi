@@ -58,6 +58,11 @@ static const char *TAG = "nest_music";
 #define NEST_MUSIC_GLOW_MAX_PX 20
 #define NEST_MUSIC_GLOW_MAX_OPA 150
 
+/* The halo is drawn on its own, smaller object so the 30 fps viz tick only
+ * ever invalidates this ~240x240 region instead of the whole 360x360 screen
+ * (P0 perf fix). Box = disc radius + max glow reach, centred on the disc. */
+#define NEST_MUSIC_GLOW_BOX_R (NEST_MUSIC_DISC_R + NEST_MUSIC_GLOW_MAX_PX)
+
 /* Text / slider / controls. Every row was checked against the round panel
  * (distance from (180,180) <= 180): slider ends at (50,301) -> 178, time
  * labels at (70,320)/(290,320) -> 178, control bottom corners -> <=180. */
@@ -94,7 +99,8 @@ static const char *TAG = "nest_music";
 #define NEST_MUSIC_VIZ_PERIOD_MS 33
 
 typedef struct {
-    lv_obj_t *canvas; /* single full-screen canvas: halo + disc + controls */
+    lv_obj_t *canvas;     /* static layer: disc + deco rings + controls */
+    lv_obj_t *glow_canvas; /* dynamic layer: breathing halo only (below canvas) */
     lv_obj_t *title;
     lv_obj_t *artist;
     lv_obj_t *slider;
@@ -340,7 +346,7 @@ static void canvas_draw_event_cb(lv_event_t *e)
     lv_event_code_t code = lv_event_get_code(e);
 
     if (code == LV_EVENT_REFR_EXT_DRAW_SIZE) {
-        lv_event_set_ext_draw_size(e, NEST_LCD_V_RES);
+        lv_event_set_ext_draw_size(e, 0);
     } else if (code == LV_EVENT_COVER_CHECK) {
         lv_event_set_cover_res(e, LV_COVER_RES_NOT_COVER);
     } else if (code == LV_EVENT_DRAW_MAIN_BEGIN) {
@@ -352,21 +358,10 @@ static void canvas_draw_event_cb(lv_event_t *e)
             return;
         }
 
-        lv_point_t center;
-        lv_area_t obj_coords;
-        lv_obj_get_coords(obj, &obj_coords);
-        center.x = obj_coords.x1 + lv_obj_get_width(obj) / 2;
-        center.y = obj_coords.y1 + lv_obj_get_height(obj) / 2;
-
         /* Disc sits at a fixed screen position, not the canvas centre. */
         lv_point_t disc_c = {NEST_MUSIC_DISC_CX, NEST_MUSIC_DISC_CY};
 
-        /* 1) breathing halo (behind the disc). */
-        uint32_t reach = (s_music.glow * NEST_MUSIC_GLOW_MAX_PX) / 255;
-        lv_opa_t glow_opa = (lv_opa_t)((s_music.glow * NEST_MUSIC_GLOW_MAX_OPA) / 255);
-        draw_glow(layer, disc_c, NEST_MUSIC_DISC_R, reach, glow_opa);
-
-        /* 1.5) ambient rings around the disc (NetEase look). */
+        /* 1) ambient rings around the disc (NetEase look). */
         draw_deco_rings(layer, disc_c);
 
         /* 2) disc. */
@@ -374,8 +369,37 @@ static void canvas_draw_event_cb(lv_event_t *e)
 
         /* 3) controls (only when playback is actually possible). */
         if (s_music.player_available) {
-            draw_controls(layer, center);
+            draw_controls(layer, disc_c);
         }
+    }
+}
+
+/* The breathing halo lives on a smaller object BELOW the disc canvas. The disc
+ * never touches it (the disc is opaque and covers the inner part), so only this
+ * ~240x240 region is invalidated at 30 fps - not the whole 360x360 screen. */
+static void glow_draw_event_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if (code == LV_EVENT_REFR_EXT_DRAW_SIZE) {
+        lv_event_set_ext_draw_size(e, 0);
+    } else if (code == LV_EVENT_COVER_CHECK) {
+        lv_event_set_cover_res(e, LV_COVER_RES_NOT_COVER);
+    } else if (code == LV_EVENT_DRAW_MAIN_BEGIN) {
+        lv_obj_t *obj = lv_event_get_target(e);
+        lv_layer_t *layer = lv_event_get_layer(e);
+
+        lv_opa_t opa = lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN);
+        if (opa < LV_OPA_MIN) {
+            return;
+        }
+
+        /* The halo is always centred on the disc; in this object's local
+         * coordinates that is simply the box centre. */
+        lv_point_t c = {NEST_MUSIC_GLOW_BOX_R, NEST_MUSIC_GLOW_BOX_R};
+        uint32_t reach = (s_music.glow * NEST_MUSIC_GLOW_MAX_PX) / 255;
+        lv_opa_t glow_opa = (lv_opa_t)((s_music.glow * NEST_MUSIC_GLOW_MAX_OPA) / 255);
+        draw_glow(layer, c, NEST_MUSIC_DISC_R, reach, glow_opa);
     }
 }
 
@@ -396,7 +420,17 @@ static void viz_timer_cb(lv_timer_t *t)
         s_music.glow -= (s_music.glow - energy) >> 3;
     }
 
-    lv_obj_invalidate(s_music.canvas);
+    /* Dirty-check: the halo is the only thing the 30 fps tick animates. When
+     * the smoothed value has not crossed a step (a steady track, or a paused /
+     * idle page where it has decayed to rest) skip the redraw entirely instead
+     * of invalidating the screen ~30 times a second for a pixel-identical
+     * frame. This is the single biggest redraw-bandwidth saving on MUSIC. */
+    static uint32_t s_last_drawn = 0xFFFFu;
+    if (s_music.glow == s_last_drawn) {
+        return;
+    }
+    s_last_drawn = s_music.glow;
+    lv_obj_invalidate(s_music.glow_canvas);
 }
 
 static void ui_timer_cb(lv_timer_t *t)
@@ -504,7 +538,8 @@ void nest_music_create(lv_obj_t *parent)
     s_music.player_available = false;
     s_music.glow = 0;
 
-    /* Full-screen canvas: halo + disc + controls are all drawn here. */
+    /* Full-screen canvas: disc + deco rings + controls (the STATIC layer).
+     * It only redraws when play/pause/track/availability changes. */
     s_music.canvas = lv_obj_create(parent);
     lv_obj_remove_style_all(s_music.canvas);
     lv_obj_set_pos(s_music.canvas, 0, 0);
@@ -512,6 +547,20 @@ void nest_music_create(lv_obj_t *parent)
     lv_obj_remove_flag(s_music.canvas, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_music.canvas, canvas_draw_event_cb, LV_EVENT_ALL, NULL);
     lv_obj_refresh_ext_draw_size(s_music.canvas);
+
+    /* Breathing halo on its own smaller object, created BEFORE the disc canvas
+     * so it sits underneath it. The 30 fps viz tick invalidates only this
+     * ~240x240 region (see viz_timer_cb), not the whole screen. */
+    s_music.glow_canvas = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_music.glow_canvas);
+    lv_obj_set_pos(s_music.glow_canvas,
+                   NEST_MUSIC_DISC_CX - NEST_MUSIC_GLOW_BOX_R,
+                   NEST_MUSIC_DISC_CY - NEST_MUSIC_GLOW_BOX_R);
+    lv_obj_set_size(s_music.glow_canvas, NEST_MUSIC_GLOW_BOX_R * 2,
+                    NEST_MUSIC_GLOW_BOX_R * 2);
+    lv_obj_remove_flag(s_music.glow_canvas, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_music.glow_canvas, glow_draw_event_cb, LV_EVENT_ALL, NULL);
+    lv_obj_refresh_ext_draw_size(s_music.glow_canvas);
 
     s_music.title = lv_label_create(parent);
     lv_obj_set_style_text_font(s_music.title, &lv_font_montserrat_14, 0);
