@@ -62,6 +62,34 @@ page {
   --state-offline: var(--ink-48);
   --state-error: var(--color-vermilion);
 
+  /* 场景强调色（2026-10-17，V2 迁移方案 A 收编）：回收 index.wxss 等处的品牌强调色，
+     精确捕获现有色值，零视觉变化。与上方极简中性色（moss/ochre/vermilion）并存：
+     中性色承载语义（激活/成功=moss、警示=vermilion），强调色承载「光 / 品牌」场景。 */
+  --accent-coral: #ff6b7a;
+  --accent-coral-soft: #ffb5be;
+  --accent-coral-bright: #ff8a7a;
+  --accent-coral-deep: #ff3863;
+  --accent-cyan: #2dcdb5;
+  --accent-blue: #4c9aff;
+  --accent-purple: #a878ff;
+  --accent-moss-deep: #127464;
+  --accent-green-bright: #38d66b;
+  /* 同一组色的 RGB 通道拆分量（供 rgba(...,α) 渐变 / 投影复用） */
+  --accent-coral-rgb: 255, 107, 122;
+  --accent-cyan-rgb: 45, 205, 181;
+  --accent-gold-rgb: 255, 154, 90;
+  --accent-purple-rgb: 168, 120, 255;
+  --accent-amber-rgb: 255, 179, 128;
+  --accent-blue-rgb: 76, 154, 255;
+  /* 墨色阴影基底（rgb 23,32,51 ≈ --color-ink）与深底浅字（rgb 232,238,255） */
+  --ink-shadow-rgb: 23, 32, 51;
+  --ink-shadow-deep-rgb: 16, 24, 32;
+  --paper-on-dark-rgb: 232, 238, 255;
+  /* 深底上的「次级灰蓝」（= SVG 图标描边 #c7cde2）与暖光芯（= --glow-core #FCEFD2）
+     的 RGB 拆分：03 章日出卡多处按透明度复用，必须与原字面值逐通道一致。 */
+  --paper-on-dark-dim-rgb: 199, 205, 226;
+  --glow-core-rgb: 252, 239, 210;
+
   /* 字体栈 */
   --font-serif-display: "Playfair Display", "Cormorant Garamond", Georgia, serif;
   --font-serif-text: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;

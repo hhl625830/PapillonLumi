@@ -131,7 +131,7 @@ module.exports = {
       busy: true,
       // 扫描结果就地展开在按钮下方，不再需要滚到 DEVICE 章节去看列表
       scanListVisible: true,
-      scanButtonText: '正在扫描...'
+      scanButtonText: '正在扫描…'
     })
 
     this.ensurePrivacyAuthorized(granted => {
@@ -575,7 +575,7 @@ module.exports = {
         })
         this.addLog('状态通知已开启')
         // 蝴蝶接入即自动确保当日同区域日出日落已就绪，并把时间下发给这只蝴蝶
-        // （命中缓存只读、未命中才请求云函数）。
+        // （命中缓存只读、未命中才本地计算）。
         this.ensureSunTimesOnConnect(deviceId)
         // iOS 微信 BLE 兼容：订阅后先 read 一次特征值，强制 CCCD 写入确认，
         // 避免连续订阅时第一个 notify 通道静默失效（ACK 正常但 STATUS 收不到）。

@@ -43,7 +43,7 @@
 
       <view wx:if="{{listing}}" class="scan-panel">
         <view class="scan-panel-head">
-          <text class="scan-panel-title">{{scanning ? '正在寻找' : '发现'}} {{devices.length}} 台</text>
+          <text class="scan-panel-title">{{scanning ? '正在扫描，已发现' : '发现'}} {{devices.length}} 台</text>
         </view>
         <view wx:if="{{devices.length}}" class="scan-list">
           <view wx:for="{{devices}}" wx:key="deviceId" class="scan-item" data-device-id="{{item.deviceId}}" bindtap="connectDevice">

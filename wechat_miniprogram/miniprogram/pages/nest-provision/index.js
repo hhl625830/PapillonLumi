@@ -354,7 +354,7 @@ Page({
       connecting: false,
       listing: true,
       devices: [],
-      emptyHint: '正在寻找附近的终端设备…',
+      emptyHint: '正在扫描附近的终端设备…',
       errorText: ''
     })
     // 上一轮的兜底定时器必须先清：devices 已清空，旧的「全扫描」退化和拉取
@@ -415,7 +415,7 @@ Page({
 
   startDiscovery(services) {
     const onSuccess = () => {
-      this.setData({ scanning: true, emptyHint: '正在寻找附近的终端设备…' })
+      this.setData({ scanning: true, emptyHint: '正在扫描附近的终端设备…' })
     }
     const onFail = err => {
       this.setData({
@@ -545,7 +545,7 @@ Page({
 
     this.setData({
       devices,
-      emptyHint: devices.length ? '' : '正在寻找附近的终端设备…'
+      emptyHint: devices.length ? '' : '正在扫描附近的终端设备…'
     })
   },
 

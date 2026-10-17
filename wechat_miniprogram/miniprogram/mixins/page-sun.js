@@ -10,18 +10,16 @@ const {
 } = require('../utils/numeric')
 const {
   SUN_DEFAULT_LOCATION,
-  SUN_RESOLVE_CITY,
   SUN_TICK_MS,
   SUN_TIMES_CACHE_KEY,
   addDaysToDateKey,
   buildSunViewState,
   computeDayLengthSeconds,
+  computeSunTimesLocal,
   createDefaultSunState,
-  fetchSunTimesViaCloud,
   formatDateKey,
   formatDayLength,
   formatTimeOfDay,
-  getCachedSunCity,
   getLocationAuthState,
   locationErrorText,
   parseSunIso,
@@ -31,13 +29,19 @@ const {
   readLastKnownSunTimes,
   requestFuzzyLocation,
   resolveSunFetchDateKey,
-  setCachedSunCity,
   sunFetchErrorText,
   writeCachedBookingTimes,
   writeCachedGeo,
   writeCachedSunTimes,
   writeLastKnownSunTimes
 } = require('../utils/sun-times')
+
+// 定位失败类别是否可在应用内经用户操作恢复：
+//   denied（被拒→去设置授权）/ system_denied（系统 GPS 关→开启后重试）/ 未询问（点击即授权）可恢复；
+//   not_opened / undeclared / unsupported / bad_coord / 其它 在应用内重试无效，只作说明，不应给「点击重试」。
+function isGeoRecoverable(reason) {
+  return reason === 'denied' || reason === 'system_denied' || !reason
+}
 
 module.exports = {
   // 日出日落视图记忆化：buildSunViewState 含日期运算，稳态（canControl 未变）下不重算，
@@ -75,6 +79,10 @@ module.exports = {
     }
     const next = this.recomputeSunView(this.data.canControl)
     this.setData({ sun: next })
+    // 每分钟顺带刷一次月相（内部有节流签名，内容没变不推 setData）
+    if (typeof this.tickMoon === 'function') {
+      this.tickMoon()
+    }
   },
 
   syncSunCityName(locationName) {
@@ -89,7 +97,7 @@ module.exports = {
   // ---------------------------------------------------------------------------
   // 定位（模糊定位）→ 日出日落坐标（2026-09-14）
   //   之前坐标写死上海，全国用户都拿上海时间。现在改为：
-  //   用户手势（点扫描）内申请模糊定位 → 坐标落 storage（TTL 12h）→ 喂给云函数。
+  //   用户手势（点扫描）内申请模糊定位 → 坐标落 storage（TTL 12h）→ 喂给本地天文计算。
   //   失败三级降级：TTL 内缓存 → 忽略 TTL 的旧缓存 → 默认城市，并挂一行可点提示。
   // ---------------------------------------------------------------------------
   // 把坐标落到 _sunState 并同步视图。hintText 非空时显示提示行（定位不可用的解释）。
@@ -111,16 +119,33 @@ module.exports = {
       'sun.lng': state.lng,
       'sun.locateHintText': state.locateHintText
     })
+    // 月相卡的月出月落也吃同一份坐标。用 typeof 守卫而不是直接 import，
+    // 是为了让「日出日落」这条链路不依赖「月相」的存在 —— 月相模块可以整体摘掉而不牵动这里。
+    if (typeof this.applyMoonGeo === 'function') {
+      this.applyMoonGeo(lat, lng)
+    }
   },
 
   // 定位不可用时的降级：优先用旧缓存坐标（再差也比默认城市准），最后才退到默认城市。
-  fallbackSunGeo(reasonText) {
+  // reason 为失败类别（见 sun-times.classifyLocationError），用于决定提示行是否提供「点击重试」：
+  //   · denied / system_denied / 未询问(unasked) → 用户可经授权 / 开 GPS / 点击恢复，提示重试；
+  //   · not_opened / undeclared / unsupported / bad_coord / 其它 → 应用内重试无效，只作说明。
+  fallbackSunGeo(reason, reasonText) {
     const stale = readCachedGeo(true)
     const lat = stale ? stale.lat : SUN_DEFAULT_LOCATION.lat
     const lng = stale ? stale.lng : SUN_DEFAULT_LOCATION.lng
     const suffix = stale ? '沿用上次位置' : `当前按${SUN_DEFAULT_LOCATION.name}计算`
-    const hint = reasonText ? `${reasonText} · ${suffix} · 点击重试` : '点击获取所在位置，按当地计算日出日落'
+    let hint
+    if (reasonText) {
+      hint = isGeoRecoverable(reason)
+        ? `${reasonText} · ${suffix} · 点击重试`
+        : `${reasonText} · ${suffix}`
+    } else {
+      // 从未询问过：提示用户主动获取位置（点击即发起授权/定位）
+      hint = stale ? `点击刷新位置（${suffix}）` : '点击获取所在位置，按当地计算日出日落'
+    }
     this.applySunGeo(lat, lng, hint)
+    this._lastGeoReason = reason || ''
     if (reasonText) {
       this.addLog(`${reasonText}，${suffix}`)
     }
@@ -142,11 +167,11 @@ module.exports = {
       .then(state => {
         if (state === 'denied') {
           // 明确拒绝过：此时调用必然立刻失败，不浪费一次调用，交给提示行 + openSetting 恢复。
-          return this.fallbackSunGeo('未获得定位授权')
+          return this.fallbackSunGeo('denied', '未获得定位授权')
         }
         if (state === 'unasked' && !userTriggered) {
           // 合规：非用户手势内不弹授权框。先用降级坐标出数，提示行等用户来点。
-          return this.fallbackSunGeo('')
+          return this.fallbackSunGeo('', '')
         }
         return requestFuzzyLocation()
           .then(res => {
@@ -155,7 +180,7 @@ module.exports = {
             this.addLog(`已定位 ${res.lat.toFixed(2)}, ${res.lng.toFixed(2)}`)
             return true
           })
-          .catch(err => this.fallbackSunGeo(locationErrorText(err && err.reason, err && err.errMsg)))
+          .catch(err => this.fallbackSunGeo(err && err.reason, locationErrorText(err && err.reason, err && err.errMsg)))
       })
       .then(ok => {
         this._sunGeoPromise = null
@@ -169,12 +194,25 @@ module.exports = {
     if (this._sunGeoPromise) {
       return
     }
+    const reason = this._lastGeoReason
+    // 应用内重试无法恢复的情况（后台未开通 / 未声明 / 版本不支持 / 坐标无效）：
+    // 再请求一次只会立刻失败并回到同一行提示，徒增一次调用，直接说明即可。
+    if (reason && !isGeoRecoverable(reason)) {
+      wx.showToast({
+        title: (reason === 'not_opened' || reason === 'undeclared')
+          ? '定位功能需开发者后台开通'
+          : '当前设备暂不支持定位，已按所在城市估算',
+        icon: 'none',
+        duration: 1800
+      })
+      return
+    }
     const proceed = () => {
       this._sunView = null // 同上：避免记忆化的 sun 对象把提示行冲回旧值
       this.setData({ 'sun.locateHintText': '正在获取位置…' })
       this.resolveSunGeo(true).then(() => {
         if (this.data.connectedDeviceCount > 0) {
-          // 坐标可能变了 → 重取时间（内部按 0.25° 容差命中缓存则不会真请求云函数）
+          // 坐标可能变了 → 重取时间（内部按 0.25° 容差命中缓存则不会重算）
           this.fetchSunTimesNow({ silent: true, deviceId: this.data.activeDeviceId })
         } else {
           // 未连蝴蝶：只把提示行按新坐标刷新（此时没有时间可取）
@@ -202,10 +240,10 @@ module.exports = {
   },
 
   // 蝴蝶接入小程序时自动确保当日同区域日出日落已就绪：
-  // 未获取过（或仅占位）就取一次；命中区域缓存则只读缓存、不请求云函数。
+  // 未获取过（或仅占位）就算一次；命中区域缓存则只读缓存、不重算。
   // 「首只接入→拉取并缓存，后续同区域接入→读缓存」由 fetchSunTimesNow 内部的
   // readCachedSunTimes / writeCachedSunTimes（按 dateKey + 经纬度 0.25° 容差）保证。
-  // 已用云函数取到今日同区域时间则跳过，避免每次连接都刷日志。
+  // 已算出今日同区域时间则跳过，避免每次连接都刷日志。
   ensureSunTimesOnConnect(deviceId) {
     if (!this._sunState) {
       return
@@ -218,7 +256,7 @@ module.exports = {
       return
     }
     // 时刻还没就绪，但时钟不能等 —— 这一步是"每次连接都校准一次时钟"的真正落点：
-    // 定位可能被拒、云函数可能没部署、也可能没网，任何一步失败都不能让蝴蝶的
+    // 定位可能被拒（拿不到坐标就不能算），任何一步失败都不能让蝴蝶的
     // 软时钟停在出厂值，否则日出日落全部算错。
     // 但此刻还没收到过状态包，不知道固件协议版本，而「时刻省略」帧必须按版本
     // 门禁（见 canSendClockOnlyFrame）—— 所以先挂起，由 parseStatus 拿到版本后
@@ -247,8 +285,8 @@ module.exports = {
       return
     }
 
-    // 同一天 + 同一区域 → 直接用缓存，不再请求云函数（每天每区域只请求一次）。
-    // 这样一天之内连多少只蝴蝶都只有首次真正发请求，隔天 dateKey 变化自动失效重取。
+    // 同一天 + 同一区域 → 直接用缓存，不再重算（每天每区域只算一次）。
+    // 这样一天之内连多少只蝴蝶都只有首次真正计算，隔天 dateKey 变化自动失效重算。
     const cachedSun = readCachedSunTimes(dateKey, lat, lng)
     if (cachedSun) {
       this._sunState.fetching = false
@@ -273,79 +311,52 @@ module.exports = {
       return
     }
 
-    this._sunState.fetching = true
-    this._sunState.errorText = ''
-    this.setData({
-      'sun.fetching': true,
-      'sun.errorText': ''
-    })
-
-    // 城市名逆地址解析已降级为「备用」：日出日落时间直接按手机所在地的经纬度获取，
-    // 界面不再展示城市名，故默认不再调用高德/腾讯逆地址解析（省每日配额）。
-    const cachedCity = SUN_RESOLVE_CITY ? getCachedSunCity(lat, lng) : ''
-    const resolveCity = SUN_RESOLVE_CITY && !cachedCity
-    if (cachedCity) {
-      this._sunState.locationName = cachedCity
+    // ── 本地天文计算（2026-10-18 起不再走云函数）──────────────────────────
+    // 同步出数，没有网络、没有异步失败路径。唯一「算不出来」的情况是极昼/极夜
+    // （|cos H| > 1），中国纬度不会出现，但必须兜住不能让它变成未定义行为。
+    const computed = computeSunTimesLocal(dateKey, lat, lng)
+    if (!computed) {
+      this._sunState.fetching = false
+      this._sunState.errorText = sunFetchErrorText({ reason: 'polar' })
+      this.addLog(`本地计算日出日落失败：${this._sunState.errorText}（${dateKey}）`)
+      this.setData({
+        sun: this.recomputeSunView(this.data.canControl, { ...this._sunState, fetching: false })
+      })
+      if (!options.silent) {
+        wx.showToast({ title: this._sunState.errorText, icon: 'none', duration: 1800 })
+      }
+      return
     }
 
-    fetchSunTimesViaCloud(lat, lng, dateKey, resolveCity)
-      .then(res => {
-        this._sunState.fetching = false
-        this._sunState.fetched = true
-        this._sunState.isManual = false
-        this._sunState.sunDateKey = dateKey
-        this._sunState.sunriseIso = res.sunrise
-        this._sunState.sunsetIso = res.sunset
-        this.syncSunCityName(cachedCity || res.locationName)
-        if (res.locationName) {
-          setCachedSunCity(res.locationName, lat, lng)
-        }
-        if (!cachedCity && !res.locationName && this._sunState.locationName === '城市识别中') {
-          this._sunState.locationName = '已定位'
-          this.setData({ 'sun.locationName': this._sunState.locationName })
-          if (res.locationDebug) {
-            this.addLog(`城市名解析失败：${res.locationDebug}`)
-          }
-        }
-        this._sunState.dayLengthText = res.dayLength || formatDayLength(computeDayLengthSeconds(res.sunrise, res.sunset, new Date()))
-        this._sunState.dayLengthSeconds = computeDayLengthSeconds(res.sunrise, res.sunset, new Date())
-        this._sunState.lastFetchedAt = Date.now()
-        this._sunState.errorText = ''
-        // 写入当日缓存：之后同区域再连接任何蝴蝶都直接命中，不再请求云函数；
-        // 隔天 dateKey 变化即失效，自动重新获取。
-        writeCachedSunTimes({
-          dateKey,
-          lat,
-          lng,
-          sunriseIso: res.sunrise,
-          sunsetIso: res.sunset,
-          dayLengthText: this._sunState.dayLengthText,
-          locationName: this._sunState.locationName,
-          ts: Date.now()
-        })
-        this.addLog(`日出 ${this._sunState.sunriseIso} · 日落 ${this._sunState.sunsetIso}${dateKey ? ` · ${dateKey}` : ''}`)
-        const next = this.recomputeSunView(this.data.canControl)
-        this.setData({ sun: { ...next, fetching: false, fetched: true, errorText: '' } })
-        if (deviceId) {
-          this.pushSunScheduleToButterfly(deviceId)
-        }
-      })
-      .catch(err => {
-        this._sunState.fetching = false
-        this._sunState.errorText = sunFetchErrorText(err)
-        this.addLog(`获取日出日落失败：${(err && err.errMsg) || this._sunState.errorText}`)
-        this.setData({
-          sun: this.recomputeSunView(this.data.canControl, { ...this._sunState, fetching: false })
-        })
-        if (!options.silent) {
-          wx.showModal({
-            title: this._sunState.errorText,
-            content: '请先在微信开发者工具里上传部署 getSunTimes 云函数后再试。',
-            confirmText: '我知道了',
-            showCancel: false
-          })
-        }
-      })
+    this._sunState.fetching = false
+    this._sunState.fetched = true
+    this._sunState.isManual = false
+    this._sunState.sunDateKey = dateKey
+    this._sunState.sunriseIso = computed.sunriseIso
+    this._sunState.sunsetIso = computed.sunsetIso
+    this._sunState.dayLengthSeconds = computeDayLengthSeconds(computed.sunriseIso, computed.sunsetIso, new Date())
+    this._sunState.dayLengthText = formatDayLength(this._sunState.dayLengthSeconds)
+    this._sunState.lastFetchedAt = Date.now()
+    this._sunState.errorText = ''
+    // 仍写缓存：计算本身极便宜，保留缓存是为了维持「当日同区域只算一次」的口径，
+    // 也让 writeLastKnownSunTimes 之外的日志/调试信息有一致的参照。
+    // 隔天 dateKey 变化自动失效重算。
+    writeCachedSunTimes({
+      dateKey,
+      lat,
+      lng,
+      sunriseIso: computed.sunriseIso,
+      sunsetIso: computed.sunsetIso,
+      dayLengthText: this._sunState.dayLengthText,
+      locationName: this._sunState.locationName || '',
+      ts: Date.now()
+    })
+    this.addLog(`本地计算日出 ${formatTimeOfDay(parseSunIso(computed.sunriseIso))} · 日落 ${formatTimeOfDay(parseSunIso(computed.sunsetIso))}${dateKey ? ` · ${dateKey}` : ''}`)
+    const next = this.recomputeSunView(this.data.canControl)
+    this.setData({ sun: { ...next, fetching: false, fetched: true, errorText: '' } })
+    if (deviceId) {
+      this.pushSunScheduleToButterfly(deviceId)
+    }
   },
 
   // 点击卡片内的日出 / 日落文字（大时间、SUNSET / SUNRISE 标注）→ 立即播放对应灯效。
@@ -397,8 +408,9 @@ module.exports = {
   },
 
   // 蝴蝶连接就绪后立刻校准一次软时钟（"每次连接都校准"的快路径）。
-  // 刻意不等定位、不等云函数：这两步都可能失败（未授权定位 / 云函数没部署 /
-  // 没网），而时钟是昼夜作息唯一的输入，拿不到等于整套作息失效。
+  // 刻意不等定位：定位可能被拒（拿不到坐标就算不出时刻），
+  // 而时钟是昼夜作息唯一的输入，拿不到等于整套作息失效。
+  // （云函数已于 2026-10-18 下线，日出日落改本地算，不再存在"网络失败"这条路径。）
   // 时刻取 lastKnown；一份都没有就发纯时钟帧（时刻字节全 0）。
   // 这台设备能不能接受「时刻省略」帧（0x23 四个时刻字节全 0）？
   // 判据是状态包第 0 字节的协议版本 —— 它比 semver 更早可用（10 字节包就有，
@@ -525,7 +537,7 @@ module.exports = {
   },
 
   // 「预约明日」：今日日出日落都结束后（日落已过）才可用；一天只能点一次。
-  // 取明日日出日落（缓存优先，未命中再走云函数）→ 下发给已连接的蝴蝶，并在卡片下方显示明日时间。
+  // 取明日日出日落（缓存优先，未命中就本地算）→ 下发给已连接的蝴蝶，并在卡片下方显示明日时间。
   bookTomorrowSun() {
     const s = this._sunState
     if (!s) {
@@ -574,7 +586,7 @@ module.exports = {
     }
 
     // 日落后自动获取的「当日」槽位可能已经是明日时间（resolveSunFetchDateKey 会把日期推到明日），
-    // 这种情况直接复用，避免为同一份明日时间重复请求云函数。
+    // 这种情况直接复用，避免为同一份明日时间重复计算。
     if (s.sunDateKey === tomorrowKey && s.sunriseIso && s.sunsetIso) {
       finalize(s.sunriseIso, s.sunsetIso, true)
       return
@@ -586,30 +598,28 @@ module.exports = {
       return
     }
 
-    s.booking = true
-    this.setData({ 'sun.booking': true })
-    fetchSunTimesViaCloud(lat, lng, tomorrowKey, false)
-      .then(res => {
-        writeCachedBookingTimes({
-          dateKey: tomorrowKey,
-          lat,
-          lng,
-          sunriseIso: res.sunrise,
-          sunsetIso: res.sunset,
-          dayLengthText: res.dayLength || '',
-          locationName: s.locationName || '',
-          bookedOnKey: todayKey,
-          ts: Date.now()
-        })
-        finalize(res.sunrise, res.sunset, false)
-      })
-      .catch(err => {
-        s.booking = false
-        const msg = sunFetchErrorText(err)
-        this.setData({ sun: { ...this.recomputeSunView(this.data.canControl), booking: false } })
-        wx.showToast({ title: msg, icon: 'none', duration: 1500 })
-        this.addLog(`预约明日失败：${(err && err.errMsg) || msg}`)
-      })
+    // 明日时间同样本地算（云函数已下线）：指定日期即可，不需要任何网络请求。
+    const computed = computeSunTimesLocal(tomorrowKey, lat, lng)
+    if (!computed) {
+      s.booking = false
+      const msg = sunFetchErrorText({ reason: 'polar' })
+      this.setData({ sun: { ...this.recomputeSunView(this.data.canControl), booking: false } })
+      wx.showToast({ title: msg, icon: 'none', duration: 1500 })
+      this.addLog(`预约明日失败：${msg}`)
+      return
+    }
+    writeCachedBookingTimes({
+      dateKey: tomorrowKey,
+      lat,
+      lng,
+      sunriseIso: computed.sunriseIso,
+      sunsetIso: computed.sunsetIso,
+      dayLengthText: '',
+      locationName: s.locationName || '',
+      bookedOnKey: todayKey,
+      ts: Date.now()
+    })
+    finalize(computed.sunriseIso, computed.sunsetIso, false)
   },
 
   sendSunEffectCmd(bytes, label, mode, options = {}) {

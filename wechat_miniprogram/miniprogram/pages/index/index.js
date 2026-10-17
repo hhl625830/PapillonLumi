@@ -3,7 +3,8 @@
 //   color         颜色数学与告警色
 //   led-scene     LED 几何、灯效帧计算、行星选项
 //   environment   温湿度文案与仪表
-//   sun-times     日出日落：缓存、模糊定位、云函数、视图状态
+//   sun-times     日出日落：缓存、模糊定位、本地天文计算、视图状态
+//   moon-times    月相：本地天文计算（月相 / 照射范围 / 下次朔望 / 月出月落）
 //   device-session 设备会话、OTA / Wi-Fi 视图状态、控件状态
 
 const {
@@ -40,6 +41,10 @@ const {
   createDefaultSunState
 } = require('../../utils/sun-times')
 const {
+  buildMoonViewState,
+  createDefaultMoonState
+} = require('../../utils/moon-times')
+const {
   QUICK_COLORS,
   brightnessControlState,
   brightnessDegrees,
@@ -53,8 +58,9 @@ const {
 //   page-ble   扫描 / 连接 / 发现 / 读写 / 状态包解析
 //   page-ota   OTA 全流程与重连兜底
 //   page-wifi  Wi-Fi 凭据下发
-//   page-sun   日出日落：定位、云函数、时钟同步、预约
+//   page-sun   日出日落：定位、本地天文计算、时钟同步、预约
 //   page-light 颜色 / 亮度 / 灯效模拟 / 校准
+//   page-moon  月相：本地天文计算（月相/照射范围/下次朔望/月出月落）
 // 本文件保留 data、生命周期与跨模块的视图同步。
 
 const sunMixin = require('../../mixins/page-sun')
@@ -62,6 +68,7 @@ const wifiMixin = require('../../mixins/page-wifi')
 const otaMixin = require('../../mixins/page-ota')
 const bleMixin = require('../../mixins/page-ble')
 const lightMixin = require('../../mixins/page-light')
+const moonMixin = require('../../mixins/page-moon')
 
 Page(Object.assign({
   data: {
@@ -155,7 +162,9 @@ Page(Object.assign({
     otaExpanded: false,
     wifiConfigExpanded: false,
     wifi: createDefaultWifiState(),
-    sun: createDefaultSunState()
+    sun: createDefaultSunState(),
+    // 月相：加载时直接算好首屏（月相不需要坐标，未授权定位也有内容）
+    moon: buildMoonViewState(new Date())
   },
   onShareAppMessage() {
     return {
@@ -192,6 +201,8 @@ Page(Object.assign({
     this._latestFirmwareQueriedAt = 0
     this._latestFirmwareInflight = false
     this._sunState = createDefaultSunState()
+    this._moonState = createDefaultMoonState()
+    this._moonSig = ''
     // 连接后挂起、等状态包带协议版本回来再发的时钟校准（见 flushPendingClockSync）
     this._pendingClockSync = null
     this._safeRun('restore sun booking', () => this.restoreSunBooking())
@@ -212,7 +223,8 @@ Page(Object.assign({
     this._safeRun('initial setData', () => {
       this.setData({
         effectStartedAt: Date.now(),
-        sun: this.recomputeSunView(this.data.canControl)
+        sun: this.recomputeSunView(this.data.canControl),
+        moon: this.recomputeMoonView()
       }, () => {
         this._safeRun('refreshSimulation', () => this.refreshSimulation())
       })
@@ -233,20 +245,22 @@ Page(Object.assign({
       } catch (e) {}
     }
   },
+  // 云开发初始化。2026-10-18 起**日出日落已改本地计算**（utils/sun-times.computeSunTimesLocal），
+  // 不再依赖云函数；这里保留初始化是因为云端固件 manifest（09 OTA 拉最新版本号）还走 wx.cloud。
   maybeInitCloud() {
     if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.init !== 'function') {
-      this.addLog('当前基础库不支持 wx.cloud，日出日落需手动输入或走后台接口')
+      this.addLog('当前基础库不支持 wx.cloud，云端固件版本号不可用（日出日落不受影响，已本地计算）')
       return
     }
     try {
       wx.cloud.init({ traceUser: true })
       this._sunState.cloudAvailable = true
       this.setData({ 'sun.cloudAvailable': true })
-      this.addLog('云开发已初始化，使用 getSunTimes 获取日出日落')
+      this.addLog('云开发已初始化（用于云端固件 manifest；日出日落于本地计算）')
     } catch (err) {
       this._sunState.cloudAvailable = false
       this.setData({ 'sun.cloudAvailable': false })
-      this.addLog(`云开发初始化失败：${(err && err.errMsg) || '未知错误'}`)
+      this.addLog(`云开发初始化失败：${(err && err.errMsg) || '未知错误'}（日出日落不受影响，已本地计算）`)
     }
   },
   onShow() {
@@ -583,7 +597,7 @@ Page(Object.assign({
     const logs = [`${this.logTimeLabel()} ${message}`].concat(this.data.logs).slice(0, LOG_MAX_LINES)
     this.setData({ logs })
   }
-}, sunMixin, wifiMixin, otaMixin, bleMixin, lightMixin))
+}, sunMixin, wifiMixin, otaMixin, bleMixin, lightMixin, moonMixin))
 
 // MODE_TEXT_BY_COMMAND 原先定义在这里（Page() 之后）。它是 mixins/page-ble.js
 // 在用的东西，而两个文件是独立模块作用域 —— 放在这里对 page-ble.js 不可见，

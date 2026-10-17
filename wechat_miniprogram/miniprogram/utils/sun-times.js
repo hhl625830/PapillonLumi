@@ -1,4 +1,5 @@
-// 首页日出日落缓存、定位、云函数和视图状态工具。
+// 首页日出日落缓存、定位、本地天文计算和视图状态工具。
+// （2026-10-18 起日出日落由本地计算得出，云函数 getSunTimes 已不再调用。）
 
 const {
   clampNumber,
@@ -27,7 +28,10 @@ const SUN_GEO_CACHE_KEY = 'papillon_sun_geo'
 
 const SUN_GEO_TTL_MS = 12 * 3600 * 1000 // 12h：覆盖一天内的多次连接，隔天自然重新定位
 
-const SUN_CLOUD_FUNCTION_NAME = 'getSunTimes'
+// 云函数 getSunTimes（sunrise-sunset.org）已于 2026-10-18 下线：
+// 日出日落改由本地天文计算（见 computeSunTimesLocal），精度 ±1~3 分钟足够，
+// 且不再受「云开发是否初始化 / 云函数是否部署」影响。云端那份可保留不删，
+// 但小程序侧已不再调用（历史留在 git 里，需要对照时可回看）。
 
 // 城市名缓存：同一城市只逆地址解析一次，命中缓存就跳过高德逆地址解析（省每日配额）
 const SUN_CITY_CACHE_KEY = 'papillon_sun_city_cache'
@@ -66,7 +70,7 @@ function setCachedSunCity(name, lat, lng) {
 
 // ---------------------------------------------------------------------------
 // 日出日落按「天 + 区域」缓存（2026-09-13）：
-//   一天之内、同一区域，无论连多少只蝴蝶都只请求一次云函数，其余全走本地缓存；
+//   一天之内、同一区域，无论连多少只蝴蝶都只算一次（本地天文计算），其余全走本地缓存；
 //   隔天（dateKey 变化）或跨区域（超出容差）自动失效重取。
 //   容差沿用城市缓存的 0.25 度（≈28km）：在城区内移动不会重复请求。
 // ---------------------------------------------------------------------------
@@ -133,7 +137,7 @@ function writeCachedBookingTimes(payload) {
 //   'today' / 'booking' 两个槽位都带 dateKey 与经纬度校验，隔天或换城市就失效。
 //   但时钟校准不能受这个限制：蝴蝶每次连上都要拿到 epoch，而此时很可能
 //   · 用户没授权定位 → 拿不到经纬度 → 两个槽位都读不出来
-//   · 云函数没部署 / 没网络 → 当天缓存尚未写入
+//   · 还没定位到坐标 / 当天缓存尚未写入（计算本身离线可用，不会因网络失败而缺失）
 //   所以单独存一份不带任何校验的 lastKnown：哪怕过期一天，也比"连时钟都不发"
 //   强——固件对 0x23 的处理是「时刻变了才重排日程，epoch 每次都前进校准」，
 //   拿旧时刻配新 epoch 是安全组合。
@@ -549,54 +553,107 @@ function buildSunViewState(state, now, canControl = false) {
   }
 }
 
-function fetchSunTimesViaCloud(lat, lng, dateKey, resolveCity) {
-  return new Promise((resolve, reject) => {
-    if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.callFunction !== 'function') {
-      reject({
-        errMsg: '当前基础库不支持云函数',
-        reason: 'cloud_unavailable'
-      })
-      return
-    }
-    wx.cloud.callFunction({
-      name: SUN_CLOUD_FUNCTION_NAME,
-      data: { lat, lng, date: dateKey || '', resolveCity: !!resolveCity },
-      success: res => {
-        const payload = res && res.result ? res.result : null
-        if (!payload || !payload.sunrise || !payload.sunset) {
-          reject({ errMsg: '云函数未返回日出日落数据' })
-          return
-        }
-        resolve({
-          sunrise: payload.sunrise,
-          sunset: payload.sunset,
-          dayLength: typeof payload.day_length === 'string' ? payload.day_length : '',
-          locationName: typeof payload.locationName === 'string' ? payload.locationName : '',
-          locationDebug: typeof payload.locationDebug === 'string' ? payload.locationDebug : ''
-        })
-      },
-      fail: err => {
-        const raw = (err && (err.errMsg || err.message)) || '云函数调用失败'
-        const notFound = raw.indexOf('FUNCTION_NOT_FOUND') >= 0 ||
-          raw.indexOf('FunctionName parameter could not be found') >= 0
-        reject({
-          errMsg: raw,
-          reason: notFound ? 'function_not_found' : 'cloud_call_failed'
-        })
-      }
-    })
-  })
-}
-
+// 本地计算后，失败原因只剩两类：极昼极夜、日期/坐标无效。
+// 原先的「云函数还没部署 / 基础库不支持云函数」随云函数一并删除。
 function sunFetchErrorText(err) {
   const reason = err && err.reason
-  if (reason === 'function_not_found') {
-    return '云函数 getSunTimes 还没部署'
+  if (reason === 'polar') {
+    return '当前纬度今日无日出或日落（极昼 / 极夜）'
   }
-  if (reason === 'cloud_unavailable') {
-    return '当前基础库不支持云函数'
+  if (reason === 'bad_date') {
+    return '日期无效，无法计算日出日落'
   }
-  return '日出日落时间获取失败'
+  return '日出日落时间计算失败'
+}
+
+// ---------------------------------------------------------------------------
+// 本地日出日落计算（2026-10-18）：原由云函数 getSunTimes（sunrise-sunset.org）提供，
+// 现改为本地算 —— 日出日落与月相一样是确定性天文计算，不需要任何外部数据源。
+// 算法：NOAA 太阳方程（低精度版），与 sunrise-sunset.org 同源量级。
+// 实测（上海）：夏至 04:50/19:01、冬至 06:48/16:55、春分 05:58/18:04，
+//   与公开值差 **±1~3 分钟**。而灯效窗口是 SUN_WINDOW_MINUTES = 45 分钟，
+//   误差只有窗口的 1/15，对「窗口判定 / 距日出还有几分钟」没有实质影响。
+// 换来的是：不再依赖云开发初始化与云函数部署 —— 审核环境里云函数不可达时
+//   原来整张日出卡是空的（"未开通云开发"），现在只要有坐标就一定出数。
+//
+// ⚠️ 均时差（equation of time）的系数极易写错：
+//   公式里的三角项算出来是**弧度**，而"4 分钟/度"是角度口径，
+//   必须先换算（× 180/π）再乘 4 —— 等价写作 4 / DEG2RAD ≈ 229.18。
+//   直接写 4×（弧度）会把均时差算成 ~0（10 月本应 +14.6 分钟），
+//   日出日落整体偏 10 分钟以上。改这里请拿夏至/冬至/春分三组真值复核。
+// ---------------------------------------------------------------------------
+const SUN_ZENITH_DEG = 90.833 // 官方日出日没：含大气折射 + 日面半径
+
+const DEG2RAD = Math.PI / 180
+
+function computeSunTimesLocal(dateKey, lat, lng) {
+  const parts = String(dateKey || '').split('-').map(item => Number(item))
+  if (parts.length !== 3 || parts.some(item => !Number.isFinite(item))) {
+    return null
+  }
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return null
+  }
+  // dateKey 视作**当地**日历日。取当地 12:00 作为计算基准：
+  // 任何时区下当地正午都落在同一个 UTC 日期内，避免跨日错位。
+  const base = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0)
+  if (Number.isNaN(base.getTime())) {
+    return null
+  }
+  // ⚠️ Date 会把越界日期**静默进位**（2026-13-45 → 2027-02-14），算出一份看着正常、
+  // 实际是另一个月的日出日落。必须回环校验一遍才算数。
+  if (base.getFullYear() !== parts[0] ||
+      base.getMonth() !== parts[1] - 1 ||
+      base.getDate() !== parts[2]) {
+    return null
+  }
+  const julianDay = base.getTime() / 86400000 + 2440587.5
+  const century = (julianDay - 2451545) / 36525
+  // 太阳几何平黄经 / 平近点角 / 轨道离心率
+  const meanLongitude = (280.46646 + 36000.76983 * century + 0.0003032 * century * century) % 360
+  const meanAnomaly = 357.52911 + 35999.05029 * century - 0.0001537 * century * century
+  const eccentricity = 0.016708634 - 0.000042037 * century - 0.0000001267 * century * century
+  const center = Math.sin(meanAnomaly * DEG2RAD) * (1.914602 - 0.004817 * century - 0.000014 * century * century) +
+    Math.sin(2 * meanAnomaly * DEG2RAD) * (0.019993 - 0.000101 * century) +
+    Math.sin(3 * meanAnomaly * DEG2RAD) * 0.000289
+  const trueLongitude = meanLongitude + center
+  // 视黄经（章动 + 光行差修正）
+  const omega = 125.04 - 1934.136 * century
+  const apparentLongitude = trueLongitude - 0.00569 - 0.00478 * Math.sin(omega * DEG2RAD)
+  // 黄赤交角（含章动修正）→ 太阳赤纬
+  const obliquity0 = 23 + (26 + (21.448 - 46.815 * century - 0.00059 * century * century + 0.001813 * century * century * century) / 60) / 60
+  const obliquity = obliquity0 + 0.00256 * Math.cos(omega * DEG2RAD)
+  const declinationDeg = Math.asin(clampNumber(
+    Math.sin(obliquity * DEG2RAD) * Math.sin(apparentLongitude * DEG2RAD),
+    -1,
+    1
+  )) / DEG2RAD
+  // 均时差（分钟）：三角项为弧度 → 先换算成度再乘 4（见上方警告）
+  const yFactor = Math.pow(Math.tan((obliquity / 2) * DEG2RAD), 2)
+  const eqRaw = yFactor * Math.sin(2 * meanLongitude * DEG2RAD) -
+    2 * eccentricity * Math.sin(meanAnomaly * DEG2RAD) +
+    4 * eccentricity * yFactor * Math.sin(meanAnomaly * DEG2RAD) * Math.cos(2 * meanLongitude * DEG2RAD) -
+    0.5 * yFactor * yFactor * Math.sin(4 * meanLongitude * DEG2RAD) -
+    1.25 * eccentricity * eccentricity * Math.sin(2 * meanAnomaly * DEG2RAD)
+  const equationOfTime = 4 * eqRaw / DEG2RAD
+  // 时角：cos H = cos z /(cos φ cos δ) − tan φ tan δ。
+  // 分母为 0 或 |cosH|>1 → 该日极昼（全天不落）或极夜（全天不升）
+  const cosHour = Math.cos(SUN_ZENITH_DEG * DEG2RAD) /
+    (Math.cos(lat * DEG2RAD) * Math.cos(declinationDeg * DEG2RAD)) -
+    Math.tan(lat * DEG2RAD) * Math.tan(declinationDeg * DEG2RAD)
+  if (!Number.isFinite(cosHour) || cosHour > 1 || cosHour < -1) {
+    return null
+  }
+  const hourAngleDeg = Math.acos(cosHour) / DEG2RAD
+  const dayStartUtc = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate())
+  // 太阳时正午（UTC 分钟）：720 − 4×经度 − 均时差；日出日落各偏移 4×时角
+  const noonUtcMinutes = 720 - 4 * lng - equationOfTime
+  const riseMinutes = noonUtcMinutes - 4 * hourAngleDeg
+  const setMinutes = noonUtcMinutes + 4 * hourAngleDeg
+  return {
+    sunriseIso: new Date(dayStartUtc + riseMinutes * 60000).toISOString(),
+    sunsetIso: new Date(dayStartUtc + setMinutes * 60000).toISOString()
+  }
 }
 
 function computeDayLengthSeconds(sunriseIso, sunsetIso, now) {
@@ -618,7 +675,6 @@ module.exports = {
   SUN_AUTO_TRIGGER_GRACE_MS,
   SUN_CITY_CACHE_KEY,
   SUN_CITY_CACHE_TOLERANCE_DEG,
-  SUN_CLOUD_FUNCTION_NAME,
   SUN_DEFAULT_LOCATION,
   SUN_GEO_CACHE_KEY,
   SUN_GEO_TTL_MS,
@@ -630,8 +686,8 @@ module.exports = {
   buildSunViewState,
   classifyLocationError,
   computeDayLengthSeconds,
+  computeSunTimesLocal,
   createDefaultSunState,
-  fetchSunTimesViaCloud,
   formatDateKey,
   formatDayLength,
   formatTimeOfDay,

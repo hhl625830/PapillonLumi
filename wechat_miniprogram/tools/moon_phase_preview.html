@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>PAPILLON 月相盘 · CSS 几何预览</title>
+<style>
+:root{
+  --color-ink:#17161A; --color-paper-raised:#FFFFFF;
+  --glow-core:#FCEFD2; --glow-core-rgb:252,239,210;
+  --paper-on-dark-rgb:232,238,255; --paper-on-dark-dim-rgb:199,205,226;
+  --ink-shadow-rgb:23,32,51; --accent-purple-rgb:168,120,255;
+}
+body{background:#F7F5F2;font-family:-apple-system,"PingFang SC",sans-serif;margin:0;padding:40rpx 40px 60px;color:#17161A}
+h1{font-size:20px;margin:0 0 6px}
+p.lead{margin:0 0 24px;font-size:13px;color:#646266;line-height:1.7}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.card{padding:26px 30px 30px;border:1px solid rgba(var(--ink-shadow-rgb),0.10);border-radius:18px;
+  background:radial-gradient(circle at 84% 8%,rgba(var(--accent-purple-rgb),0.14) 0%,transparent 34%),
+  linear-gradient(160deg,var(--color-ink) 0%,var(--color-ink) 100%);box-shadow:0 14px 30px rgba(var(--ink-shadow-rgb),0.12)}
+.top{display:flex;align-items:baseline;justify-content:space-between}
+.label{display:flex;align-items:baseline}
+.tag{margin-right:12px;font-size:19px;line-height:1;letter-spacing:.20em;color:rgba(var(--paper-on-dark-rgb),.46);transform:scale(.6);transform-origin:left bottom}
+.name{font-size:24px;line-height:1.1;font-weight:800;color:rgba(var(--paper-on-dark-rgb),.92)}
+.age{font-size:17px;color:rgba(var(--paper-on-dark-dim-rgb),.62)}
+.body-row{display:flex;align-items:center;gap:32px;margin-top:24px}
+.disc{position:relative;flex:0 0 auto;width:200px;height:200px;border:1px solid rgba(var(--paper-on-dark-rgb),.14);
+  border-radius:50%;overflow:hidden;--moon-lit:var(--glow-core);--moon-dark:var(--color-ink);background:var(--moon-dark)}
+.piece{position:absolute;top:0;height:100%}
+.piece-right{border-radius:0 100% 100% 0/0 50% 50% 0}
+.piece-left{border-radius:100% 0 0 100%/50% 0 0 50%}
+.piece-lit{background:var(--moon-lit)}
+.piece-dark{background:var(--moon-dark)}
+.illum{flex:1;min-width:0}
+.illum-v{display:block;font-size:60px;line-height:1;font-weight:800;color:var(--color-paper-raised)}
+.illum-l{display:block;margin-top:10px;font-size:17px;letter-spacing:.08em;color:rgba(var(--paper-on-dark-dim-rgb),.70)}
+.specs{display:grid;grid-template-columns:1fr 1fr;gap:20px 24px;margin-top:28px;padding-top:22px;border-top:1px solid rgba(var(--paper-on-dark-rgb),.10)}
+.spec{display:flex;flex-direction:column;gap:6px;min-width:0}
+.spec-wide{grid-column:1/-1}
+.sl{font-size:15px;line-height:1;letter-spacing:.14em;color:rgba(var(--paper-on-dark-rgb),.46)}
+.sv{font-size:22px;font-weight:700;color:rgba(var(--glow-core-rgb),.92)}
+.sn{font-size:15px;color:rgba(var(--paper-on-dark-dim-rgb),.62)}
+</style></head><body>
+<h1>PAPILLON · 月相盘 CSS 几何预览（一整轮朔望 · 16 帧）</h1>
+<p class="lead">这张页复刻了 index.wxss 里月相盘的画法，输入来自 utils/moon-times.js 的真实输出。<br>
+判断标准：月盘「亮面占比」应肉眼等于右侧百分比；盈月光在右、亏月光在左；上下弦时明暗界线是一条直线。</p>
+<div class="grid">
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">上弦月</span></div><span class="age">月龄 6.5 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-right moon-piece-dark" style="left: 50%; width: 9.19%;"></div></div>
+      <div class="illum"><span class="illum-v">41%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">10月26日</span><span class="sn">还有 9 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">12:42</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">22:55</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">405,507 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">上弦月</span></div><span class="age">月龄 8.2 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-left moon-piece-lit" style="left: 41.78%; width: 8.22%;"></div></div>
+      <div class="illum"><span class="illum-v">58%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">10月26日</span><span class="sn">还有 7 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">13:52</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">23:53</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">402,058 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">盈凸月</span></div><span class="age">月龄 9.9 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-left moon-piece-lit" style="left: 24.89%; width: 25.11%;"></div></div>
+      <div class="illum"><span class="illum-v">75%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">10月26日</span><span class="sn">还有 5 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">14:51</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">01:49</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">395,632 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">盈凸月</span></div><span class="age">月龄 11.6 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-left moon-piece-lit" style="left: 10.77%; width: 39.23%;"></div></div>
+      <div class="illum"><span class="illum-v">89%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">10月26日</span><span class="sn">还有 3 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">15:19</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">03:47</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">387,350 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">盈凸月</span></div><span class="age">月龄 13.4 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-left moon-piece-lit" style="left: 1.96%; width: 48.04%;"></div></div>
+      <div class="illum"><span class="illum-v">98%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">10月26日</span><span class="sn">还有 1 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">16:19</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">05:53</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">378,659 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">满月</span></div><span class="age">月龄 15.6 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 49.30%;"></div></div>
+      <div class="illum"><span class="illum-v">99%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月25日</span><span class="sn">还有 29 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">17:34</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">07:00</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">371,074 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">亏凸月</span></div><span class="age">月龄 17.5 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 41.91%;"></div></div>
+      <div class="illum"><span class="illum-v">92%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月25日</span><span class="sn">还有 27 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">19:20</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">09:21</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">365,920 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">亏凸月</span></div><span class="age">月龄 19.5 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 26.64%;"></div></div>
+      <div class="illum"><span class="illum-v">77%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月25日</span><span class="sn">还有 25 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">21:35</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">11:26</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">364,096 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">下弦月</span></div><span class="age">月龄 21.6 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 6.32%;"></div></div>
+      <div class="illum"><span class="illum-v">56%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月25日</span><span class="sn">还有 23 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">22:47</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">13:00</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">365,921 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">残月</span></div><span class="age">月龄 23.6 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-left moon-piece-dark" style="left: 35.10%; width: 14.90%;"></div></div>
+      <div class="illum"><span class="illum-v">35%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月24日</span><span class="sn">还有 21 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">01:05</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">14:09</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">371,075 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">残月</span></div><span class="age">月龄 25.5 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-left moon-piece-dark" style="left: 17.13%; width: 32.87%;"></div></div>
+      <div class="illum"><span class="illum-v">17%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月24日</span><span class="sn">还有 19 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">03:11</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">14:39</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">378,660 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">残月</span></div><span class="age">月龄 27.4 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-left moon-piece-dark" style="left: 5.19%; width: 44.81%;"></div></div>
+      <div class="illum"><span class="illum-v">5%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月24日</span><span class="sn">还有 18 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">05:13</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">15:37</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">387,352 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">新月</span></div><span class="age">月龄 29.0 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-left moon-piece-lit" style="left: 0; width: 50%;"></div><div class="piece moon-piece-left moon-piece-dark" style="left: 0.33%; width: 49.67%;"></div></div>
+      <div class="illum"><span class="illum-v">0%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月25日</span><span class="sn">还有 16 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">11月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">06:13</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">16:43</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">395,633 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">蛾眉月</span></div><span class="age">月龄 1.4 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-right moon-piece-dark" style="left: 50%; width: 47.79%;"></div></div>
+      <div class="illum"><span class="illum-v">2%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月24日</span><span class="sn">还有 14 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">12月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">08:11</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">18:07</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">402,059 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">蛾眉月</span></div><span class="age">月龄 3.0 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-right moon-piece-dark" style="left: 50%; width: 40.11%;"></div></div>
+      <div class="illum"><span class="illum-v">10%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月25日</span><span class="sn">还有 12 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">12月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">09:55</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">19:49</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">405,508 公里</span></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="top"><div class="label"><span class="tag">Moon</span><span class="name">蛾眉月</span></div><span class="age">月龄 4.6 天</span></div>
+    <div class="body-row">
+      <div class="disc"><div class="piece moon-piece-right moon-piece-lit" style="left: 50%; width: 50%;"></div><div class="piece moon-piece-right moon-piece-dark" style="left: 50%; width: 27.71%;"></div></div>
+      <div class="illum"><span class="illum-v">22%</span><span class="illum-l">照射范围</span></div>
+    </div>
+    <div class="specs">
+      <div class="spec"><span class="sl">下次满月</span><span class="sv">11月25日</span><span class="sn">还有 10 天</span></div>
+      <div class="spec"><span class="sl">下次新月</span><span class="sv">12月9日</span></div>
+      <div class="spec"><span class="sl">月出</span><span class="sv">11:18</span></div>
+      <div class="spec"><span class="sl">月落</span><span class="sv">20:46</span></div>
+      <div class="spec spec-wide"><span class="sl">距离</span><span class="sv">405,378 公里</span></div>
+    </div>
+  </div>
+</div></body></html>

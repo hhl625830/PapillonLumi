@@ -31,7 +31,7 @@
          收起后封面银蝶已变彩蝶，不需要用户再操作一次。 -->
     <view wx:if="{{scanListVisible}}" class="scan-panel">
       <view class="scan-panel-head">
-        <text class="scan-panel-title">{{scanning ? '正在寻找' : '发现'}} {{devices.length}} 台</text>
+        <text class="scan-panel-title">{{scanning ? '正在扫描，已发现' : '发现'}} {{devices.length}} 台</text>
         <view class="scan-panel-close" hover-class="scan-panel-close-active" hover-stay-time="80" aria-role="button" aria-label="收起扫描结果" catchtap="closeScanList">收起</view>
       </view>
 
@@ -45,7 +45,7 @@
         </view>
       </view>
 
-      <view wx:else class="scan-empty">{{scanning ? '正在搜索附近的 PAPILLON…' : '未发现设备，请确认电子蝴蝶已通电'}}</view>
+      <view wx:else class="scan-empty">{{scanning ? '正在扫描附近的 PAPILLON…' : '未发现设备，请确认电子蝴蝶已通电'}}</view>
     </view>
   </view>
 
@@ -274,7 +274,7 @@
             <text class="sun-book-next-time">{{sun.tomorrowSunsetText}}</text>
           </view>
         </view>
-        <view class="sun-primary-time" bindtap="onSunEventTap" data-event="{{sun.primaryEvent}}" hover-class="sun-tap">{{sun.primaryTimeText}}</view>
+        <view class="sun-primary-time{{sun.fetched ? '' : ' sun-primary-time-pending'}}" bindtap="onSunEventTap" data-event="{{sun.primaryEvent}}" hover-class="sun-tap">{{sun.primaryTimeText}}</view>
         <view class="sun-sky">
           <view class="sun-time-above" bindtap="onSunEventTap" data-event="sunset" hover-class="sun-tap">
             <text class="sun-time-tag">Sunset</text>
@@ -310,10 +310,56 @@
            后台未开通模糊定位。正常路径（已授权、定位成功）locateHintText 为空，不渲染，
            所以常态下这块 UI 不存在。点击=用户手势，可在其中重新申请或跳设置页。 -->
       <view wx:if="{{sun.locateHintText}}" class="sun-locate-hint" bindtap="retrySunLocate" hover-class="sun-tap">{{sun.locateHintText}}</view>
+    </view>
 
-      <view wx:if="{{!sun.cloudAvailable && !sun.fetched}}" class="sun-empty">
-        <view class="sun-empty-title">未开通云开发</view>
-        <view class="sun-empty-desc">部署 getSunTimes 云函数后可自动获取日出日落时间；蝴蝶连接时自动下发，日落后可预约明日。</view>
+    <!-- 月相卡（2026-10-17）：与上面的日出卡构成「日 / 月」对偶，同属自然史图鉴。
+         ⚠️ 全部数据由本地天文计算得出（utils/moon-times.js），不需要网络也不需要额外权限：
+           · 月相 / 照射范围 / 下次朔望 / 距离 —— 不需要坐标，加载即有值；
+           · 月出月落 —— 需要经纬度，复用日出卡那条模糊定位链路的结果。
+         所以这里**没有**独立定位提示行：未授权定位时只有月出月落两行显示 '--:--'，
+         其余照常。这避免了把同一个定位问题在界面上讲两遍。 -->
+    <view class="moon-panel">
+      <view class="moon-hero-card">
+        <view class="moon-card-top">
+          <view class="moon-card-label">
+            <text class="moon-tag">Moon</text>
+            <text class="moon-phase-name">{{moon.phaseNameText}}</text>
+          </view>
+          <text class="moon-age">{{moon.ageText}}</text>
+        </view>
+        <view class="moon-card-body">
+          <view class="moon-disc">
+            <view class="moon-piece {{moon.halfClass}}" style="{{moon.halfStyle}}"></view>
+            <view class="moon-piece {{moon.luneClass}}" style="{{moon.luneStyle}}"></view>
+          </view>
+          <view class="moon-illum">
+            <text class="moon-illum-value">{{moon.illuminationText}}</text>
+            <text class="moon-illum-label">照射范围</text>
+          </view>
+        </view>
+        <view class="moon-spec-row">
+          <view class="moon-spec">
+            <text class="moon-spec-label">下次满月</text>
+            <text class="moon-spec-value">{{moon.nextFullMoonText}}</text>
+            <text class="moon-spec-note">{{moon.nextFullMoonDaysText}}</text>
+          </view>
+          <view class="moon-spec">
+            <text class="moon-spec-label">下次新月</text>
+            <text class="moon-spec-value">{{moon.nextNewMoonText}}</text>
+          </view>
+          <view class="moon-spec">
+            <text class="moon-spec-label">月出</text>
+            <text class="moon-spec-value">{{moon.nextMoonriseText}}</text>
+          </view>
+          <view class="moon-spec">
+            <text class="moon-spec-label">月落</text>
+            <text class="moon-spec-value">{{moon.nextMoonsetText}}</text>
+          </view>
+          <view class="moon-spec moon-spec-wide">
+            <text class="moon-spec-label">距离</text>
+            <text class="moon-spec-value">{{moon.distanceText}}</text>
+          </view>
+        </view>
       </view>
     </view>
   </view>

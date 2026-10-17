@@ -12,8 +12,8 @@
   border: 1rpx solid rgba(213, 222, 234, 0.6);
   border-radius: 20rpx;
   background:
-    radial-gradient(circle at 12% 0%, rgba(255, 107, 122, 0.08) 0%, rgba(255, 107, 122, 0) 36%),
-    radial-gradient(circle at 88% 0%, rgba(45, 205, 181, 0.08) 0%, rgba(45, 205, 181, 0) 36%),
+    radial-gradient(circle at 12% 0%, rgba(var(--accent-coral-rgb), 0.08) 0%, rgba(var(--accent-coral-rgb), 0) 36%),
+    radial-gradient(circle at 88% 0%, rgba(var(--accent-cyan-rgb), 0.08) 0%, rgba(var(--accent-cyan-rgb), 0) 36%),
     linear-gradient(180deg, var(--color-paper-raised) 0%, var(--color-paper-raised) 100%);
   box-shadow: 0 6rpx 24rpx rgba(96, 115, 138, 0.06);
   box-sizing: border-box;
@@ -27,14 +27,14 @@
   width: 280rpx;
   height: 280rpx;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 107, 122, 0.18) 0%, rgba(255, 107, 122, 0) 70%);
+  background: radial-gradient(circle, rgba(var(--accent-coral-rgb), 0.18) 0%, rgba(var(--accent-coral-rgb), 0) 70%);
   pointer-events: none;
 }
 
 .hero-aurora-2 {
   left: auto;
   right: -40rpx;
-  background: radial-gradient(circle, rgba(45, 205, 181, 0.18) 0%, rgba(45, 205, 181, 0) 70%);
+  background: radial-gradient(circle, rgba(var(--accent-cyan-rgb), 0.18) 0%, rgba(var(--accent-cyan-rgb), 0) 70%);
 }
 
 .hero-header,
@@ -79,7 +79,7 @@
   top: -4rpx;
   bottom: -4rpx;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 154, 90, 0.30) 0%, rgba(45, 205, 181, 0.20) 56%, transparent 74%);
+  background: radial-gradient(circle, rgba(var(--accent-gold-rgb), 0.30) 0%, rgba(var(--accent-cyan-rgb), 0.20) 56%, transparent 74%);
   opacity: 0;
   transform: scale(0.86);
   transition: opacity 300ms ease, transform 300ms ease;
@@ -110,8 +110,8 @@
 }
 
 @keyframes butterfly-glow {
-  0%, 100% { filter: drop-shadow(0 0 10rpx rgba(255, 154, 90, 0.30)); }
-  50% { filter: drop-shadow(0 0 18rpx rgba(45, 205, 181, 0.42)); }
+  0%, 100% { filter: drop-shadow(0 0 10rpx rgba(var(--accent-gold-rgb), 0.30)); }
+  50% { filter: drop-shadow(0 0 18rpx rgba(var(--accent-cyan-rgb), 0.42)); }
 }
 
 .brand-wordmark {
@@ -142,7 +142,7 @@
   font-style: italic;
   font-weight: 600;
   color: var(--color-moss);
-  text-shadow: 0 0 16rpx rgba(45, 205, 181, 0.22);
+  text-shadow: 0 0 16rpx rgba(var(--accent-cyan-rgb), 0.22);
 }
 
 .hero-subtitle {
@@ -199,7 +199,7 @@
   background:
     linear-gradient(135deg, var(--color-ink) 0%, var(--color-ink) 60%, var(--color-ink) 100%);
   box-shadow:
-    0 10rpx 22rpx rgba(23, 32, 51, 0.18),
+    0 10rpx 22rpx rgba(var(--ink-shadow-rgb), 0.18),
     inset 0 1rpx 0 rgba(255, 255, 255, 0.08);
 }
 
@@ -207,7 +207,7 @@
   flex: 0 0 auto;
   height: 88rpx;
   padding: 0 22rpx;
-  border: 1rpx solid rgba(23, 32, 51, 0.08);
+  border: 1rpx solid rgba(var(--ink-shadow-rgb), 0.08);
   border-radius: 16rpx;
   line-height: 86rpx;
   text-align: center;
@@ -333,7 +333,7 @@ button::after {
 .section-count {
   min-width: 54rpx;
   justify-content: center;
-  color: #ff6b7a;
+  color: var(--accent-coral);
 }
 
 /* ============================================================================
@@ -402,13 +402,13 @@ button::after {
 }
 
 .scan-item-active {
-  border-color: rgba(45, 205, 181, 0.36);
+  border-color: rgba(var(--accent-cyan-rgb), 0.36);
   background: var(--color-paper-deep);
-  box-shadow: inset 5rpx 0 0 rgba(45, 205, 181, 0.5);
+  box-shadow: inset 5rpx 0 0 rgba(var(--accent-cyan-rgb), 0.5);
 }
 
 .scan-item-ready {
-  border-color: rgba(76, 154, 255, 0.24);
+  border-color: rgba(var(--accent-blue-rgb), 0.24);
 }
 
 .scan-item-main {
@@ -970,7 +970,7 @@ button::after {
   /* 内联 SVG · arrow-up-right（Feather 线形）：矢量、无缺字风险，方向跟着飞离动线上右。
      ⚠️ `#` 必须写成 %23，否则整个 data URI 被当成锚点截断。
      ⚠️ 项目里 .sun-symbol 已用同一种写法并跑在真机上，所以这条路径是验证过的。 */
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a94a6' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17L17 7'/%3E%3Cpath d='M9 7h8v8'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCcgZmlsbD0nbm9uZScgc3Ryb2tlPScjOGE5NGE2JyBzdHJva2Utd2lkdGg9JzIuNCcgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJz48cGF0aCBkPSdNNyAxN0wxNyA3Jy8+PHBhdGggZD0nTTkgN2g4djgnLz48L3N2Zz4=");
 }
 
 /* 05 · ENVIRONMENT 读数（V2.0_design_tokens §5.7 Readout + §2.6 tier）
@@ -1103,7 +1103,7 @@ button::after {
   height: 416rpx;
   border-radius: 50%;
   background: var(--ink-06);
-  box-shadow: inset 0 0 0 1rpx rgba(23, 32, 51, 0.08), 0 18rpx 40rpx rgba(16, 24, 32, 0.12);
+  box-shadow: inset 0 0 0 1rpx rgba(var(--ink-shadow-rgb), 0.08), 0 18rpx 40rpx rgba(var(--ink-shadow-deep-rgb), 0.12);
 }
 
 .brightness-ring-hole {
@@ -1114,7 +1114,7 @@ button::after {
   height: 332rpx;
   border-radius: 50%;
   background: var(--color-paper-raised);
-  box-shadow: inset 0 0 0 1rpx rgba(23, 32, 51, 0.06);
+  box-shadow: inset 0 0 0 1rpx rgba(var(--ink-shadow-rgb), 0.06);
 }
 
 .brightness-ring-marker,
@@ -1133,9 +1133,9 @@ button::after {
   height: 56rpx;
   margin-left: -28rpx;
   margin-top: -28rpx;
-  border: 4rpx solid #ffffff;
+  border: 4rpx solid var(--color-paper-raised);
   background: var(--color-ink);
-  box-shadow: 0 10rpx 24rpx rgba(16, 24, 32, 0.28), inset 0 0 0 1rpx rgba(255, 255, 255, 0.18);
+  box-shadow: 0 10rpx 24rpx rgba(var(--ink-shadow-deep-rgb), 0.28), inset 0 0 0 1rpx rgba(255, 255, 255, 0.18);
   transition: transform 120ms ease, box-shadow 120ms ease;
 }
 
@@ -1146,7 +1146,7 @@ button::after {
   width: 288rpx;
   height: 288rpx;
   border-radius: 50%;
-  background: #ff6b7a;
+  background: var(--accent-coral);
   background:
     radial-gradient(circle, #ffffff 0%, rgba(255, 255, 255, 0) 62%),
     conic-gradient(from 90deg, #ff3b4f 0deg, #ffbe3d 42deg, #e3ff42 60deg, #38d66b 120deg, #34d9ef 180deg, #426dff 240deg, #a64cff 285deg, #ff3b9f 330deg, #ff3b4f 360deg);
@@ -1182,17 +1182,17 @@ button::after {
   height: 118rpx;
   margin: 16rpx;
   overflow: hidden;
-  border: 8rpx solid #ffffff;
+  border: 8rpx solid var(--color-paper-raised);
   border-radius: 50%;
   line-height: 0;
-  box-shadow: 0 10rpx 30rpx rgba(16, 24, 32, 0.22);
+  box-shadow: 0 10rpx 30rpx rgba(var(--ink-shadow-deep-rgb), 0.22);
   box-sizing: border-box;
   transition: transform 140ms ease, box-shadow 140ms ease;
 }
 
 .color-wheel-selected-hit-active .color-wheel-selected {
   transform: scale(0.94);
-  box-shadow: 0 8rpx 20rpx rgba(16, 24, 32, 0.18);
+  box-shadow: 0 8rpx 20rpx rgba(var(--ink-shadow-deep-rgb), 0.18);
 }
 
 .color-wheel-marker {
@@ -1200,9 +1200,9 @@ button::after {
   height: 28rpx;
   margin-left: -14rpx;
   margin-top: -14rpx;
-  border: 5rpx solid #ffffff;
+  border: 5rpx solid var(--color-paper-raised);
   background: transparent;
-  box-shadow: 0 0 0 2rpx rgba(23, 32, 51, 0.22), 0 8rpx 20rpx rgba(16, 24, 32, 0.22);
+  box-shadow: 0 0 0 2rpx rgba(var(--ink-shadow-rgb), 0.22), 0 8rpx 20rpx rgba(var(--ink-shadow-deep-rgb), 0.22);
 }
 
 .brightness-number {
@@ -1239,36 +1239,36 @@ button::after {
 }
 
 .sync-pill-syncing {
-  border-color: rgba(76, 154, 255, 0.34);
+  border-color: rgba(var(--accent-blue-rgb), 0.34);
   background: var(--color-paper-deep);
   color: var(--ink-64);
 }
 
 .sync-pill-syncing .sync-dot {
   background: var(--ink-48);
-  box-shadow: 0 0 0 6rpx rgba(76, 154, 255, 0.14);
+  box-shadow: 0 0 0 6rpx rgba(var(--accent-blue-rgb), 0.14);
 }
 
 .sync-pill-success {
-  border-color: rgba(45, 205, 181, 0.34);
+  border-color: rgba(var(--accent-cyan-rgb), 0.34);
   background: var(--color-paper-deep);
   color: var(--color-moss);
 }
 
 .sync-pill-success .sync-dot {
   background: var(--color-moss);
-  box-shadow: 0 0 0 6rpx rgba(45, 205, 181, 0.14);
+  box-shadow: 0 0 0 6rpx rgba(var(--accent-cyan-rgb), 0.14);
 }
 
 .sync-pill-fail {
-  border-color: rgba(255, 107, 122, 0.38);
+  border-color: rgba(var(--accent-coral-rgb), 0.38);
   background: var(--color-paper-deep);
   color: var(--color-vermilion);
 }
 
 .sync-pill-fail .sync-dot {
-  background: #ff6b7a;
-  box-shadow: 0 0 0 6rpx rgba(255, 107, 122, 0.13);
+  background: var(--accent-coral);
+  box-shadow: 0 0 0 6rpx rgba(var(--accent-coral-rgb), 0.13);
 }
 
 .small-btn {
@@ -1581,7 +1581,7 @@ button::after {
 .orbit-planet-active {
   transform: translate(-50%, -50%) scale(1.16);
   z-index: 5;
-  filter: drop-shadow(0 20rpx 16rpx rgba(255, 107, 122, 0.22));
+  filter: drop-shadow(0 20rpx 16rpx rgba(var(--accent-coral-rgb), 0.22));
 }
 
 .orbit-planet-active .orbit-planet-icon {
@@ -1656,9 +1656,9 @@ button::after {
   flex: 0 0 auto;
   width: 10rpx;
   height: 10rpx;
-  border: 1rpx solid rgba(23, 32, 51, 0.08);
+  border: 1rpx solid rgba(var(--ink-shadow-rgb), 0.08);
   border-radius: 50%;
-  box-shadow: 0 0 8rpx rgba(16, 24, 32, 0.08);
+  box-shadow: 0 0 8rpx rgba(var(--ink-shadow-deep-rgb), 0.08);
   box-sizing: border-box;
 }
 
@@ -1677,9 +1677,9 @@ button::after {
 }
 
 .scene-tile-active {
-  border-color: #ffb5be;
+  border-color: var(--accent-coral-soft);
   background: var(--color-paper-deep);
-  box-shadow: inset 0 -6rpx 0 rgba(255, 107, 122, 0.16);
+  box-shadow: inset 0 -6rpx 0 rgba(var(--accent-coral-rgb), 0.16);
   transform: translateY(-2rpx) scale(1.02);
 }
 
@@ -1695,7 +1695,7 @@ button::after {
   border-color: var(--color-moss);
   background: var(--color-paper-deep);
   transform: scale(0.97);
-  box-shadow: inset 0 -6rpx 0 rgba(45, 205, 181, 0.18);
+  box-shadow: inset 0 -6rpx 0 rgba(var(--accent-cyan-rgb), 0.18);
 }
 
 .scene-tile-pending .scene-tile-name {
@@ -1778,7 +1778,7 @@ button::after {
 
 /* 反白（有更新）时「→ 云端号」仍要跳出来：白底之外唯一的强调色 */
 .ota-head-live .ota-head-versions-latest {
-  color: #ff8a7a;
+  color: var(--accent-coral-bright);
 }
 
 /* update 是下拉里唯一的主操作，独占整行 */
@@ -1921,7 +1921,7 @@ button::after {
   background-repeat: no-repeat;
   background-position: center;
   background-size: 100% 100%;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='151 394 722 362'%3E%3Cpath d='M413.602909 657.035636L512 755.432727l98.373818-98.397091a139.264 139.264 0 0 0-196.770909 0z' fill='%239aa6b6'/%3E%3Cpath d='M282.437818 525.893818l65.582546 65.559273c90.507636-90.507636 237.405091-90.507636 327.912727 0l65.605818-65.559273c-126.743273-126.766545-332.334545-126.766545-459.101091 0z' fill='%239aa6b6'/%3E%3Cpath d='M151.272727 394.705455l65.582546 65.582545c162.978909-162.978909 427.333818-162.978909 590.312727 0L872.727273 394.705455c-199.237818-199.237818-522.24-199.237818-721.454546 0z' fill='%239aa6b6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzE1MSAzOTQgNzIyIDM2Mic+PHBhdGggZD0nTTQxMy42MDI5MDkgNjU3LjAzNTYzNkw1MTIgNzU1LjQzMjcyN2w5OC4zNzM4MTgtOTguMzk3MDkxYTEzOS4yNjQgMTM5LjI2NCAwIDAgMC0xOTYuNzcwOTA5IDB6JyBmaWxsPScjOWFhNmI2Jy8+PHBhdGggZD0nTTI4Mi40Mzc4MTggNTI1Ljg5MzgxOGw2NS41ODI1NDYgNjUuNTU5MjczYzkwLjUwNzYzNi05MC41MDc2MzYgMjM3LjQwNTA5MS05MC41MDc2MzYgMzI3LjkxMjcyNyAwbDY1LjYwNTgxOC02NS41NTkyNzNjLTEyNi43NDMyNzMtMTI2Ljc2NjU0NS0zMzIuMzM0NTQ1LTEyNi43NjY1NDUtNDU5LjEwMTA5MSAweicgZmlsbD0nIzlhYTZiNicvPjxwYXRoIGQ9J00xNTEuMjcyNzI3IDM5NC43MDU0NTVsNjUuNTgyNTQ2IDY1LjU4MjU0NWMxNjIuOTc4OTA5LTE2Mi45Nzg5MDkgNDI3LjMzMzgxOC0xNjIuOTc4OTA5IDU5MC4zMTI3MjcgMEw4NzIuNzI3MjczIDM5NC43MDU0NTVjLTE5OS4yMzc4MTgtMTk5LjIzNzgxOC01MjIuMjQtMTk5LjIzNzgxOC03MjEuNDU0NTQ2IDB6JyBmaWxsPScjOWFhNmI2Jy8+PC9zdmc+");
 }
 
 /* 两档亮色**逐一对应右边设备侧 chip 的颜色**（一个块只有一套语义色，
@@ -1948,7 +1948,7 @@ button::after {
    （与 .wifi-config-deliver-* 那次踩的是同一个优先级坑）。 */
 .wifi-pilot-ok .wifi-pilot-mark,
 .wifi-pilot-err .wifi-pilot-mark {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='151 394 722 362'%3E%3Cpath d='M413.602909 657.035636L512 755.432727l98.373818-98.397091a139.264 139.264 0 0 0-196.770909 0z' fill='%23ffffff'/%3E%3Cpath d='M282.437818 525.893818l65.582546 65.559273c90.507636-90.507636 237.405091-90.507636 327.912727 0l65.605818-65.559273c-126.743273-126.766545-332.334545-126.766545-459.101091 0z' fill='%23ffffff'/%3E%3Cpath d='M151.272727 394.705455l65.582546 65.582545c162.978909-162.978909 427.333818-162.978909 590.312727 0L872.727273 394.705455c-199.237818-199.237818-522.24-199.237818-721.454546 0z' fill='%23ffffff'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzE1MSAzOTQgNzIyIDM2Mic+PHBhdGggZD0nTTQxMy42MDI5MDkgNjU3LjAzNTYzNkw1MTIgNzU1LjQzMjcyN2w5OC4zNzM4MTgtOTguMzk3MDkxYTEzOS4yNjQgMTM5LjI2NCAwIDAgMC0xOTYuNzcwOTA5IDB6JyBmaWxsPScjZmZmZmZmJy8+PHBhdGggZD0nTTI4Mi40Mzc4MTggNTI1Ljg5MzgxOGw2NS41ODI1NDYgNjUuNTU5MjczYzkwLjUwNzYzNi05MC41MDc2MzYgMjM3LjQwNTA5MS05MC41MDc2MzYgMzI3LjkxMjcyNyAwbDY1LjYwNTgxOC02NS41NTkyNzNjLTEyNi43NDMyNzMtMTI2Ljc2NjU0NS0zMzIuMzM0NTQ1LTEyNi43NjY1NDUtNDU5LjEwMTA5MSAweicgZmlsbD0nI2ZmZmZmZicvPjxwYXRoIGQ9J00xNTEuMjcyNzI3IDM5NC43MDU0NTVsNjUuNTgyNTQ2IDY1LjU4MjU0NWMxNjIuOTc4OTA5LTE2Mi45Nzg5MDkgNDI3LjMzMzgxOC0xNjIuOTc4OTA5IDU5MC4zMTI3MjcgMEw4NzIuNzI3MjczIDM5NC43MDU0NTVjLTE5OS4yMzc4MTgtMTk5LjIzNzgxOC01MjIuMjQtMTk5LjIzNzgxOC03MjEuNDU0NTQ2IDB6JyBmaWxsPScjZmZmZmZmJy8+PC9zdmc+");
 }
 
 .wifi-config-state {
@@ -2211,11 +2211,11 @@ button::after {
 }
 
 .ota-progress-bar-fill-fail {
-  background: linear-gradient(90deg, #ff6b7a, #ff3863);
+  background: linear-gradient(90deg, var(--accent-coral), var(--accent-coral-deep));
 }
 
 .ota-progress-bar-fill-success {
-  background: linear-gradient(90deg, var(--color-moss), #38d66b);
+  background: linear-gradient(90deg, var(--color-moss), var(--accent-green-bright));
 }
 
 .ota-progress-detail {
@@ -2303,17 +2303,17 @@ button::after {
   border: 1rpx solid rgba(255, 255, 255, 0.22);
   border-radius: 18rpx;
   background:
-    radial-gradient(circle at 18% 12%, rgba(255, 179, 128, 0.24) 0%, transparent 34%),
-    radial-gradient(circle at 86% 10%, rgba(168, 120, 255, 0.18) 0%, transparent 34%),
+    radial-gradient(circle at 18% 12%, rgba(var(--accent-amber-rgb), 0.24) 0%, transparent 34%),
+    radial-gradient(circle at 86% 10%, rgba(var(--accent-purple-rgb), 0.18) 0%, transparent 34%),
     linear-gradient(160deg, var(--color-ink) 0%, var(--color-ink) 58%, var(--color-ink) 100%);
-  box-shadow: 0 18rpx 38rpx rgba(23, 32, 51, 0.18);
+  box-shadow: 0 18rpx 38rpx rgba(var(--ink-shadow-rgb), 0.18);
   box-sizing: border-box;
 }
 
 .sun-hero-card-sunset {
   background:
-    radial-gradient(circle at 20% 10%, rgba(255, 107, 122, 0.20) 0%, transparent 36%),
-    radial-gradient(circle at 86% 8%, rgba(168, 120, 255, 0.24) 0%, transparent 36%),
+    radial-gradient(circle at 20% 10%, rgba(var(--accent-coral-rgb), 0.20) 0%, transparent 36%),
+    radial-gradient(circle at 86% 8%, rgba(var(--accent-purple-rgb), 0.24) 0%, transparent 36%),
     linear-gradient(160deg, var(--color-ink) 0%, var(--color-ink) 58%, var(--color-ink) 100%);
 }
 
@@ -2334,7 +2334,7 @@ button::after {
   font-size: 30rpx;
   line-height: 1.1;
   font-weight: 800;
-  color: rgba(232, 238, 255, 0.62);
+  color: rgba(var(--paper-on-dark-rgb), 0.62);
 }
 
 .sun-symbol {
@@ -2357,12 +2357,12 @@ button::after {
 /* 日出：日面浮在地平线上方 + 向上光芒 */
 .sun-symbol,
 .sun-symbol-sunrise {
-  background-image: url("data:image/svg+xml,%3Csvg width='48' height='36' viewBox='0 0 48 36' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M10 27H38' stroke='%23c7cde2' stroke-opacity='.72' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M15 23C15 18.03 19.03 14 24 14C28.97 14 33 18.03 33 23' stroke='%23c7cde2' stroke-opacity='.72' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M24 11V4M24 4L19 9M24 4L29 9M7 23H3M45 23H41M12 13L9 10M36 13L39 10' stroke='%23c7cde2' stroke-opacity='.72' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0nNDgnIGhlaWdodD0nMzYnIHZpZXdCb3g9JzAgMCA0OCAzNicgZmlsbD0nbm9uZScgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJz48cGF0aCBkPSdNMTAgMjdIMzgnIHN0cm9rZT0nI2M3Y2RlMicgc3Ryb2tlLW9wYWNpdHk9Jy43Micgc3Ryb2tlLXdpZHRoPSczJyBzdHJva2UtbGluZWNhcD0ncm91bmQnLz48cGF0aCBkPSdNMTUgMjNDMTUgMTguMDMgMTkuMDMgMTQgMjQgMTRDMjguOTcgMTQgMzMgMTguMDMgMzMgMjMnIHN0cm9rZT0nI2M3Y2RlMicgc3Ryb2tlLW9wYWNpdHk9Jy43Micgc3Ryb2tlLXdpZHRoPSczJyBzdHJva2UtbGluZWNhcD0ncm91bmQnLz48cGF0aCBkPSdNMjQgMTFWNE0yNCA0TDE5IDlNMjQgNEwyOSA5TTcgMjNIM000NSAyM0g0MU0xMiAxM0w5IDEwTTM2IDEzTDM5IDEwJyBzdHJva2U9JyNjN2NkZTInIHN0cm9rZS1vcGFjaXR5PScuNzInIHN0cm9rZS13aWR0aD0nMycgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJy8+PC9zdmc+");
 }
 
 /* 日落：日面正沉入地平线 + 向下箭头（与日出明显不同） */
 .sun-symbol-sunset {
-  background-image: url("data:image/svg+xml,%3Csvg width='48' height='36' viewBox='0 0 48 36' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M10 27H38' stroke='%23c7cde2' stroke-opacity='.72' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M16 27C16 22.58 19.58 19 24 19C28.42 19 32 22.58 32 27' stroke='%23c7cde2' stroke-opacity='.72' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M24 3V10M24 10L19 5M24 10L29 5M7 27H3M45 27H41' stroke='%23c7cde2' stroke-opacity='.72' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0nNDgnIGhlaWdodD0nMzYnIHZpZXdCb3g9JzAgMCA0OCAzNicgZmlsbD0nbm9uZScgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJz48cGF0aCBkPSdNMTAgMjdIMzgnIHN0cm9rZT0nI2M3Y2RlMicgc3Ryb2tlLW9wYWNpdHk9Jy43Micgc3Ryb2tlLXdpZHRoPSczJyBzdHJva2UtbGluZWNhcD0ncm91bmQnLz48cGF0aCBkPSdNMTYgMjdDMTYgMjIuNTggMTkuNTggMTkgMjQgMTlDMjguNDIgMTkgMzIgMjIuNTggMzIgMjcnIHN0cm9rZT0nI2M3Y2RlMicgc3Ryb2tlLW9wYWNpdHk9Jy43Micgc3Ryb2tlLXdpZHRoPSczJyBzdHJva2UtbGluZWNhcD0ncm91bmQnLz48cGF0aCBkPSdNMjQgM1YxME0yNCAxMEwxOSA1TTI0IDEwTDI5IDVNNyAyN0gzTTQ1IDI3SDQxJyBzdHJva2U9JyNjN2NkZTInIHN0cm9rZS1vcGFjaXR5PScuNzInIHN0cm9rZS13aWR0aD0nMycgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJy8+PC9zdmc+");
 }
 
 /* 小号图标（明日时间行内用）：行在深色卡片上，沿用浅色描边，仅缩尺寸 */
@@ -2380,6 +2380,13 @@ button::after {
   color: var(--color-paper-raised);
 }
 
+/* 无数据占位（--:--）压成幽灵态：110rpx 全亮白会读成一排白色积木。
+   只降透明度不改字号——布局零位移，数据到手原地亮起。
+   2026-10-17 用户定档：0.24 仍显眼，降到 0.12 更隐约。 */
+.sun-primary-time-pending {
+  opacity: 0.12;
+}
+
 .sun-sky {
   position: relative;
   height: 196rpx;
@@ -2394,7 +2401,7 @@ button::after {
   top: 112rpx;
   height: 2rpx;
   z-index: 2;
-  background: rgba(232, 238, 255, 0.58);
+  background: rgba(var(--paper-on-dark-rgb), 0.58);
 }
 
 .sun-arc,
@@ -2430,12 +2437,12 @@ button::after {
 
 .sun-arc::before {
   top: 14rpx;
-  background-image: url("data:image/svg+xml,%3Csvg width='720' height='168' viewBox='0 0 720 168' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M0 150 C128 148 211 70 294 34 C382 -4 476 40 562 116 C612 160 666 164 720 152' fill='none' stroke='%23e6edff' stroke-opacity='.56' stroke-width='11' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0nNzIwJyBoZWlnaHQ9JzE2OCcgdmlld0JveD0nMCAwIDcyMCAxNjgnIHhtbG5zPSdodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2Zyc+PHBhdGggZD0nTTAgMTUwIEMxMjggMTQ4IDIxMSA3MCAyOTQgMzQgQzM4MiAtNCA0NzYgNDAgNTYyIDExNiBDNjEyIDE2MCA2NjYgMTY0IDcyMCAxNTInIGZpbGw9J25vbmUnIHN0cm9rZT0nI2U2ZWRmZicgc3Ryb2tlLW9wYWNpdHk9Jy41Nicgc3Ryb2tlLXdpZHRoPScxMScgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJy8+PC9zdmc+");
 }
 
 .sun-arc-shadow::before {
   top: -98rpx;
-  background-image: url("data:image/svg+xml,%3Csvg width='720' height='168' viewBox='0 0 720 168' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M0 150 C128 148 211 70 294 34 C382 -4 476 40 562 116 C612 160 666 164 720 152' fill='none' stroke='%230d1729' stroke-opacity='.50' stroke-width='11' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0nNzIwJyBoZWlnaHQ9JzE2OCcgdmlld0JveD0nMCAwIDcyMCAxNjgnIHhtbG5zPSdodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2Zyc+PHBhdGggZD0nTTAgMTUwIEMxMjggMTQ4IDIxMSA3MCAyOTQgMzQgQzM4MiAtNCA0NzYgNDAgNTYyIDExNiBDNjEyIDE2MCA2NjYgMTY0IDcyMCAxNTInIGZpbGw9J25vbmUnIHN0cm9rZT0nIzBkMTcyOScgc3Ryb2tlLW9wYWNpdHk9Jy41MCcgc3Ryb2tlLXdpZHRoPScxMScgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJy8+PC9zdmc+");
 }
 
 .sun-dot {
@@ -2444,7 +2451,7 @@ button::after {
   z-index: 3;
   width: 30rpx;
   height: 30rpx;
-  border: 3rpx solid #ffffff;
+  border: 3rpx solid var(--color-paper-raised);
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.12);
   box-shadow: 0 0 20rpx rgba(255, 255, 255, 0.28);
@@ -2480,14 +2487,14 @@ button::after {
   font-size: 19rpx;
   line-height: 1;
   letter-spacing: 0.20em;
-  color: rgba(232, 238, 255, 0.62);
+  color: rgba(var(--paper-on-dark-rgb), 0.62);
 }
 
 .sun-time-val {
   font-size: 30rpx;
   line-height: 1;
   font-weight: 500;
-  color: rgba(252, 239, 210, 0.92);
+  color: rgba(var(--glow-core-rgb), 0.92);
 }
 
 .sun-card-bottom {
@@ -2520,10 +2527,10 @@ button::after {
   min-width: 100rpx;
   min-height: 44px;
   padding: 8rpx 22rpx;
-  border: 1rpx solid rgba(199, 205, 226, 0.34);
+  border: 1rpx solid rgba(var(--paper-on-dark-dim-rgb), 0.34);
   border-radius: 999rpx;
-  background: rgba(199, 205, 226, 0.06);
-  color: rgba(199, 205, 226, 0.52);
+  background: rgba(var(--paper-on-dark-dim-rgb), 0.06);
+  color: rgba(var(--paper-on-dark-dim-rgb), 0.52);
   font-size: 24rpx;
   line-height: 1.15;
   font-weight: 800;
@@ -2562,7 +2569,7 @@ button::after {
   font-size: 23rpx;
   line-height: 1.35;
   font-weight: 700;
-  color: rgba(232, 238, 255, 0.68);
+  color: rgba(var(--paper-on-dark-rgb), 0.68);
 }
 
 .sun-book-next-item {
@@ -2574,7 +2581,7 @@ button::after {
 .sun-book-next-label {
   font-size: 20rpx;
   letter-spacing: 0.12em;
-  color: rgba(232, 238, 255, 0.46);
+  color: rgba(var(--paper-on-dark-rgb), 0.46);
 }
 
 .sun-book-next-time {
@@ -2583,7 +2590,7 @@ button::after {
 }
 
 .sun-book-next-sep {
-  color: rgba(232, 238, 255, 0.34);
+  color: rgba(var(--paper-on-dark-rgb), 0.34);
 }
 
 .sun-book-hint {
@@ -2626,27 +2633,8 @@ button::after {
   text-underline-offset: 6rpx;
 }
 
-.sun-empty {
-  margin-top: 12rpx;
-  padding: 16rpx;
-  border: 1rpx dashed var(--ink-18);
-  border-radius: 8rpx;
-  background: var(--color-paper-raised);
-  font-size: 22rpx;
-  line-height: 1.4;
-  color: var(--ink-64);
-  box-sizing: border-box;
-}
-
-.sun-empty-title {
-  font-weight: 800;
-  color: var(--color-ink);
-  font-size: 23rpx;
-}
-
-.sun-empty-desc {
-  margin-top: 6rpx;
-}
+/* 「未开通云开发」空态（.sun-empty 系列）已于 2026-10-18 随云函数下线一并删除：
+   日出日落改为本地天文计算后，不存在「云能力缺失导致整卡为空」的状态。 */
 
 .sun-effect-actions .secondary-btn {
   background: linear-gradient(135deg, var(--color-paper-raised), var(--color-paper-raised));
@@ -2658,6 +2646,177 @@ button::after {
 .sun-effect-actions,
 .sun-tip {
   display: none;
+}
+
+/* ============================================================
+   03 · 月相卡（2026-10-17）：日出卡的「月」对偶。
+   全部数据来自本地天文计算，视觉沿用深卡牌 + V2 令牌。
+
+   月相盘是**纯 CSS 画的**，不用图片也不用 SVG：
+     明暗界线在正投影下是一条椭圆，用「半圆 + 半椭圆」两张贴片拼出来，
+     亮面面积严格等于受照比例（算法端已做面积自检，见 utils/moon-times.js）。
+     几何写在这里，JS 只下发类名（左右侧 / 明暗）与百分比（宽度、左偏移）——
+     几何寸法一律走 WXSS，inline style 里只有 % ，避开 inline rpx 不可靠的老坑。
+   ============================================================ */
+.moon-panel {
+  margin-top: 18rpx;
+}
+
+.moon-hero-card {
+  position: relative;
+  padding: 26rpx 30rpx 30rpx;
+  overflow: hidden;
+  border: 1rpx solid rgba(var(--ink-shadow-rgb), 0.10);
+  border-radius: 18rpx;
+  background:
+    radial-gradient(circle at 84% 8%, rgba(var(--accent-purple-rgb), 0.14) 0%, transparent 34%),
+    linear-gradient(160deg, var(--color-ink) 0%, var(--color-ink) 100%);
+  box-shadow: 0 14rpx 30rpx rgba(var(--ink-shadow-rgb), 0.12);
+  box-sizing: border-box;
+}
+
+.moon-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.moon-card-label {
+  display: flex;
+  align-items: baseline;
+}
+
+/* MOON 小标与日出卡的 SUNSET / SUNRISE 标注同一套语言（小字 + 宽字距） */
+.moon-tag {
+  margin-right: 12rpx;
+  font-size: 19rpx;
+  line-height: 1;
+  letter-spacing: 0.20em;
+  color: rgba(var(--paper-on-dark-rgb), 0.46);
+}
+
+.moon-phase-name {
+  font-size: 30rpx;
+  line-height: 1.1;
+  font-weight: 800;
+  color: rgba(var(--paper-on-dark-rgb), 0.92);
+}
+
+.moon-age {
+  flex: 0 0 auto;
+  font-size: 21rpx;
+  color: rgba(var(--paper-on-dark-dim-rgb), 0.62);
+}
+
+.moon-card-body {
+  display: flex;
+  align-items: center;
+  gap: 32rpx;
+  margin-top: 24rpx;
+}
+
+.moon-disc {
+  position: relative;
+  flex: 0 0 auto;
+  width: 200rpx;
+  height: 200rpx;
+  border: 1rpx solid rgba(var(--paper-on-dark-rgb), 0.14);
+  border-radius: 50%;
+  overflow: hidden;
+  /* 明面 / 暗面两色只在这里定义一次，下面四张贴片样式共用 —— 改月面色改这一处即可。
+     暗面必须与卡片底色同色，读起来才像"被切掉"而不是"贴了个黑圆"。 */
+  --moon-lit: var(--glow-core);
+  --moon-dark: var(--color-ink);
+  background: var(--moon-dark);
+  box-sizing: border-box;
+}
+
+/* 两张贴片：一张永远是半圆（在被照亮的那一侧），一张是半椭圆。
+   半椭圆用「暗色」时=挖掉（朔附近，蛾眉月）；用「亮色」时=补上（望附近，盈凸/亏凸）。
+   绘制顺序由 WXML 保证：半圆在下、半椭圆在上。 */
+.moon-piece {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+
+/* 半椭圆的两个形态：百分比半径不用 rpx —— 横向半径取宽度 100%、纵向取高度 50%，
+   这样无论 JS 给的宽度百分比是多少，都自动是"半长轴=该宽度、半短轴=盘半径"的半椭圆。 */
+.moon-piece-right {
+  border-radius: 0 100% 100% 0 / 0 50% 50% 0;
+}
+
+.moon-piece-left {
+  border-radius: 100% 0 0 100% / 50% 0 0 50%;
+}
+
+.moon-piece-lit {
+  background: var(--moon-lit);
+}
+
+.moon-piece-dark {
+  background: var(--moon-dark);
+}
+
+.moon-illum {
+  flex: 1;
+  min-width: 0;
+}
+
+.moon-illum-value {
+  display: block;
+  font-size: 76rpx;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 0;
+  color: var(--color-paper-raised);
+}
+
+.moon-illum-label {
+  display: block;
+  margin-top: 10rpx;
+  font-size: 21rpx;
+  letter-spacing: 0.08em;
+  color: rgba(var(--paper-on-dark-dim-rgb), 0.70);
+}
+
+/* 规格行：图鉴式罗列。距离单独占整行（字太长，挤在半列里会折行） */
+.moon-spec-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20rpx 24rpx;
+  margin-top: 28rpx;
+  padding-top: 22rpx;
+  border-top: 1rpx solid rgba(var(--paper-on-dark-rgb), 0.10);
+}
+
+.moon-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+  min-width: 0;
+}
+
+.moon-spec-wide {
+  grid-column: 1 / -1;
+}
+
+.moon-spec-label {
+  font-size: 19rpx;
+  line-height: 1;
+  letter-spacing: 0.14em;
+  color: rgba(var(--paper-on-dark-rgb), 0.46);
+}
+
+.moon-spec-value {
+  font-size: 27rpx;
+  font-weight: 700;
+  color: rgba(var(--glow-core-rgb), 0.92);
+}
+
+.moon-spec-note {
+  font-size: 19rpx;
+  color: rgba(var(--paper-on-dark-dim-rgb), 0.62);
 }
 
 /* 旧的灯效芯片样式已被 .scene-tile 替代，此处保留失败回退 */
