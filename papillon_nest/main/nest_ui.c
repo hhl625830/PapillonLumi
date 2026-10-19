@@ -109,27 +109,13 @@ static const char *TAG = "nest_ui";
  * humidity pair that holds ±46 on the opposite side. */
 #define NEST_UI_CLOCK_DATE_Y 46
 
-/* Page indicator (D-22): five dots on a shallow arc along the bottom edge.
+/* Removed 2026-10-18: the five page dots (former D-22) are gone - they were
+ * never used to navigate and their 13 px hit circles on the bottom arc were
+ * the reason a tap on the lower half of any control jumped worlds: app_main
+ * tested PAGE_DOT before the per-world branches. Do not reintroduce them
+ * without also reintroducing that ordering problem.
  *
- * The cross-page overview (§0.2) asks for "r ~= 180, five per 72 degrees" while
- * the per-screen drawing (§2.2) shows a row along the bottom edge, and the two
- * cannot both hold - a full 72 degree circle pushes dots up the left and right
- * flanks, where they collide with each world's own content and stop reading as
- * a page position. The bottom arc wins: it is the smartwatch convention, it is
- * where the eye ends its scan and where the thumb lands, and §2.2 is the more
- * specific of the two sources.
- *
- * r = 176 with a 6 px dot occupies 173..179, the only band left once the dial's
- * own tick ring (163..175) and the 180 px visible radius are accounted for.
- * 9 degree spacing over a 36 degree span reads as a near-flat row. */
-#define NEST_UI_PAGE_DOT_R 176
-#define NEST_UI_PAGE_DOT_SIZE 6
-#define NEST_UI_PAGE_DOT_FIRST_DEG 108.0f   /* leftmost dot; counts down to 72 */
-#define NEST_UI_PAGE_DOT_STEP_DEG 9.0f
-/* Neighbouring dots sit 27.7 px apart, so half of that is the widest hit
- * radius that cannot make two dots ambiguous. */
-#define NEST_UI_PAGE_DOT_HIT_R 13
-/* Window after a local ring edit during which echoed status packets are ignored. */
+ * Window after a local ring edit during which echoed status packets are ignored. */
 #define NEST_UI_BRIGHT_ECHO_GUARD_MS 3000
 
 typedef enum {
@@ -177,16 +163,10 @@ typedef struct {
     lv_obj_t *bright_marker_value;
     lv_obj_t *toast;
     lv_timer_t *toast_timer;
-    lv_obj_t *page_dots[NEST_PAGE_COUNT];
     nest_ui_wifi_state_t wifi_state;
     lv_timer_t *wifi_anim_timer;
     int64_t wifi_state_since_ms;
     bool screensaver;
-    /* Dot centres in screen coordinates. Kept alongside the objects because the
-     * hit test needs them: lv_obj_get_x()/get_y() do not read back the position
-     * these dots are placed at (they come back 0), so asking LVGL is not an
-     * option here. */
-    lv_point_t page_dot_centers[NEST_PAGE_COUNT];
     lv_obj_t *boot_layer;
     lv_obj_t *boot_dial;
     lv_obj_t *boot_glow;
@@ -691,10 +671,11 @@ static void set_obj_transform(lv_obj_t *obj, int32_t angle, int32_t zoom)
 
 /* The colour the screen is painted, and the colour every world sits on.
  *
- * The two have to be the same, because the leaving page shrinks to 0.96 while
- * the arriving one dissolves over it (T6), and the 7 px it uncovers at the four
- * cardinal points is this colour - not the page's own. Any difference between
- * them shows up as a rim chasing the edge of the panel for 260 ms. */
+ * The two have to be the same. T6 slides the pages edge to edge, so they cover
+ * the panel between them, but the round panel bezel is not rectangular: at the
+ * extreme corners of the 360x360 box there is no lit pixel at all, and anything
+ * that peeks past a page's own background would show as a sliver of a
+ * different black chasing the edge for 260 ms. */
 #define NEST_UI_WORLD_BG_COLOR 0x04060A
 
 static lv_obj_t *make_fullscreen_panel(lv_obj_t *parent)
@@ -872,17 +853,6 @@ static void set_page_visible_locked(nest_page_t page)
     if (in_transition) {
         lv_obj_move_foreground(s_ui.color_overlay);
     }
-    /* D-22: same five dots on every world, only the highlight moves. The
-     * inactive grey is the Wi-Fi icon's disconnected grey, so the dial speaks
-     * one colour language for "nothing here". */
-    for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
-        if (!s_ui.page_dots[i]) {
-            continue;
-        }
-        bool active = (i == (uint8_t)page);
-        lv_obj_set_style_bg_color(s_ui.page_dots[i], lv_color_hex(active ? 0xF1FAEE : 0x4A5262), 0);
-        lv_obj_set_style_bg_opa(s_ui.page_dots[i], active ? LV_OPA_COVER : LV_OPA_60, 0);
-    }
     nest_music_set_visible(page == NEST_PAGE_MUSIC);
 }
 
@@ -1056,9 +1026,16 @@ static void hub_tilt_timer_cb(lv_timer_t *timer)
     if (target_y > -4 && target_y < 4) {
         target_y = 0;
     }
-    /* 指数缓动跟随（每 tick 走剩余 2/5）。 */
-    s_hub_tx += (target_x - s_hub_tx) * 2 / 5;
-    s_hub_ty += (target_y - s_hub_ty) * 2 / 5;
+    /* 指数缓动跟随。
+     *
+     * 3/10 at 30 Hz, not the 2/5 it used to be at 20 Hz. The follow is a
+     * one-pole low-pass with tau ~= 1/(k*f): 2/5 at 20 Hz was ~125 ms, 2/5 at
+     * 30 Hz would be ~83 ms, i.e. a different - and twitchier - feel for no
+     * reason. 3/10 at 30 Hz lands back on ~111 ms, so the ball answers the hand
+     * exactly as it did, while being redrawn 1.5x as often: same motion, half
+     * the time between the positions along it. */
+    s_hub_tx += (target_x - s_hub_tx) * 3 / 10;
+    s_hub_ty += (target_y - s_hub_ty) * 3 / 10;
     /* 接近零时吸附，避免整数截断卡在 1~2px。 */
     if (target_x == 0 && s_hub_tx > -2 && s_hub_tx < 2) {
         s_hub_tx = 0;
@@ -1460,34 +1437,6 @@ static void setup_pages(void)
     s_ui.hue = 174;
     s_ui.bright_angle = (1.0f - (float)s_light_brightness / 255.0f) * 180.0f;
 
-    /* Five dots, left to right = page 1..5. Created before the colour overlay
-     * so the palette, which is a full-screen sheet, covers them while it is
-     * open; they still sit above every world because the worlds were created
-     * first. */
-    for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
-        float angle = (NEST_UI_PAGE_DOT_FIRST_DEG - (float)i * NEST_UI_PAGE_DOT_STEP_DEG) *
-                      NEST_UI_PI / 180.0f;
-        int32_t cx = (int32_t)lroundf(180.0f + cosf(angle) * (float)NEST_UI_PAGE_DOT_R);
-        int32_t cy = (int32_t)lroundf(180.0f + sinf(angle) * (float)NEST_UI_PAGE_DOT_R);
-        lv_obj_t *dot = lv_obj_create(s_ui.screen);
-        lv_obj_remove_style_all(dot);
-        lv_obj_set_size(dot, NEST_UI_PAGE_DOT_SIZE, NEST_UI_PAGE_DOT_SIZE);
-        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_set_pos(dot, (lv_coord_t)(cx - NEST_UI_PAGE_DOT_SIZE / 2),
-                       (lv_coord_t)(cy - NEST_UI_PAGE_DOT_SIZE / 2));
-        s_ui.page_dots[i] = dot;
-        s_ui.page_dot_centers[i].x = (lv_coord_t)cx;
-        s_ui.page_dot_centers[i].y = (lv_coord_t)cy;
-    }
-    ESP_LOGI(TAG, "page dots r=%d size=%d at (%d,%d) (%d,%d) (%d,%d) (%d,%d) (%d,%d)",
-             NEST_UI_PAGE_DOT_R, NEST_UI_PAGE_DOT_SIZE,
-             s_ui.page_dot_centers[0].x, s_ui.page_dot_centers[0].y,
-             s_ui.page_dot_centers[1].x, s_ui.page_dot_centers[1].y,
-             s_ui.page_dot_centers[2].x, s_ui.page_dot_centers[2].y,
-             s_ui.page_dot_centers[3].x, s_ui.page_dot_centers[3].y,
-             s_ui.page_dot_centers[4].x, s_ui.page_dot_centers[4].y);
-
     s_ui.page = NEST_PAGE_TIME;
     set_page_visible_locked(s_ui.page);
     update_clock_page();
@@ -1811,7 +1760,12 @@ void nest_ui_init(void)
         s_ui.page_timer = lv_timer_create(page_timer_cb, 500, NULL);
     }
     if (s_ui.hub_tilt_timer == NULL) {
-        s_ui.hub_tilt_timer = lv_timer_create(hub_tilt_timer_cb, 50, NULL);
+        /* 33 ms = 30 Hz, which is what the comment on the callback has always
+         * claimed it ran at - it was created at 50 Hz ms and the two disagreed.
+         * 30 Hz also matches the IMU's 40 Hz sampling: the ball never redraws
+         * twice off the same sample, and it never waits a whole 50 ms for a
+         * new one. */
+        s_ui.hub_tilt_timer = lv_timer_create(hub_tilt_timer_cb, 33, NULL);
     }
     if (s_guard_timer == NULL) {
         s_guard_timer = lv_timer_create(guard_timer_cb, 500, NULL);
@@ -1991,14 +1945,10 @@ void nest_ui_set_page(nest_page_t page)
  * 1000 ms because a dropped clock tick there would leave the dial wrong. */
 #define NEST_UI_TRANSITION_LOCK_MS 20
 
-/* LVGL zooms in 1/256ths, the engine speaks permille. Same 256 as
- * NEST_UI_SLEEP_BUTTERFLY_ZOOM above. */
-#define NEST_UI_ZOOM_1X 256
-
-static int32_t zoom_permille_to_lvgl(uint16_t permille)
-{
-    return (int32_t)(((uint32_t)permille * NEST_UI_ZOOM_1X + 500U) / 1000U);
-}
+/* Set when a reset (post-transition) frame fails to take the LVGL lock and is
+ * therefore dropped. The caller keeps re-calling nest_ui_apply_transition() until
+ * this clears, so a page can never be left parked at its slide offset. */
+static bool s_reset_pending;
 
 static void transition_style_locked(nest_page_t page, bool running)
 {
@@ -2007,25 +1957,42 @@ static void transition_style_locked(nest_page_t page, bool running)
         return;
     }
     if (running) {
-        set_obj_transform(obj, 0,
-                          zoom_permille_to_lvgl(nest_transition_zoom_permille(page)));
+        /* T6: slide, do not scale. LVGL invalidates the intersection of the
+         * object with the panel, so a page standing half outside it only costs
+         * half a screen of pixels - and the strip it does paint is an integer
+         * translation, not a resample. The two participants are placed edge to
+         * edge, so between them they always cover the panel exactly. */
+        lv_obj_set_pos(obj, (lv_coord_t)nest_transition_offset_x(page), 0);
         set_obj_alpha(obj, (lv_opa_t)nest_transition_opacity(page));
         return;
     }
-    /* Reset both, or the page that entered at 1.04 stays oversized and the one
-     * that left stays transparent the next time it is shown. */
-    set_obj_transform(obj, 0, NEST_UI_ZOOM_1X);
+    /* Reset both, or the page that came to rest off-panel stays parked there
+     * the next time it is shown. */
+    lv_obj_set_pos(obj, 0, 0);
     set_obj_alpha(obj, LV_OPA_COVER);
 }
 
 void nest_ui_apply_transition(void)
 {
-    if (!nest_lcd_lock(NEST_UI_TRANSITION_LOCK_MS)) {
+    const bool running = nest_transition_active();
+
+    /* An animation frame is skippable (NEST_UI_TRANSITION_LOCK_MS): the next tick
+     * redraws a newer position anyway. The trailing reset frame is NOT - if it
+     * loses the LVGL lock race the to_page stays parked at its slide offset with
+     * the from_page still visible, i.e. the exact "stuck mid-switch" state seen on
+     * the NATURE -> MUSIC slide. The caller's `was_running || running` gate never
+     * retries that dropped frame, so it must wait the lock out here (1000 ms, the
+     * same budget as any other UI update). s_reset_pending keeps the caller
+     * calling until it lands even if this attempt is squeezed out too. */
+    const uint32_t lock_ms = running ? NEST_UI_TRANSITION_LOCK_MS : 1000;
+    if (!nest_lcd_lock(lock_ms)) {
+        if (!running) {
+            s_reset_pending = true;
+        }
         return;
     }
 
     const transition_context_t *ctx = nest_transition_context();
-    const bool running = nest_transition_active();
 
     transition_style_locked(ctx->from_page, running);
     transition_style_locked(ctx->to_page, running);
@@ -2035,9 +2002,15 @@ void nest_ui_apply_transition(void)
          * the only place the outgoing page is hidden again - which is exactly
          * what lets set_page_visible_locked() show two while it runs. */
         set_page_visible_locked(s_ui.page);
+        s_reset_pending = false;
     }
 
     nest_lcd_unlock();
+}
+
+bool nest_ui_transition_reset_pending(void)
+{
+    return s_reset_pending;
 }
 
 static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *index)
@@ -2145,23 +2118,6 @@ static nest_ui_control_t control_at_locked(uint16_t x, uint16_t y, uint8_t *inde
         }
     }
 
-    /* Page dots get last refusal: they live on the outermost ring, so a world's
-     * own controls are allowed to claim the tap first. D-22 - tap dot N to jump
-     * to world N. */
-    for (uint8_t i = 0; i < NEST_PAGE_COUNT; ++i) {
-        lv_obj_t *dot = s_ui.page_dots[i];
-        if (!dot) {
-            continue;
-        }
-        int32_t ddx = (int32_t)x - s_ui.page_dot_centers[i].x;
-        int32_t ddy = (int32_t)y - s_ui.page_dot_centers[i].y;
-        if (ddx * ddx + ddy * ddy <= NEST_UI_PAGE_DOT_HIT_R * NEST_UI_PAGE_DOT_HIT_R) {
-            if (index) {
-                *index = i;
-            }
-            return NEST_UI_CONTROL_PAGE_DOT;
-        }
-    }
     return NEST_UI_CONTROL_NONE;
 }
 

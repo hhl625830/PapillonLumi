@@ -602,7 +602,9 @@ static void player_task(void *arg)
         fclose(f);
 
         if (advance) {
-            /* Natural end of track: roll to the next one. */
+            /* Natural end of track. Only roll forward when there is a next track;
+             * on the last one (or a single-track card) we park at IDLE instead of
+             * looping, so playback stops rather than repeating forever. */
             if ((xTaskGetTickCount() - started_at) < pdMS_TO_TICKS(NEST_PLAYER_MIN_TRACK_MS)) {
                 /* Ended before it could have made a sound - count it like an
                  * unreadable file, or a list of dead entries spins the task. */
@@ -616,9 +618,14 @@ static void player_task(void *arg)
             } else {
                 dead_tracks = 0;
             }
-            s_player.want_index = (index + 1) % track_count();
-            set_state(NEST_PLAYER_STATE_PLAYING, s_player.want_index, 0,
-                      estimate_duration_s(s_player.want_index));
+            if (index + 1 < track_count()) {
+                s_player.want_index = (index + 1) % track_count();
+                set_state(NEST_PLAYER_STATE_PLAYING, s_player.want_index, 0,
+                          estimate_duration_s(s_player.want_index));
+            } else {
+                ESP_LOGI(TAG, "track %u finished (last in list); stopping", (unsigned)index);
+                set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+            }
         }
         /* Command-driven exits already updated state and want_index. */
     }
@@ -716,11 +723,17 @@ esp_err_t nest_player_init(void)
 static void post_cmd(uint8_t cmd, size_t index)
 {
     if (!s_player.ready) {
+        /* A tap that cannot be delivered used to vanish silently, which is
+         * indistinguishable from a tap the UI never received. */
+        ESP_LOGW(TAG, "cmd %u dropped: player not initialised", (unsigned)cmd);
         return;
     }
     player_msg_t msg = {.cmd = cmd, .index = index};
-    if (xQueueSend(s_player.queue, &msg, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "player command queue full");
+    /* Short block instead of 0 ticks: the UI post comes from the LVGL task and
+     * the decode task only ever holds the queue briefly, so a 20 ms wait turns
+     * a spurious drop into a real delivery without stalling the reflow. */
+    if (xQueueSend(s_player.queue, &msg, pdMS_TO_TICKS(20)) != pdTRUE) {
+        ESP_LOGW(TAG, "cmd %u dropped: queue full", (unsigned)cmd);
     }
 }
 

@@ -58,20 +58,26 @@
 #define NEST_LCD_BACKLIGHT_MAX_DUTY ((1 << NEST_LCD_BACKLIGHT_RES) - 1)
 #define NEST_LCD_BACKLIGHT_DEFAULT 70
 
-/* 40 -> 20: internal DRAM is the binding constraint on this board, not bandwidth.
+/* 20 lines. The LVGL draw buffers themselves live in PSRAM (see nest_lcd_init),
+ * which keeps the scarce internal DRAM free for BLE/Wi-Fi. But the SPI LCD panel
+ * driver, when NOT using psram_dma_direct, copies each flush into an INTERNAL
+ * DMA bounce buffer sized to the transfer. At 40 lines that bounce buffer is
+ * 28.8 KB, which exceeds the largest contiguous internal DMA block once
+ * BLE/Wi-Fi/BT have carved the reserved 32K pool -> every flush fails to
+ * allocate the priv TX buffer -> on_color_trans_done never fires -> LVGL busy-
+ * waits in wait_for_flushing() -> WDT reset (the original "won't boot" bug).
+ * 20 lines -> 14.4 KB bounce buffer, which fits comfortably (largest internal
+ * block stays ~36 KB at run time).
  *
- * Heap tracing in app_main shows internal starting at 227 KB, with BLE (~68 KB)
- * and Wi-Fi (~46 KB) leaving only ~819 B free and a 384 B largest block while
- * 8 MB of PSRAM sits idle. That is what made `esp_timer_create` and the BLE
- * controller's HCI init fail with NO_MEM and abort the board ~3 s after
- * power-up. CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384 forces every allocation
- * <= 16 KB onto internal, so PSRAM cannot relieve it - these two draw buffers
- * (2 x H_RES x LINES x 2, DMA-capable internal) are the one large chunk we own.
- * 20 lines gives back 28.8 KB.
- *
- * The cost is real: a full 360x360 refresh is 18 flushes instead of 9 and each
- * one waits for on_color_trans_done. */
+ * psram_dma_direct (= SPI_TRANS_DMA_USE_PSRAM) was tried as an alternative that
+ * streams the frame straight out of PSRAM, but on this QSPI panel it yields a
+ * BLACK SCREEN: GPDMA reads PSRAM directly and sees the not-yet-written-back
+ * cache lines (the CPU's lv_draw_sw_rgb565_swap output), so garbage/zeros go to
+ * the panel. The internal-bounce path is the proven, correct one - keep it. */
 #define NEST_LVGL_DRAW_BUF_LINES 20
+/* DMA buffers start on a cache line because the SPI peripheral streams them
+ * straight out of memory. */
+#define NEST_LCD_DMA_ALIGN 64
 #define NEST_LVGL_TICK_PERIOD_MS 2
 #define NEST_LVGL_TASK_MAX_DELAY_MS 500
 #define NEST_LVGL_TASK_MIN_DELAY_MS (1000 / CONFIG_FREERTOS_HZ)
@@ -96,6 +102,27 @@ static lv_display_t *s_display;
  * esp_lvgl_port uses a recursive mutex for exactly the same reason. */
 static SemaphoreHandle_t s_lvgl_lock;
 static bool s_ready;
+
+/* Flush-completion watchdog (see lvgl_flush_cb / flush_wdt_cb).
+ * The SPI LCD colour transfer can momentarily fail to allocate its internal DMA
+ * private buffer under Wi-Fi/BLE/BT memory pressure ("Failed to allocate priv
+ * TX buffer" in the boot log). That failure is asynchronous: draw_bitmap()
+ * still returns ESP_OK but the DMA transaction is never queued, so
+ * on_color_trans_done never fires and LVGL's flush state machine stays in
+ * "flushing" forever -> the LVGL task busy-waits and the task watchdog resets
+ * the chip (the "won't boot" symptom). The watchdog force-completes any flush
+ * whose ISR ack is missing, bounding the stall to FLUSH_WDT_TIMEOUT_MS. The
+ * value has to clear a FULL-SCREEN flush, not just a small dirty rect: a page
+ * slide invalidates the whole 360x360 panel (259 KB RGB565), and software
+ * render + SPI transfer of that can run past 40 ms. The original 40 ms was sized
+ * for idle/partial updates and silently dropped frames during a slide, which read
+ * as ghosting/smear that cleared once the page settled. 90 ms still catches a
+ * genuinely stuck SPI (the LVGL task watchdog is far longer) while letting a
+ * heavy full-screen flush complete. */
+#define NEST_LCD_FLUSH_WDT_TIMEOUT_MS 90
+static uint32_t s_flush_seq = 0;
+static bool s_flush_acked = true;
+static esp_timer_handle_t s_flush_wdt = NULL;
 
 static const st77916_lcd_init_cmd_t s_vendor_init_new[] = {
     {0xF0, (uint8_t[]){0x28}, 1, 0},
@@ -381,6 +408,12 @@ static esp_err_t install_lcd_io(uint32_t pclk_hz, esp_lcd_panel_io_handle_t *io_
         .lcd_param_bits = NEST_LCD_SPI_PARAM_BITS,
         .flags = {
             .quad_mode = 1,
+            /* NOTE: do NOT set .psram_dma_direct here. On this QSPI panel it makes
+             * GPDMA read the LVGL draw buffer straight out of PSRAM, but PSRAM is
+             * cacheable and the CPU's pixel writes (lv_draw_sw_rgb565_swap) sit in
+             * the cache, so the DMA sees stale/zero lines -> black screen. The
+             * internal-bounce-buffer path (default, since 20 draw-buffer lines fit
+             * internal DMA) copies correctly via the cache and is the working one. */
         },
     };
     return esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)NEST_LCD_HOST, &io_config, io_handle);
@@ -459,6 +492,7 @@ static bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_
     (void)edata;
     lv_display_t *display = (lv_display_t *)user_ctx;
     lv_display_flush_ready(display);
+    s_flush_acked = true;   /* real ISR completed this flush -> invalidate the watchdog */
     return false;
 }
 
@@ -469,8 +503,66 @@ static void lvgl_flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t 
     int offsety1 = area->y1;
     int offsety2 = area->y2;
 
-    lv_draw_sw_rgb565_swap(px_map, (offsetx2 + 1 - offsetx1) * (offsety2 + 1 - offsety1));
-    esp_lcd_panel_draw_bitmap(s_panel, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, px_map);
+    uint32_t px_cnt = (uint32_t)(offsetx2 + 1 - offsetx1) * (uint32_t)(offsety2 + 1 - offsety1);
+    lv_draw_sw_rgb565_swap(px_map, px_cnt);
+
+    /* The SPI colour transfer can momentarily fail to allocate its internal DMA
+     * private buffer under Wi-Fi/BLE/BT memory pressure (boot log:
+     * "Failed to allocate priv TX buffer"). The failure is asynchronous:
+     * esp_lcd_panel_draw_bitmap() still returns ESP_OK, but the DMA transaction
+     * is never actually queued, so on_color_trans_done never fires and
+     * lv_display_flush_ready() is never called. LVGL's flush state machine then
+     * stays in "flushing" forever -> the LVGL task busy-waits in
+     * wait_for_flushing() and the task watchdog resets the chip (the "won't boot"
+     * symptom). A synchronous ESP_FAIL (rare) has the same effect.
+     *
+     * We never trust the transfer to complete on its own: every flush arms a
+     * one-shot watchdog (flush_wdt_cb). If the real ISR acks first, the watchdog
+     * is a no-op; if it does not (dropped frame), the watchdog force-calls
+     * lv_display_flush_ready() so LVGL makes progress. The lost frame is
+     * repainted on the next tick. Worst-case stall is bounded by the timeout,
+     * far below the watchdog period. */
+    esp_err_t ret = ESP_FAIL;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        ret = esp_lcd_panel_draw_bitmap(s_panel, offsetx1, offsety1,
+                                        offsetx2 + 1, offsety2 + 1, px_map);
+        if (ret == ESP_OK) {
+            break;
+        }
+        ESP_LOGW(TAG, "draw_bitmap attempt %d failed (%s); retrying",
+                 attempt, esp_err_to_name(ret));
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+
+    if (ret == ESP_OK) {
+        s_flush_seq++;
+        s_flush_acked = false;
+        if (s_flush_wdt) {
+            esp_timer_stop(s_flush_wdt);
+            esp_timer_start_once(s_flush_wdt, NEST_LCD_FLUSH_WDT_TIMEOUT_MS * 1000);
+        }
+    } else {
+        /* Synchronous failure: drop the frame ourselves so LVGL can continue. */
+        ESP_LOGW(TAG, "draw_bitmap gave up (%s); dropping frame to avoid flush deadlock",
+                 esp_err_to_name(ret));
+        lv_display_flush_ready(display);
+        s_flush_acked = true;
+    }
+}
+
+/* One-shot watchdog for an in-flight LCD flush. Runs in the esp_timer task/ISR
+ * context; lv_display_flush_ready() is the same call the SPI completion ISR
+ * makes, so it is safe from here. Only force-completes if the real ISR has not
+ * acked the flush (the dropped-frame case) - a normal completion makes this a
+ * no-op, so there is never a spurious second flush_ready. */
+static void flush_wdt_cb(void *arg)
+{
+    (void)arg;
+    if (!s_flush_acked && s_display) {
+        ESP_LOGW(TAG, "flush %u stuck (ISRAck missing) -> force flush_ready", s_flush_seq);
+        lv_display_flush_ready(s_display);
+        s_flush_acked = true;
+    }
 }
 
 static void increase_lvgl_tick(void *arg)
@@ -522,10 +614,54 @@ static esp_err_t init_lvgl(void)
     s_display = lv_display_create(NEST_LCD_H_RES, NEST_LCD_V_RES);
     ESP_RETURN_ON_FALSE(s_display, ESP_ERR_NO_MEM, TAG, "create LVGL display failed");
 
-    size_t draw_buffer_sz = NEST_LCD_H_RES * NEST_LVGL_DRAW_BUF_LINES * sizeof(lv_color16_t);
-    void *buf1 = spi_bus_dma_memory_alloc(NEST_LCD_HOST, draw_buffer_sz, 0);
-    void *buf2 = spi_bus_dma_memory_alloc(NEST_LCD_HOST, draw_buffer_sz, 0);
-    ESP_RETURN_ON_FALSE(buf1 && buf2, ESP_ERR_NO_MEM, TAG, "allocate LVGL draw buffers failed");
+    /* Draw buffers: PSRAM first (keeps the scarce internal DRAM free for
+     * BLE/Wi-Fi, which is what actually ran the board out of memory before),
+     * then a shrinking internal-DRAM fallback rather than an outright abort.
+     *
+     * ESP32-S3's GDMA reads PSRAM through the cache when
+     * CONFIG_SOC_PSRAM_DMA_CAPABLE is set, so the SPI peripheral can stream the
+     * frame straight out of it - this is the normal, recommended LVGL-ESP32
+     * setup and the common case here. The fallback only matters if PSRAM is
+     * somehow unavailable (heap fragmentation, a board with dead PSRAM): a
+     * 10-line internal buffer is strictly better than a board that will not
+     * boot. At this point in init (before BLE/Wi-Fi) internal DRAM still has
+     * ~227 KB free, so even the smallest attempt is safe. */
+    size_t draw_buffer_sz = 0;
+    void *buf1 = NULL;
+    void *buf2 = NULL;
+    uint8_t used_lines = NEST_LVGL_DRAW_BUF_LINES;
+    const char *alloc_site = "PSRAM";
+
+    for (int attempt = 0; attempt < 3 && !(buf1 && buf2); ++attempt) {
+        const bool use_psram = (attempt == 0);
+        const uint8_t lines = use_psram ? NEST_LVGL_DRAW_BUF_LINES
+                                        : (attempt == 1 ? 20 : 10);
+        const uint32_t caps = use_psram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA)
+                                        : (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        const size_t sz = NEST_LCD_H_RES * lines * sizeof(lv_color16_t);
+        void *b1 = heap_caps_aligned_alloc(NEST_LCD_DMA_ALIGN, sz, caps);
+        void *b2 = heap_caps_aligned_alloc(NEST_LCD_DMA_ALIGN, sz, caps);
+        if (b1 && b2) {
+            buf1 = b1;
+            buf2 = b2;
+            draw_buffer_sz = sz;
+            used_lines = lines;
+            alloc_site = use_psram ? "PSRAM" : "internal DRAM (fallback)";
+            break;
+        }
+        if (b1) {
+            heap_caps_free(b1);
+        }
+        if (b2) {
+            heap_caps_free(b2);
+        }
+        ESP_LOGW(TAG, "draw buffer alloc failed: %u lines in %s", lines,
+                 use_psram ? "PSRAM" : "internal DRAM");
+    }
+    ESP_RETURN_ON_FALSE(buf1 && buf2, ESP_ERR_NO_MEM, TAG,
+                       "allocate LVGL draw buffers failed in PSRAM and internal DRAM");
+    ESP_LOGI(TAG, "draw buffers %u B x2 (%u lines) in %s", (unsigned)draw_buffer_sz,
+             used_lines, alloc_site);
 
     lv_display_set_buffers(s_display, buf1, buf2, draw_buffer_sz, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_color_format(s_display, LV_COLOR_FORMAT_RGB565);
@@ -539,6 +675,13 @@ static esp_err_t init_lvgl(void)
     ESP_RETURN_ON_ERROR(esp_timer_create(&tick_timer_args, &tick_timer), TAG, "create LVGL tick timer failed");
     ESP_RETURN_ON_ERROR(esp_timer_start_periodic(tick_timer, NEST_LVGL_TICK_PERIOD_MS * 1000), TAG,
                         "start LVGL tick timer failed");
+
+    const esp_timer_create_args_t wdt_timer_args = {
+        .callback = flush_wdt_cb,
+        .name = "lcd_flush_wdt",
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&wdt_timer_args, &s_flush_wdt), TAG,
+                        "create LCD flush watchdog failed");
 
     const esp_lcd_panel_io_callbacks_t callbacks = {
         .on_color_trans_done = notify_lvgl_flush_ready,

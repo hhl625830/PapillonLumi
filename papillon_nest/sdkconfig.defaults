@@ -70,10 +70,11 @@ CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_USE_FONT_COMPRESSED=y
 CONFIG_LV_BUILD_EXAMPLES=n
 CONFIG_LV_USE_DEMO_WIDGETS=n
-# Music page draws its own ring/disc/controls procedurally from real playback
-# energy (nest_player_get_music_energy); the LVGL music demo assets and
-# pre-baked spectrum tables are no longer linked, saving ~170 KB of flash.
-CONFIG_LV_USE_DEMO_MUSIC=n
+# Music page uses the LVGL music demo ARTWORK (cover + prev/play/pause/next +
+# slider knob) for its visuals. Only the referenced images get linked
+# (gc-sections drops the rest); the demo's pre-baked spectrum_1/2/3 tables are
+# NOT used - the ring is driven by real playback energy.
+CONFIG_LV_USE_DEMO_MUSIC=y
 CONFIG_FATFS_LFN_HEAP=y
 
 # Internal DRAM budget.

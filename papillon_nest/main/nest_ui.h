@@ -42,8 +42,6 @@ typedef enum {
     NEST_UI_CONTROL_MUSIC_PLAY,
     NEST_UI_CONTROL_MUSIC_NEXT,
     NEST_UI_CONTROL_WIFI_CONFIG,
-    /* D-22: tap the Nth page dot to jump to world N. `index` carries N. */
-    NEST_UI_CONTROL_PAGE_DOT,
 } nest_ui_control_t;
 
 typedef struct {
@@ -72,6 +70,10 @@ void nest_ui_set_page(nest_page_t page);
  *
  * Safe to call when nothing is running: that is the settle path. */
 void nest_ui_apply_transition(void);
+/* True while a post-transition reset frame is still pending because it could not
+ * take the LVGL lock. The caller keeps calling nest_ui_apply_transition() until
+ * this clears, so a page is never left parked at its slide offset. */
+bool nest_ui_transition_reset_pending(void);
 
 /* COLOR is no longer a world: the palette and the brightness ring live on a
  * cross-screen overlay so the same controls stay reachable from any world. */

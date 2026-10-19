@@ -30,17 +30,24 @@ extern "C" {
  * gesture cannot arrive inside a 54 ms window - the feature would never fire.
  * Half the time is 130 ms, which a deliberate reverse flick does reach.
  * NEST_TRANSITION_REVERSE_BOUNDARY_PERMILLE (500) stays the half marker. */
-#define NEST_TRANSITION_DURATION_MS 260
+#define NEST_TRANSITION_DURATION_MS 200
 #define NEST_TRANSITION_COOLDOWN_MS 80
-/* T6: the exit zoom spans the first 60% of the run. Both page layers remain
- * opaque while the zoom runs; page-level alpha blending made different scenes
- * overlap as a visible ghost. The alpha query therefore only reports layer
- * visibility, not an animated fade. */
-#define NEST_TRANSITION_EXIT_MS 156
 
-/* T6 zoom, in permille. */
-#define NEST_TRANSITION_EXIT_ZOOM_PM 960
-#define NEST_TRANSITION_ENTRY_ZOOM_PM 1040
+/* T6, revised 2026-10-18 (was a zoom): the pages TRANSLATE horizontally.
+ *
+ * A zoom kept both 360x360 layers inside the viewport for the entire run, so
+ * every animation frame painted two complete screens - and the outgoing one was
+ * hidden behind the arriving page's 1.04 scale anyway, i.e. half the pixels
+ * were drawn and then overdrawn. A slide leaves all but a strip of each page
+ * outside the panel, where LVGL clips it: one screen of pixels per frame
+ * instead of two, and an integer translation instead of scale resampling.
+ * This is the single biggest term in how smooth a page change feels, because
+ * the panel is on an 80 MHz SPI link where a full 360x360x2 frame costs ~26 ms.
+ *
+ * Both page layers stay fully opaque throughout, as they did: blending two
+ * different scenes reads as a ghost. The alpha query therefore reports layer
+ * visibility, not an animated fade. */
+#define NEST_TRANSITION_SLIDE_PX 360
 
 void nest_transition_init(void);
 
@@ -67,8 +74,11 @@ bool nest_transition_input_locked(void);
  * while a transition runs, so two worlds never both emit at full strength. */
 uint16_t nest_transition_weight(nest_page_t page);
 
-/* T6: what the UI should paint for one page right now. */
-uint16_t nest_transition_zoom_permille(nest_page_t page);
+/* T6: what the UI should paint for one page right now. offset_x is the page's
+ * x position in screen coordinates: 0 at rest, +-SLIDE_PX entirely off-screen.
+ * The two participants always sit edge to edge, so between them they cover the
+ * panel exactly - there is no gap for a background rim to show through. */
+int16_t nest_transition_offset_x(nest_page_t page);
 uint8_t nest_transition_opacity(nest_page_t page);
 
 const transition_context_t *nest_transition_context(void);

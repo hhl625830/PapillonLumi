@@ -213,7 +213,7 @@ static void test_transition_reverse_boundary(void)
     (void)nest_transition_tick(40);
 
     const uint16_t weight_before = nest_transition_weight(NEST_PAGE_MUSIC);
-    const uint16_t zoom_before = nest_transition_zoom_permille(NEST_PAGE_MUSIC);
+    const int16_t offset_before = nest_transition_offset_x(NEST_PAGE_MUSIC);
     const uint8_t opacity_before = nest_transition_opacity(NEST_PAGE_MUSIC);
 
     CHECK(nest_transition_reverse(), "T3: accepted inside the window");
@@ -230,9 +230,9 @@ static void test_transition_reverse_boundary(void)
     CHECK(nest_transition_weight(NEST_PAGE_MUSIC) == weight_before,
           "T3: weight is continuous across the cancel (%u -> %u)", weight_before,
           nest_transition_weight(NEST_PAGE_MUSIC));
-    CHECK(nest_transition_zoom_permille(NEST_PAGE_MUSIC) == zoom_before,
-          "zoom is continuous across the cancel (%u -> %u)", zoom_before,
-          nest_transition_zoom_permille(NEST_PAGE_MUSIC));
+    CHECK(nest_transition_offset_x(NEST_PAGE_MUSIC) == offset_before,
+          "offset is continuous across the cancel (%d -> %d)", offset_before,
+          nest_transition_offset_x(NEST_PAGE_MUSIC));
     CHECK(nest_transition_opacity(NEST_PAGE_MUSIC) == opacity_before,
           "opacity is continuous across the cancel (%u -> %u)", opacity_before,
           nest_transition_opacity(NEST_PAGE_MUSIC));
@@ -298,19 +298,25 @@ static void test_transition_visual(void)
     nest_transition_begin(NEST_PAGE_TIME, NEST_PAGE_NATURE, NEST_TRANSITION_DIR_RIGHT);
 
     /* T6: both pages stay opaque; the outgoing and incoming pages only change
-     * scale. Keeping the incoming page opaque avoids blending two scenes into
-     * the transient ghost reported during real page changes. */
-    const uint16_t entry_zoom_start = nest_transition_zoom_permille(NEST_PAGE_NATURE);
-    CHECK(entry_zoom_start == NEST_TRANSITION_ENTRY_ZOOM_PM,
-          "entering page starts at 1.04 (%u)", entry_zoom_start);
+     * position. Keeping the incoming page opaque avoids blending two scenes
+     * into the transient ghost reported during real page changes. */
+    const int16_t entry_offset_start = nest_transition_offset_x(NEST_PAGE_NATURE);
+    CHECK(entry_offset_start == -(int16_t)NEST_TRANSITION_SLIDE_PX,
+          "a rightward step enters from the left, one screen away (%d)",
+          entry_offset_start);
     CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 255, "entering page starts fully opaque");
     CHECK(nest_transition_opacity(NEST_PAGE_TIME) == 255, "leaving page starts opaque");
 
-    /* Both pages stay opaque in the middle too; only their zoom changes. */
+    /* Both pages stay opaque in the middle too; only their position changes.
+     * The two of them together still cover the panel exactly. */
     (void)nest_transition_tick(80);
-    const uint16_t exit_zoom = nest_transition_zoom_permille(NEST_PAGE_TIME);
-    CHECK(exit_zoom < 1000 && exit_zoom >= NEST_TRANSITION_EXIT_ZOOM_PM,
-          "leaving page is shrinking (%u)", exit_zoom);
+    const int16_t exit_offset = nest_transition_offset_x(NEST_PAGE_TIME);
+    const int16_t entry_offset = nest_transition_offset_x(NEST_PAGE_NATURE);
+    CHECK(exit_offset > 0 && exit_offset < (int16_t)NEST_TRANSITION_SLIDE_PX,
+          "leaving page is sliding out to the right (%d)", exit_offset);
+    CHECK(exit_offset - entry_offset == (int16_t)NEST_TRANSITION_SLIDE_PX,
+          "the two pages stay edge to edge - no seam for the background (%d / %d)",
+          exit_offset, entry_offset);
     CHECK(nest_transition_opacity(NEST_PAGE_TIME) == 255, "leaving page stays opaque through the transition");
     CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 255, "entering page stays opaque at 80 ms");
 
@@ -319,7 +325,8 @@ static void test_transition_visual(void)
         (void)nest_transition_tick(20);
         ++guard;
     }
-    CHECK(nest_transition_zoom_permille(NEST_PAGE_NATURE) == 1000, "entering page lands on 1.0");
+    CHECK(nest_transition_offset_x(NEST_PAGE_NATURE) == 0,
+          "entering page lands at rest on x=0");
     CHECK(nest_transition_opacity(NEST_PAGE_NATURE) == 255, "entering page ends opaque");
     /* The clock has stopped, so this is the idle state naming its owner: the
      * leaving page is hidden and reset to opaque by

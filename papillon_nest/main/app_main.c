@@ -76,9 +76,16 @@ static void log_heap(const char *step)
  * LVGL task. Keep it quicker than the touch poll gate so sampling is not delayed. */
 #define NEST_MAIN_LOOP_PERIOD_MS 5
 /* IMU posture sampling. Deliberately decoupled from the loop period: one sample
- * costs two I2C transactions (~1.3 ms at 100 kHz), and pick-up / put-down are
- * seconds-scale events, so 20 Hz is already past diminishing returns. */
-#define IMU_SAMPLE_PERIOD_MS 50
+ * costs two I2C transactions (~1.3 ms at 100 kHz).
+ *
+ * 20 Hz -> 40 Hz (2026-10-18). For the posture STATE MACHINE 20 Hz was already
+ * past diminishing returns - pick-up and put-down are seconds-scale events. The
+ * reason to sample faster is the posture VISUAL: the tilt-driven ball on the
+ * dial is drawn from these samples, and at 20 Hz a continuous tilt arrived in
+ * 50 ms steps that the eye reads as stepping rather than sliding. 40 Hz also
+ * sits above the 30 Hz the ball's own timer redraws at, so no redraw reuses a
+ * stale sample. */
+#define IMU_SAMPLE_PERIOD_MS 25
 #define NEST_STATUS_REFRESH_PERIOD_MS 5000
 #define NEST_TOUCH_TAP_MAX_PX 22
 #define NEST_TOUCH_LONG_PRESS_MS 700
@@ -395,13 +402,33 @@ static void handle_touch_event(const nest_touch_event_t *event)
         return;
     }
 
-    /* T4: SETTLING swallows TAP and HOLD, and so do the 80 ms that follow.
-     * A reverse swipe is the one thing that must still get through - it is how
-     * a page change gets cancelled (T3). */
-    const bool is_press = event->type == NEST_TOUCH_EVENT_SINGLE_CLICK ||
-                          event->type == NEST_TOUCH_EVENT_LONG_PRESS ||
-                          event->type == NEST_TOUCH_EVENT_DOUBLE_CLICK;
-    if (is_press && nest_transition_input_locked()) {
+    /* H5-a: while the provisioning panel is up it consumes EVERYTHING,
+     * including horizontal swipes - switching worlds underneath an open panel
+     * moves the world the panel is anchored to. This guard used to sit after
+     * the gesture verdict block, so a committed swipe still switched worlds,
+     * which contradicts the panel's own contract (nest_wifi_ui.c: it swallows
+     * horizontal swipes, H5-a disables page changes). */
+    if (nest_wifi_ui_is_open()) {
+        (void)nest_wifi_ui_touch(event);
+        return;
+    }
+
+    /* T4 (§10.9): SETTLING locks TAP and HOLD, and the 80 ms that follow
+     * ignore a new touch start. The old test only covered SINGLE_CLICK /
+     * LONG_PRESS / DOUBLE_CLICK - none of which nest_touch ever synthesises -
+     * so the rule was dead in practice and a tap landing inside a transition
+     * could still open the Wi-Fi panel or hit a MUSIC control.
+     *
+     * Swipes and the tail of a swipe must stay exempt: a reverse swipe is the
+     * only way to cancel a switch (T3), and if the UP that ends a swipe were
+     * swallowed the s_swipe_active flag would stay armed and eat the next
+     * real tap. */
+    const bool is_tap_release_event = event->type == NEST_TOUCH_EVENT_UP &&
+                                      is_tap_release(event);
+    if (nest_transition_input_locked() &&
+        (event->type == NEST_TOUCH_EVENT_DOWN ||
+         event->type == NEST_TOUCH_EVENT_MOVE ||
+         (is_tap_release_event && !s_swipe_active))) {
         ESP_LOGD(TAG, "input swallowed during transition/cooldown: type=%s",
                  nest_touch_event_name(event->type));
         return;
@@ -461,11 +488,6 @@ static void handle_touch_event(const nest_touch_event_t *event)
         /* COSMOS rotates its galaxy; T03 owns that animation. Nothing else in
          * the app layer may turn a circular drag into a page change. */
         ESP_LOGD(TAG, "gesture: circular drag arc=%u px", (unsigned)gesture->arc_px);
-        return;
-    }
-
-    if (nest_wifi_ui_is_open()) {
-        (void)nest_wifi_ui_touch(event);
         return;
     }
 
@@ -541,18 +563,11 @@ static void handle_touch_event(const nest_touch_event_t *event)
             break;
         }
 
-        /* Page dots are global navigation: the same five dots ride on every
-         * world, and D-22 has a tap on dot N jump straight to world N. Checked
-         * before the per-world branches below; the palette overlay is handled
-         * above, and it covers the dots while it is open. */
-        if (is_tap_release(event)) {
-            uint8_t dot_index = 0;
-            if (nest_ui_control_at(event->x, event->y, &dot_index) == NEST_UI_CONTROL_PAGE_DOT &&
-                dot_index < NEST_PAGE_COUNT) {
-                (void)nest_page_manager_request_page((nest_page_t)dot_index);
-                break;
-            }
-        }
+        /* Removed 2026-10-18: the page-dot branch that used to sit here. It ran
+         * BEFORE the per-world branches, so any tap that a world's own hit test
+         * declined fell through to the dots - which is how a tap on the lower
+         * half of a MUSIC control turned into a world jump. The dots are gone;
+         * nothing about the ordering below depends on them. */
 
         if (nest_page_manager_get_page() == NEST_PAGE_MUSIC && is_tap_release(event)) {
             uint8_t index = 0;
@@ -576,6 +591,14 @@ static void handle_touch_event(const nest_touch_event_t *event)
         } else if (nest_page_manager_get_page() == NEST_PAGE_NATURE && is_tap_release(event)) {
             /* Manual SS6.10: a tap in NATURE is a disturbance, not a menu. */
             nest_world_nature_disturb(event->x, event->y);
+        } else if (nest_page_manager_get_page() == NEST_PAGE_RHYTHM && is_tap_release(event)) {
+            /* Manual §8.7: a tap interrupts the resonance and the world
+             * re-focuses, and it is explicitly not a device command - so it
+             * does not go through nest_effect. T41 §3.2 turned that tap echo
+             * into a brightness pulse on the seated butterfly, but the path
+             * was unreachable: it hung off SINGLE_CLICK, and nest_touch never
+             * synthesises that event. A tap release is what actually arrives. */
+            nest_world_rhythm_disturb(event->x, event->y);
         } else if (nest_page_manager_get_page() == NEST_PAGE_TIME && is_tap_release(event)) {
             uint8_t index = 0;
             if (nest_ui_control_at(event->x, event->y, &index) == NEST_UI_CONTROL_WIFI_CONFIG) {
@@ -644,9 +667,6 @@ static void handle_touch_event(const nest_touch_event_t *event)
         if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_COSMOS) {
             s_swipe_active = true;
             send_current_effect(nest_ui_select_next_light_effect(1));
-        } else if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_MUSIC) {
-            s_swipe_active = true;
-            nest_ui_handle_music_control(NEST_UI_CONTROL_MUSIC_NEXT);
         }
         break;
 
@@ -654,9 +674,6 @@ static void handle_touch_event(const nest_touch_event_t *event)
         if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_COSMOS) {
             s_swipe_active = true;
             send_current_effect(nest_ui_select_next_light_effect(-1));
-        } else if (!s_brightness_dragging && !s_hue_dragging && nest_page_manager_get_page() == NEST_PAGE_MUSIC) {
-            s_swipe_active = true;
-            nest_ui_handle_music_control(NEST_UI_CONTROL_MUSIC_PREV);
         }
         break;
 
@@ -1080,7 +1097,8 @@ void app_main(void)
          * skipping it would leave two live worlds and the next world faded. */
         const bool transition_was_running = nest_transition_active();
         const bool transition_running = nest_transition_tick(saver_dt_ms);
-        if (transition_running || transition_was_running) {
+        if (transition_running || transition_was_running ||
+            nest_ui_transition_reset_pending()) {
             nest_ui_apply_transition();
         }
         /* Sampled far more often than the status refresh on purpose: the NO_MEM

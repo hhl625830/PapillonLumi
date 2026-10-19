@@ -55,6 +55,17 @@ static bool s_active;
 static bool s_rewinding;
 static uint32_t s_elapsed_ms;
 static uint32_t s_cooldown_ms;
+/* Which way the pages physically travel.
+ *
+ * This is NOT s_context.direction, and it must not be: nest_transition_reverse
+ * flips that one, because after a cancel the switch it describes now runs the
+ * other way. But the clock does not run the other way - it retraces. A slide
+ * keyed on s_context.direction would therefore teleport both pages to the
+ * opposite side of the panel in the single frame the cancel lands in (-141 px
+ * jumping to +141 px), which is the exact discontinuity T3 exists to avoid.
+ * The zoom it replaced never read direction at all, which is why this only
+ * became visible now. */
+static bool s_slide_forward;
 
 void nest_transition_init(void)
 {
@@ -66,6 +77,7 @@ void nest_transition_init(void)
     s_rewinding = false;
     s_elapsed_ms = 0;
     s_cooldown_ms = 0;
+    s_slide_forward = true;
     CLOCK_UNLOCK();
 }
 
@@ -73,6 +85,7 @@ void nest_transition_begin(nest_page_t from, nest_page_t to,
                            nest_transition_direction_t direction)
 {
     CLOCK_LOCK();
+    s_slide_forward = direction == NEST_TRANSITION_DIR_LEFT;
     s_context.from_page = from;
     s_context.to_page = to;
     s_context.direction = direction;
@@ -222,42 +235,27 @@ const transition_context_t *nest_transition_context(void)
     return &s_context;
 }
 
-/* T6: leaving page shrinks to 0.96 over the first 60% of the transition; the
- * entering page starts at 1.04 and lands on 1.0. */
-static int32_t span_progress(uint32_t start_ms, uint32_t span_ms)
-{
-    if (s_elapsed_ms <= start_ms) {
-        return 0;
-    }
-    const uint32_t done = s_elapsed_ms - start_ms;
-    if (done >= span_ms) {
-        return NEST_PAGE_PROGRESS_PERMILLE_FULL;
-    }
-    return (int32_t)(done * NEST_PAGE_PROGRESS_PERMILLE_FULL / span_ms);
-}
-
-uint16_t nest_transition_zoom_permille(nest_page_t page)
+int16_t nest_transition_offset_x(nest_page_t page)
 {
     if (!s_active) {
-        return NEST_PAGE_PROGRESS_PERMILLE_FULL;
+        return 0;
     }
+    /* One number drives both pages, so they cannot drift apart and leave a
+     * seam: the leaving page reaches the far edge in the same frame the
+     * arriving one reaches 0. */
+    const int32_t travel = (int32_t)NEST_TRANSITION_SLIDE_PX *
+                           s_context.progress_permille / NEST_PAGE_PROGRESS_PERMILLE_FULL;
+
     if (page == s_context.from_page) {
-        const int32_t p = span_progress(0U, NEST_TRANSITION_EXIT_MS);
-        return (uint16_t)(NEST_PAGE_PROGRESS_PERMILLE_FULL -
-                          ((NEST_PAGE_PROGRESS_PERMILLE_FULL -
-                            NEST_TRANSITION_EXIT_ZOOM_PM) *
-                           p / NEST_PAGE_PROGRESS_PERMILLE_FULL));
+        /* A forward (leftward) step: the old page leaves to the left. */
+        return (int16_t)(s_slide_forward ? -travel : travel);
     }
     if (page == s_context.to_page) {
-        /* Spans the whole run, not a delayed slice of it: the arriving page
-         * covers the viewport from the first frame while settling to 1.0. */
-        const int32_t p = span_progress(0U, NEST_TRANSITION_DURATION_MS);
-        return (uint16_t)(NEST_TRANSITION_ENTRY_ZOOM_PM -
-                          ((NEST_TRANSITION_ENTRY_ZOOM_PM -
-                            NEST_PAGE_PROGRESS_PERMILLE_FULL) *
-                           p / NEST_PAGE_PROGRESS_PERMILLE_FULL));
+        /* The arriving page enters from the opposite side, one screen away. */
+        const int32_t enter = (int32_t)NEST_TRANSITION_SLIDE_PX - travel;
+        return (int16_t)(s_slide_forward ? enter : -enter);
     }
-    return NEST_PAGE_PROGRESS_PERMILLE_FULL;
+    return 0;
 }
 
 uint8_t nest_transition_opacity(nest_page_t page)
