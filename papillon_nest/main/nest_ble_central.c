@@ -378,14 +378,26 @@ static void maybe_connect_first(nest_device_t *device)
  */
 #define NEST_BLE_NOTIFY_NOISE_WINDOW_MS 30000u
 
-static void note_unparsable_notify(int rc, uint16_t len)
+/* `data` may be NULL when the mbuf could not be flattened at all; `len` is then
+ * 0. The version byte and the first few bytes are logged because they are what
+ * identifies the revision the peer is actually speaking - "len=20" alone cost a
+ * full debugging round to map back to v4, and the next revision will be just as
+ * opaque without them. */
+static void note_unparsable_notify(int rc, const uint8_t *data, uint16_t len)
 {
     static uint32_t s_dropped = 0;
     static uint32_t s_window_start_ms = 0;
     static uint16_t s_last_len = 0;
+    static uint8_t s_last_head[16] = { 0 };
+    static size_t s_last_head_len = 0;
 
     s_dropped++;
     s_last_len = len;
+    s_last_head_len = 0;
+    if (data) {
+        s_last_head_len = (len < sizeof(s_last_head)) ? len : sizeof(s_last_head);
+        memcpy(s_last_head, data, s_last_head_len);
+    }
 
     const uint32_t now_ms = esp_log_timestamp();
     if (s_window_start_ms != 0 && (now_ms - s_window_start_ms) < NEST_BLE_NOTIFY_NOISE_WINDOW_MS) {
@@ -393,12 +405,16 @@ static void note_unparsable_notify(int rc, uint16_t len)
     }
 
     if (s_window_start_ms != 0) {
-        ESP_LOGW(TAG, "unparsable notify x%u in %us (last len=%u rc=%d) - peer protocol revision mismatch",
-                 (unsigned)s_dropped,
-                 (unsigned)((now_ms - s_window_start_ms) / 1000u), (unsigned)s_last_len, rc);
-    } else {
-        ESP_LOGW(TAG, "unparsable notify (len=%u rc=%d) - peer protocol revision mismatch",
+        ESP_LOGW(TAG, "unparsable notify x%u in %us (len=%u rc=%d) - peer protocol mismatch; "
+                      "last packet:",
+                 (unsigned)s_dropped, (unsigned)((now_ms - s_window_start_ms) / 1000u),
                  (unsigned)s_last_len, rc);
+    } else {
+        ESP_LOGW(TAG, "unparsable notify (len=%u rc=%d) - peer protocol mismatch; packet:",
+                 (unsigned)s_last_len, rc);
+    }
+    if (s_last_head_len > 0) {
+        ESP_LOG_BUFFER_HEX(TAG, s_last_head, s_last_head_len);
     }
     s_dropped = 0;
     s_window_start_ms = now_ms;
@@ -487,13 +503,13 @@ static int nest_ble_gap_event(struct ble_gap_event *event, void *arg)
         uint16_t len = 0;
         int rc = ble_hs_mbuf_to_flat(event->notify_rx.om, data, sizeof(data), &len);
         if (rc != 0) {
-            note_unparsable_notify(rc, 0);
+            note_unparsable_notify(rc, NULL, 0);
             return 0;
         }
 
         nest_papillon_status_t status;
         if (!nest_papillon_decode_status(data, len, &status)) {
-            note_unparsable_notify(0, len);
+            note_unparsable_notify(0, data, len);
             return 0;
         }
 

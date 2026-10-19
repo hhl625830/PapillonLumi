@@ -8,8 +8,52 @@
 extern "C" {
 #endif
 
-#define NEST_PAPILLON_STATUS_VERSION 3
-#define NEST_PAPILLON_STATUS_PACKET_LEN 15
+/* Status packet revisions.
+ *
+ * v3 is the 15-byte packet this firmware originally spoke. The butterfly moved
+ * to v4 (papillon_wing/main/papillon_ble.h: PAPILLON_BLE_STATUS_VERSION 4,
+ * PAPILLON_BLE_STATUS_PACKET_LEN 20) by APPENDING five bytes - wifi_status,
+ * fw major/minor/patch, battery_percent - leaving the first 15 untouched
+ * (papillon_ble.c:200 encode_status()). One decoder therefore covers both: v4 is
+ * read as v3 plus a tail, and older v3 peers keep working.
+ *
+ * Both are accepted. Requiring one exact length instead is what produced the
+ * "unparsable notify - peer protocol revision mismatch" log: a v4 peer failed
+ * the length check and the version check even though every field this side
+ * reads sits in the shared prefix. */
+#define NEST_PAPILLON_STATUS_VERSION_V3 3
+#define NEST_PAPILLON_STATUS_VERSION_V4 4
+#define NEST_PAPILLON_STATUS_PACKET_LEN_V3 15
+#define NEST_PAPILLON_STATUS_PACKET_LEN_V4 20
+
+/* Backwards-compatible aliases for existing callers. Prefer the explicit *_V3 /
+ * *_V4 names in new code: the "current version" is now a set, not a value. */
+#define NEST_PAPILLON_STATUS_VERSION NEST_PAPILLON_STATUS_VERSION_V3
+#define NEST_PAPILLON_STATUS_PACKET_LEN NEST_PAPILLON_STATUS_PACKET_LEN_V3
+
+/* The 14-byte ACK packet (papillon_wing/main/papillon_ble.h:
+ * PAPILLON_BLE_ACK_PACKET_LEN). Layout:
+ *     [0]      command_id being acknowledged
+ *     [1]      ack status (papillon_ble_ack_status_t, 0 = OK)
+ *     [2..3]   latency_ms, u16 LE
+ *     [4]      status version - the snapshot below starts here
+ *     [5]      mode
+ *     [6]      brightness
+ *     [7]      current_led_a
+ *     [8]      current_led_b
+ *     [9..10]  temperature_c_x100, i16 LE
+ *     [11..12] humidity_percent_x100, u16 LE
+ *     [13]     flags
+ *
+ * A butterfly sends this on its ack characteristic, and it is what a subscriber
+ * actually sees after issuing CMD_REQUEST_STATUS - observed on PAPILLON-4319A6
+ * as "07 00 06 00 04 12 ff ff ff 3c 04 6e 0a 1f" (cmd 0x07 REQUEST_STATUS,
+ * ack 0x00 OK, 6 ms, v4, mode 18, brightness 255, 10.84 degC, 26.70 %RH).
+ *
+ * It carries NO calibration offsets, env_alert_flags or v4 tail - only the ten
+ * bytes from [4]. Those fields stay zero and has_extended stays false. */
+#define NEST_PAPILLON_ACK_PACKET_LEN 14
+#define NEST_PAPILLON_ACK_STATUS_OFFSET 4
 
 /* nest_effect -> nest_radio is always expressed as one protocol-level effect
  * document. The command byte is kept separate from its bounded parameters so
@@ -96,6 +140,24 @@ typedef struct {
     int16_t temperature_offset_x100;
     int16_t humidity_offset_x100;
     uint8_t env_alert_flags;
+
+    /* v4 tail (bytes 15..19). Not sent by a v3 peer, so they are only
+     * meaningful when has_extended is true - check it before reading, do not
+     * assume the zeroes a v3 packet leaves behind are real readings. */
+    uint8_t wifi_status;
+    uint8_t fw_major;
+    uint8_t fw_minor;
+    uint8_t fw_patch;
+    uint8_t battery_percent;
+    bool has_extended;
+
+    /* Set when this snapshot came from a 14-byte ACK rather than a status
+     * packet. Callers that need a field the ACK does not carry (offsets,
+     * env_alert_flags, the v4 tail) must not treat its zeroes as readings. */
+    bool from_ack;
+    uint8_t ack_command_id;   /* which command was acknowledged */
+    uint8_t ack_status;       /* 0 = OK, else papillon_ble_ack_status_t */
+    uint16_t ack_latency_ms;
 } nest_papillon_status_t;
 
 bool nest_papillon_decode_status(const uint8_t *data, size_t len, nest_papillon_status_t *status);

@@ -58,6 +58,13 @@ typedef enum {
      * see ATT error codes (WeChat only surfaces its own), so without this byte
      * it cannot tell "window closed" from "the last run failed". */
     NEST_OTA_ERRCODE_WRITE_REJECTED = 13,
+    /* Refused before flashing a single byte because internal DMA headroom was
+     * already below what one LCD flush needs (see nest_dma_budget.h). Starting
+     * anyway would drop frames / tear the screen for the whole download, which
+     * is a worse outcome than a refused OTA. Not caused by the image itself, so
+     * it IS worth retrying - the remedy is "free memory and retry", not "fetch a
+     * different image". */
+    NEST_OTA_ERRCODE_LCD_DMA = 14,
 } nest_ota_errcode_t;
 
 /* User error codes (esp_err_t). */
@@ -69,6 +76,7 @@ typedef enum {
 #define NEST_OTA_ERR_HASH       ((esp_err_t)0x7006)
 #define NEST_OTA_ERR_OTA        ((esp_err_t)0x7007)
 #define NEST_OTA_ERR_NVS        ((esp_err_t)0x7008)
+#define NEST_OTA_ERR_LCD_DMA    ((esp_err_t)0x700E)
 
 /* One-time init: create the module lock and check for a stale in-progress
  * session left in NVS by a previous dropped connection (it is NOT auto-restored

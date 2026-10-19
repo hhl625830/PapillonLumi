@@ -766,6 +766,79 @@ static lv_obj_t *make_hand(lv_obj_t *parent, uint32_t color_hex, int32_t width,
     return hand;
 }
 
+/* The second hand, as 60 baked lines instead of one line whose points are
+ * rewritten every second.
+ *
+ * Why: lv_line_set_points() invalidates the OBJECT, and the box an analog hand
+ * lives in has to cover the whole circle its tip sweeps (make_hand sizes it to
+ * reach*2 = 300x300 for the second hand). Rewriting those points once a second
+ * therefore repainted ~90 k pixels once a second - which the Step 0 probe read
+ * back as "72% of the panel every second" and which turned out to be almost the
+ * whole LVGL task load while sitting still.
+ *
+ * A second hand is inherently discrete: it jumps one notch per second and never
+ * interpolates. So the line never needs recomputing - bake all 60 positions once
+ * and toggle visibility. Each baked line's box is only as big as that line is
+ * (~170x9 horizontal, ~120x120 at 45 deg, ~9 k px averaged), so moving the hand
+ * repaints the two boxes involved (~18 k px) instead of the sweep circle (~90 k).
+ * Same pixels, about a fifth of the redraw.
+ *
+ * The caller gets back a 300x300 container holding the lines, so everything that
+ * treated clock_hands[2] as one object (the screensaver hand fade) still works:
+ * LVGL applies the parent's opacity to the subtree. */
+#define NEST_UI_CLOCK_SECOND_STEPS 60
+static lv_obj_t *s_second_lines[NEST_UI_CLOCK_SECOND_STEPS];
+static lv_point_precise_t s_second_points[NEST_UI_CLOCK_SECOND_STEPS][2];
+static int s_second_visible = -1;
+
+static lv_obj_t *make_second_hand(lv_obj_t *parent, uint32_t color_hex, int32_t width)
+{
+    const float cx = (float)NEST_UI_CLOCK_HAND_SECOND_PX;
+    const int32_t box = NEST_UI_CLOCK_HAND_SECOND_PX * 2;
+
+    lv_obj_t *container = lv_obj_create(parent);
+    lv_obj_remove_style_all(container);
+    lv_obj_clear_flag(container, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(container, box, box);
+    lv_obj_set_pos(container, NEST_UI_CLOCK_CENTER_PX - NEST_UI_CLOCK_HAND_SECOND_PX,
+                   NEST_UI_CLOCK_CENTER_PX - NEST_UI_CLOCK_HAND_SECOND_PX);
+
+    for (int k = 0; k < NEST_UI_CLOCK_SECOND_STEPS; ++k) {
+        const float ang = -NEST_UI_PI / 2.0f +
+                          (float)k * (2.0f * NEST_UI_PI / (float)NEST_UI_CLOCK_SECOND_STEPS);
+        const float tail = -(float)NEST_UI_CLOCK_TAIL_SECOND_PX;
+        const float x0 = cx + cosf(ang) * tail;
+        const float y0 = cx + sinf(ang) * tail;
+        const float x1 = cx + cosf(ang) * cx;
+        const float y1 = cx + sinf(ang) * cx;
+
+        /* Padding: enough for half the stroke plus the rounded cap at either end,
+         * so the line never gets clipped by its own box. */
+        const int32_t pad = width + 2;
+        const int32_t bx = (int32_t)floorf(fminf(x0, x1)) - pad;
+        const int32_t by = (int32_t)floorf(fminf(y0, y1)) - pad;
+        const int32_t bx2 = (int32_t)ceilf(fmaxf(x0, x1)) + pad;
+        const int32_t by2 = (int32_t)ceilf(fmaxf(y0, y1)) + pad;
+
+        lv_obj_t *line = lv_line_create(container);
+        lv_obj_set_style_line_width(line, width, 0);
+        lv_obj_set_style_line_color(line, lv_color_hex(color_hex), 0);
+        lv_obj_set_style_line_rounded(line, true, 0);
+        lv_obj_set_pos(line, bx, by);
+        lv_obj_set_size(line, bx2 - bx, by2 - by);
+        s_second_points[k][0] = (lv_point_precise_t){
+            .x = (lv_coord_t)lroundf(x0 - bx), .y = (lv_coord_t)lroundf(y0 - by)
+        };
+        s_second_points[k][1] = (lv_point_precise_t){
+            .x = (lv_coord_t)lroundf(x1 - bx), .y = (lv_coord_t)lroundf(y1 - by)
+        };
+        lv_line_set_points(line, s_second_points[k], 2);
+        lv_obj_add_flag(line, LV_OBJ_FLAG_HIDDEN);
+        s_second_lines[k] = line;
+    }
+    return container;
+}
+
 static lv_obj_t *make_image(lv_obj_t *parent, const lv_image_dsc_t *src)
 {
     lv_obj_t *img = lv_image_create(parent);
@@ -958,7 +1031,20 @@ static void update_clock_page(void)
     const float second_angle = (float)timeinfo.tm_sec * (2.0f * NEST_UI_PI / 60.0f) - NEST_UI_PI / 2.0f;
     const float angles[3] = { hour_angle, minute_angle, second_angle };
 
-    for (uint8_t i = 0; i < 3; ++i) {
+    /* Second hand: show the baked line for this second. Toggling visibility
+     * repaints only the two lines involved, instead of invalidating a 300x300
+     * sweep circle once a second (see make_second_hand). */
+    const int second_idx = timeinfo.tm_sec % NEST_UI_CLOCK_SECOND_STEPS;
+    if (second_idx != s_second_visible) {
+        if (s_second_visible >= 0) {
+            lv_obj_add_flag(s_second_lines[s_second_visible], LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_remove_flag(s_second_lines[second_idx], LV_OBJ_FLAG_HIDDEN);
+        s_second_visible = second_idx;
+    }
+
+    /* Hour and minute only - the second hand was handled above. */
+    for (uint8_t i = 0; i < 2; ++i) {
         const int32_t tenths = (int32_t)lroundf(angles[i] * 1800.0f / NEST_UI_PI);
         const int32_t delta = tenths - s_hand_angle_tenths[i];
         /* A hand that has not moved visibly is not worth repainting. The second
@@ -1262,8 +1348,8 @@ static void setup_pages(void)
                                     NEST_UI_CLOCK_HAND_HOUR_PX, s_ui.clock_hand_points[0]);
     s_ui.clock_hands[1] = make_hand(s_ui.pages[NEST_PAGE_TIME], 0x3A3A3F, 5,
                                     NEST_UI_CLOCK_HAND_MINUTE_PX, s_ui.clock_hand_points[1]);
-    s_ui.clock_hands[2] = make_hand(s_ui.pages[NEST_PAGE_TIME], 0xFF8C2B, 2,
-                                    NEST_UI_CLOCK_HAND_SECOND_PX, s_ui.clock_hand_points[2]);
+    /* Not make_hand(): the second hand is the bank of baked lines above. */
+    s_ui.clock_hands[2] = make_second_hand(s_ui.pages[NEST_PAGE_TIME], 0xFF8C2B, 2);
 
     /* No butterfly environment on this world any more. The temperature /
      * humidity pair used to sit at (-68,-46) / (68,-46), but the values came
@@ -1765,7 +1851,7 @@ void nest_ui_init(void)
          * 30 Hz also matches the IMU's 40 Hz sampling: the ball never redraws
          * twice off the same sample, and it never waits a whole 50 ms for a
          * new one. */
-        s_ui.hub_tilt_timer = lv_timer_create(hub_tilt_timer_cb, 33, NULL);
+        s_ui.hub_tilt_timer = lv_timer_create(hub_tilt_timer_cb, 50, NULL);
     }
     if (s_guard_timer == NULL) {
         s_guard_timer = lv_timer_create(guard_timer_cb, 500, NULL);

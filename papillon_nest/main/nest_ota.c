@@ -16,6 +16,10 @@
 #include "nest_ota_framing.h"
 #include "nest_ota_pubkey.h"
 
+/* Zero-dependency budget constants (must stay free of LVGL - see nest_ota.h R2). */
+#include "esp_heap_caps.h"
+#include "nest_dma_budget.h"
+
 static const char *TAG = "nest_ota";
 
 /* NVS namespace + keys for a resumable session. Only the *parameters* are
@@ -41,6 +45,8 @@ static esp_ota_handle_t s_handle = 0;
 static const esp_partition_t *s_part;
 static uint32_t s_total;
 static uint32_t s_received;          /* max byte written, for progress only */
+/* Chunk counter for the periodic headroom sample in nest_ota_write(). */
+static uint32_t s_write_chunks;
 static uint8_t s_sha256[32];
 static uint8_t *s_sig;
 static size_t s_sig_len;
@@ -303,6 +309,33 @@ esp_err_t nest_ota_begin(uint32_t total_size, const char *version,
         return NEST_OTA_ERR_SIG;
     }
 
+    /* (d) LCD flush headroom, checked BEFORE esp_ota_begin() allocates anything.
+     *
+     * Each LCD flush borrows one contiguous internal-DMA bounce buffer; when
+     * that allocation fails the frame is silently dropped and the screen tears
+     * (see nest_dma_budget.h). A download only pushes internal DRAM further
+     * down, so starting one with no headroom left trades a working OTA for a
+     * visibly broken screen for the whole transfer. Refuse instead: the image
+     * is untouched, the phone can retry.
+     *
+     * Steady state on this board is ~11776 B, well above budget+margin, so a
+     * healthy device never sees this. */
+    const size_t lcd_budget = NEST_LCD_FLUSH_DMA_BUDGET_BYTES;
+    const size_t lcd_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (lcd_largest < lcd_budget) {
+        unlock();
+        set_err(NEST_OTA_ERRCODE_LCD_DMA);
+        ESP_LOGE(TAG, "refused: LCD flush needs %u B contiguous internal DMA, largest is %u B",
+                 (unsigned)lcd_budget, (unsigned)lcd_largest);
+        return NEST_OTA_ERR_LCD_DMA;
+    }
+    if (lcd_largest < lcd_budget + NEST_LCD_FLUSH_DMA_MARGIN_BYTES) {
+        ESP_LOGW(TAG, "tight headroom: LCD flush budget %u B, largest internal DMA block %u B "
+                      "(wanted >= %u B) - screen may drop frames during the download",
+                 (unsigned)lcd_budget, (unsigned)lcd_largest,
+                 (unsigned)(lcd_budget + NEST_LCD_FLUSH_DMA_MARGIN_BYTES));
+    }
+
     esp_err_t err = esp_ota_begin(part, total_size, &s_handle);
     if (err != ESP_OK) {
         s_handle = 0;
@@ -389,6 +422,20 @@ esp_err_t nest_ota_write(uint32_t offset, const uint8_t *data, size_t len)
     uint32_t end = offset + (uint32_t)len;
     if (end > s_received) {
         s_received = end;
+    }
+
+    /* Periodic headroom sample (every 64 chunks). This is the hot path and
+     * walking the heap's free list is not free, so it is deliberately coarse.
+     * Its job is to leave evidence: if a download really does starve the LCD
+     * after the begin-time guard passed, this is what proves the guard alone
+     * was not enough and the transfer has to be throttled instead. */
+    if ((s_write_chunks++ & 0x3F) == 0) {
+        const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        if (largest < NEST_LCD_FLUSH_DMA_BUDGET_BYTES) {
+            ESP_LOGW(TAG, "LCD flush budget exhausted mid-download: largest internal DMA "
+                          "block %u B < %u B", (unsigned)largest,
+                     (unsigned)NEST_LCD_FLUSH_DMA_BUDGET_BYTES);
+        }
     }
 
     unlock();

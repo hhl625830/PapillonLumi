@@ -819,6 +819,83 @@ static void bench_ota_autostart_tick(void)
 }
 #endif /* CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART */
 
+
+/* P0-1 (2026-10-18): IMU ingestion + posture reaction moved off the 5 ms
+ * app_main loop. The QMI8658 read is a blocking 100 kHz I2C transaction
+ * (~1.3 ms for STATUS0 + 12 data bytes); running it inline stalled touch
+ * dispatch and transition paint. It now runs at its own 40 Hz cadence on a
+ * dedicated task. Feed and the posture reaction stay together so motion state
+ * is consumed atomically (no cross-task race on nest_motion's internals). */
+static void imu_sampler_task(void *arg)
+{
+    (void)arg;
+    const TickType_t period = pdMS_TO_TICKS(IMU_SAMPLE_PERIOD_MS);
+    for (;;) {
+        if (nest_imu_available()) {
+            nest_imu_sample_t raw;
+            if (nest_imu_read(&raw) == ESP_OK) {
+                nest_motion_sample_t m = {
+                    .acc_x = raw.acc_x, .acc_y = raw.acc_y, .acc_z = raw.acc_z,
+                    .gyr_x = raw.gyr_x, .gyr_y = raw.gyr_y, .gyr_z = raw.gyr_z,
+                };
+                uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+                nest_motion_feed(&m, now_ms);
+
+                if (nest_device_store_connection_count() == 0) {
+                    nest_motion_tilt_t lean;
+                    nest_motion_tilt_screen(&lean);
+                    nest_world_rhythm_set_tilt(lean.x_permille, lean.y_permille);
+                    nest_world_nature_set_tilt(lean.x_permille, lean.y_permille);
+                } else {
+                    nest_world_rhythm_set_tilt(0, 0);
+                    nest_world_nature_set_tilt(0, 0);
+                }
+
+                if (nest_motion_take_onset()) {
+                    ESP_LOGI("app_main", "posture: ASTIR (intensity %u) -> wake + disturb",
+                             nest_motion_intensity());
+                    nest_saver_wake();
+                    switch (nest_page_manager_get_page()) {
+                    case NEST_PAGE_NATURE:
+                        nest_world_nature_disturb(180, 180);
+                        break;
+                    case NEST_PAGE_RHYTHM:
+                        nest_world_rhythm_disturb(180, 180);
+                        break;
+                    default:
+                        break;
+                    }
+                }
+                if (nest_motion_take_settle()) {
+                    ESP_LOGI("app_main", "posture: REST");
+                }
+            }
+        }
+        vTaskDelay(period);
+    }
+}
+
+/* Step 0 probe: per-task CPU% (needs CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS)
+ * and core affinity, so the core-0/1 split and any priority inversion show up
+ * before we re-balance tasks. */
+static void nest_perf_dump(void)
+{
+    static TaskStatus_t s_tasks[32];
+    uint32_t total_run_time = 0;
+    UBaseType_t n = uxTaskGetSystemState(s_tasks, 32, &total_run_time);
+    if (n == 0 || total_run_time == 0) {
+        return;
+    }
+    ESP_LOGI("app_main", "=== perf: %u tasks, totalRunTime=%u ===", n, total_run_time);
+    for (UBaseType_t i = 0; i < n; i++) {
+        const uint32_t pct = (s_tasks[i].ulRunTimeCounter * 100U) / total_run_time;
+        ESP_LOGI("app_main", "  %-16s core=%ld prio=%d cpu=%3u%% hw=%u",
+                 s_tasks[i].pcTaskName, (long)xTaskGetCoreID(s_tasks[i].xHandle),
+                 s_tasks[i].uxCurrentPriority, pct,
+                 s_tasks[i].usStackHighWaterMark);
+    }
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Papillon Nest V0 prototype start");
@@ -1037,9 +1114,16 @@ void app_main(void)
 
     int64_t last_status_refresh_ms = 0;
     int64_t last_heap_log_ms = 0;
-    /* IMU 采样节流：见主循环里的说明，20 Hz 而不是跟主循环的 5 ms 跑。 */
-    int64_t last_imu_sample_ms = 0;
+    int64_t last_perf_log_ms = 0;
     s_last_saver_tick_ms = esp_timer_get_time() / 1000;
+
+    /* P0-1: IMU sampling + posture reaction now run on imu_sampler_task at 40 Hz,
+     * so the blocking 100 kHz I2C read no longer stalls this 5 ms loop, touch
+     * dispatch, or transition paint. */
+    if (xTaskCreate(imu_sampler_task, "nest_imu", 2560, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE("app_main", "create IMU sampler task failed");
+    }
+
     while (true) {
         nest_touch_event_t event;
         if (nest_touch_poll(&event)) {
@@ -1107,6 +1191,10 @@ void app_main(void)
         if (now_ms - last_heap_log_ms >= 500) {
             last_heap_log_ms = now_ms;
             log_heap("run");
+        }
+        if (now_ms - last_perf_log_ms >= 15000) {
+            last_perf_log_ms = now_ms;
+            nest_perf_dump();
         }
         if (now_ms - last_status_refresh_ms >= NEST_STATUS_REFRESH_PERIOD_MS) {
             /* Snapshot refresh is driven by nest_ui's own page timer now; the
@@ -1243,78 +1331,11 @@ void app_main(void)
          * prov poll and nest_saver_tick - no task of its own. */
         nest_radio_coex_tick(NEST_MAIN_LOOP_PERIOD_MS);
 
-        /* IMU posture context ("静置与陪伴 / 拿起·轻倾 / 放回").
-         *
-         * Sampled at 20 Hz, NOT at the loop's 5 ms: one sample is two I2C
-         * transactions (STATUS0 + 12 data bytes) and at 100 kHz that is worth
-         * ~1.3 ms, so 200 Hz would spend a quarter of the CPU polling the bus.
-         * Pick-up and put-down are seconds-scale events - 20 Hz is far past
-         * the point of diminishing returns. */
-        if (nest_imu_available() && (now_ms - last_imu_sample_ms) >= IMU_SAMPLE_PERIOD_MS) {
-            last_imu_sample_ms = now_ms;
-            nest_imu_sample_t raw;
-            if (nest_imu_read(&raw) == ESP_OK) {
-                nest_motion_sample_t m = {
-                    .acc_x = raw.acc_x,
-                    .acc_y = raw.acc_y,
-                    .acc_z = raw.acc_z,
-                    .gyr_x = raw.gyr_x,
-                    .gyr_y = raw.gyr_y,
-                    .gyr_z = raw.gyr_z,
-                };
-                nest_motion_feed(&m, (uint32_t)now_ms);
-
-                /* T42（2026-10-17）倾斜把玩：**没有蝴蝶外设连接时**，板载 IMU
-                 * 的重力方向就是玩法本身 —— 终端往哪边倾，RHYTHM 中央彩蝶往
-                 * 哪边漂、NATURE 的节气粒子往哪边沉。
-                 *
-                 * 门控在这里而不在世界里：'有没有连蝴蝶'不是世界该回答的问题
-                 * （nest_device_store 是 L1，世界不得反手去查）。有物理蝶时
-                 * 必须清零 —— 那时主角是外面那只蝶，板子的姿态不该抢戏。
-                 *
-                 * 两个 set_tilt 只写各两个 int16，渲染侧再平滑消费，
-                 * 与 nest_world_*_disturb 同源、同为 app task 写内部态，R6 合规。 */
-                if (nest_device_store_connection_count() == 0) {
-                    nest_motion_tilt_t lean;
-                    /* 2026-10-17 修正：IMU 相对圆屏转了 90°（疑似贴反面），
-                     * 必须先把 IMU 帧重映射到屏幕帧，否则"向下倾→彩蝶向右飞"。 */
-                    nest_motion_tilt_screen(&lean);
-                    nest_world_rhythm_set_tilt(lean.x_permille, lean.y_permille);
-                    nest_world_nature_set_tilt(lean.x_permille, lean.y_permille);
-                } else {
-                    nest_world_rhythm_set_tilt(0, 0);
-                    nest_world_nature_set_tilt(0, 0);
-                }
-
-                /* 序曲 IMU（2026-10-16 用户要求"全部做起来"；探针早已 GO，1g=7986 LSB）。
-                 * 边沿正式接线：onset = 拿起/轻倾 → 解锁屏保 + 扰动当前世界（"温和回应"）。
-                 * 两个 disturb 入口与触摸路径同源（handle_touch_event:570/660），仅在 app
-                 * task 内改写世界内部状态、由 LVGL 任务消费，R6 合规。
-                 * 注：FROZEN §4.1 原定"IMU 拿起唤醒本版不启用"，此处经用户授权开启，
-                 * 属本版偏离，需 team-lead 回写手册 §4.1。 */
-                if (nest_motion_take_onset()) {
-                    ESP_LOGI(TAG, "posture: ASTIR (intensity %u) -> wake + disturb",
-                             nest_motion_intensity());
-                    nest_saver_wake();
-                    switch (nest_page_manager_get_page()) {
-                    case NEST_PAGE_NATURE:
-                        nest_world_nature_disturb(180, 180);
-                        break;
-                    case NEST_PAGE_RHYTHM:
-                        nest_world_rhythm_disturb(180, 180);
-                        break;
-                    default:
-                        /* TIME / COSMOS / MUSIC 暂无 disturb 入口：先解锁屏保，
-                         * 其"温和回应"视觉待单独拍板（COSMOS 九行星是 nest_ui.c
-                         * 私有静态，需另开出口）。 */
-                        break;
-                    }
-                }
-                if (nest_motion_take_settle()) {
-                    ESP_LOGI(TAG, "posture: REST");
-                }
-            }
-        }
+        /* P0-1 (2026-10-18): IMU ingestion + posture reaction moved to
+         * imu_sampler_task (40 Hz, own task). The QMI8658 read was a blocking
+         * 100 kHz I2C transaction (~1.3 ms) that stalled this 5 ms loop; it now
+         * runs off-loop so touch dispatch and transition paint are never blocked
+         * by the sensor read. Nothing here touches IMU anymore. */
 
         /* Everything that reacts to the provisioning session is handled here,
          * in order, right after the clock that drives it:

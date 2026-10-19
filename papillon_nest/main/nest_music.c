@@ -160,7 +160,7 @@ LV_IMAGE_DECLARE(img_lv_demo_music_slider_knob);
 
 /* ---- timing ----------------------------------------------------------- */
 
-#define NEST_MUSIC_VIZ_PERIOD_MS 33
+#define NEST_MUSIC_VIZ_PERIOD_MS 50   /* 20 Hz: smooth spectrum, ~33% less redraw than 30 Hz */
 /* Frames between rotation steps of the bar pattern (33 ms * 8 ~= 0.26 s). */
 #define NEST_MUSIC_ROT_FRAMES 8
 

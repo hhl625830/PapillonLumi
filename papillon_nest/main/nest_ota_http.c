@@ -19,6 +19,8 @@
 #include "sdkconfig.h"
 
 #include "nest_ota.h"
+/* Zero-dependency budget constants; see nest_dma_budget.h. */
+#include "nest_dma_budget.h"
 
 #if CONFIG_PAPILLON_NEST_OTA_TLS_BUNDLE
 #include "esp_crt_bundle.h"
@@ -531,6 +533,32 @@ esp_err_t nest_ota_http_start(void)
     ESP_LOGI(TAG, "heap before download: internal free=%u B, largest internal block=%u B, psram free=%u B",
              (unsigned)free_internal, (unsigned)largest,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+
+    /* LCD flush headroom, same rule the BLE direct-push path enforces in
+     * nest_ota_begin() - this path does not go through it (esp_https_ota owns the
+     * write side here), so the guard has to be repeated or Wi-Fi OTA would be
+     * the one way left to start a download with no bounce-buffer headroom.
+     * A failed bounce allocation is a dropped frame, i.e. a torn screen for the
+     * whole download; refusing is the better failure. See nest_dma_budget.h.
+     *
+     * Note MALLOC_CAP_DMA: the plain MALLOC_CAP_INTERNAL number logged above is
+     * not the pool a flush allocates from and can read much higher. */
+    const size_t lcd_budget = NEST_LCD_FLUSH_DMA_BUDGET_BYTES;
+    const size_t lcd_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (lcd_largest < lcd_budget) {
+        ESP_LOGE(TAG, "refused: LCD flush needs %u B contiguous internal DMA, largest is %u B",
+                 (unsigned)lcd_budget, (unsigned)lcd_largest);
+        nest_ota_set_errcode(NEST_OTA_ERRCODE_LCD_DMA);
+        return NEST_OTA_ERR_LCD_DMA;
+    }
+    if (lcd_largest < lcd_budget + NEST_LCD_FLUSH_DMA_MARGIN_BYTES) {
+        ESP_LOGW(TAG, "tight headroom: LCD flush budget %u B, largest internal DMA block %u B "
+                      "(wanted >= %u B)", (unsigned)lcd_budget, (unsigned)lcd_largest,
+                 (unsigned)(lcd_budget + NEST_LCD_FLUSH_DMA_MARGIN_BYTES));
+    }
+
+    ESP_LOGI(TAG, "LCD flush headroom: largest internal DMA block %u B (budget %u B)",
+             (unsigned)lcd_largest, (unsigned)lcd_budget);
 
     char version[32] = { 0 };
     char image[NEST_OTA_HTTP_IMAGE_MAX] = { 0 };

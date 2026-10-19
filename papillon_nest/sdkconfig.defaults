@@ -29,6 +29,11 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=64
 CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
 CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
 CONFIG_FREERTOS_HZ=1000
+# Step 0 perf probe: per-task run-time accounting so nest_perf_dump() can print
+# CPU% per task. Negligible overhead (accumulated on the 1 kHz tick ISR).
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
 # V3.0 §16: 01-09 slots. Pinned here because a stale sdkconfig silently wins
 # over the Kconfig default - the repo once built 3 slots while the headers said 9.
 # Change this and the Kconfig default together, then delete sdkconfig and rebuild.
@@ -133,3 +138,17 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
 CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
+
+# 台架 OTA 自动触发必须关闭（Kconfig 原文：生产必须为 n）。
+#
+# 2026-10-18 实测事故:开着它时,开机 ~18 s 后无条件发起一次 Wi-Fi OTA,TLS +
+# HTTP + OTA 缓冲吃掉内部 DMA 堆(largest block 掉到 7,168 B,而 LCD 的 SPI
+# bounce buffer 要 9,216 B)-> spicommon_dma_setup_priv_buffer() 失败 ->
+# panel_io_spi_tx_color() 失败 -> 那一帧根本没传进 panel。因为 LVGL 是
+# PARTIAL 渲染(只刷脏矩形,日志里 full(360x360) n=0),没刷到的区域就保留
+# 出厂 demo 的旧像素,屏上于是出现 "ESP32-S3-Touch-LCD-1.85 Test / SD Card"
+# 的残影 + 音乐页碎片。
+#
+# 真实 OTA 走小程序 BLE 0x04 命令,不需要这个台架钩子。台架要复测时再临时
+# 用 menuconfig 打开,出厂固件必须是 n。
+CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART=n
