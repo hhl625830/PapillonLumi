@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -41,7 +42,9 @@
 #include "nest_world_nature.h"
 #include "nest_world_rhythm.h"
 #include "nest_wifi_prov.h"
+#include "nest_ota.h"
 #include "nest_ota_http.h"
+#include "nest_ota_ui.h"
 #include "nest_wifi_ui.h"
 
 static const char *TAG = "papillon_nest";
@@ -120,6 +123,51 @@ static bool s_swipe_active;
  * was what allowed the old version to disagree with the arbiter about how long
  * a world had been idle. */
 static int64_t s_last_saver_tick_ms;
+
+/* --- W2 (power): the panel is the largest load on this board ---------------
+ * nest_saver only ever drew a veil - the backlight stayed at 70 % underneath
+ * it for the entire idle period, so a "sleeping" dial was still burning the
+ * single biggest budget item on the board. Dim with the veil, restore on
+ * wake, and ramp instead of jumping so it reads as the dial going to sleep. */
+#define NEST_BACKLIGHT_ACTIVE_PCT     70
+#define NEST_BACKLIGHT_SAVER_PCT       6
+#define NEST_BACKLIGHT_RAMP_PCT_PER_S 60
+static uint8_t s_backlight_pct = NEST_BACKLIGHT_ACTIVE_PCT;
+/* The target is written from two tasks: the app task's polling loop and the
+ * LVGL task's dispatch-path wake (handle_touch_event). A single aligned byte
+ * store is atomic on Xtensa so no lock is needed, but it must not be treated
+ * as loop-invariant by the optimiser - hence volatile. */
+static volatile uint8_t s_backlight_target_pct = NEST_BACKLIGHT_ACTIVE_PCT;
+
+static void set_backlight_target(uint8_t pct)
+{
+    s_backlight_target_pct = pct;
+}
+
+/* Driven from the 5 ms app loop. LEDC only - it never takes the LVGL lock
+ * (AGENTS.md §6: no hardware side effects inside the lock). */
+static void drive_backlight_ramp(uint32_t dt_ms)
+{
+    if (s_backlight_pct == s_backlight_target_pct) {
+        return;
+    }
+    uint32_t step = (dt_ms * NEST_BACKLIGHT_RAMP_PCT_PER_S) / 1000u;
+    if (step == 0u) {
+        step = 1u;
+    }
+    if (s_backlight_pct < s_backlight_target_pct) {
+        const uint32_t next = (uint32_t)s_backlight_pct + step;
+        s_backlight_pct = (next > s_backlight_target_pct) ? s_backlight_target_pct
+                                                          : (uint8_t)next;
+    } else {
+        const uint32_t next = (s_backlight_pct > step)
+                                  ? (uint32_t)s_backlight_pct - step
+                                  : 0u;
+        s_backlight_pct = (next < s_backlight_target_pct) ? s_backlight_target_pct
+                                                          : (uint8_t)next;
+    }
+    nest_lcd_set_backlight(s_backlight_pct);
+}
 static nest_wifi_state_t s_last_wifi_state = NEST_WIFI_STATE_DISABLED;
 /* The coexistence state is watched alongside the driver state because the icon
  * mapping below is edge-triggered on the driver only. A provisioning success
@@ -399,6 +447,8 @@ static void handle_touch_event(const nest_touch_event_t *event)
      * the window where the veil came down between posting and dispatch. */
     if (nest_ui_screensaver_active()) {
         nest_ui_set_screensaver(false);
+        /* W2: same wake as the polling loop, seen from the LVGL task. */
+        set_backlight_target(NEST_BACKLIGHT_ACTIVE_PCT);
         return;
     }
 
@@ -896,10 +946,49 @@ static void nest_perf_dump(void)
     }
 }
 
+/* --- W1 (power): dynamic frequency scaling --------------------------------
+ *
+ * CONFIG_PM_ENABLE was off, so the S3 sat at 240 MHz for the whole session,
+ * asleep dial included. DFS lets the CPU fall to 80 MHz whenever no task is
+ * runnable and climb back the moment one is.
+ *
+ * Light sleep is deliberately NOT enabled here. This is an always-on QSPI
+ * panel whose refresh is driven by the CPU, and gating the CPU mid-refresh
+ * shows up as a visible stutter; that is the W3 follow-up and it needs
+ * on-glass proof that the ST77916 holds its image before it ships.
+ *
+ * Peripheral clocks are unaffected: on the S3 the APB bus stays at 80 MHz
+ * across DFS, so the 80 MHz LCD SPI, I2C, the console UART and the LEDC
+ * backlight PWM keep their rates. Confirm the console baud and the panel on
+ * the first DFS build anyway. */
+static void configure_cpu_dfs(void)
+{
+#if defined(CONFIG_PM_ENABLE)
+    esp_pm_config_t pm = {
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .min_freq_mhz = 80,
+        .light_sleep_enable = false,
+    };
+    const esp_err_t ret = esp_pm_configure(&pm);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "DFS unavailable (%s) - CPU pinned at %d MHz",
+                 esp_err_to_name(ret), CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+        return;
+    }
+    ESP_LOGI(TAG, "DFS on: %d..%d MHz, light sleep off",
+             (int)pm.min_freq_mhz, (int)pm.max_freq_mhz);
+#else
+    ESP_LOGW(TAG, "CONFIG_PM_ENABLE off - CPU pinned at %d MHz",
+             CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+#endif
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Papillon Nest V0 prototype start");
     log_heap("boot");
+
+    configure_cpu_dfs();
 
     nest_device_store_init();
     ESP_LOGI(TAG, "nest_rhythm_layout selfcheck: %s",
@@ -1138,6 +1227,8 @@ void app_main(void)
              * jump worlds, so the wake-up press is consumed here. */
             if (nest_ui_screensaver_active()) {
                 nest_ui_set_screensaver(false);
+                /* W2: waking the dial restores the panel brightness. */
+                set_backlight_target(NEST_BACKLIGHT_ACTIVE_PCT);
             } else {
                 (void)post_touch_event(&event);
             }
@@ -1166,8 +1257,17 @@ void app_main(void)
              * run, because the sleeping butterfly was a child of the TIME page
              * and a veil nobody could see would swallow the first tap. Moving
              * the layer to the screen removed the reason for the gate. */
+            /* W2: the veil and the backlight move together. The arbiter is the
+             * only authority on asleep, so the brightness follows its verdict
+             * rather than the UI's copy of it. */
+            set_backlight_target(nest_saver_active() ? NEST_BACKLIGHT_SAVER_PCT
+                                                     : NEST_BACKLIGHT_ACTIVE_PCT);
             nest_ui_set_screensaver(nest_saver_active());
         }
+
+        /* W2: ramp the panel brightness toward whatever the arbiter asked for.
+         * Cheap when steady - it returns immediately on a match. */
+        drive_backlight_ramp(saver_dt_ms);
 
         /* T2: advance the world-transition clock and paint it.
          *
@@ -1308,6 +1408,24 @@ void app_main(void)
          * same call also pushes state changes to the phone and reconciles the
          * provisioning advertisement. */
         nest_wifi_prov_poll();
+
+        /* OTA watchdog. Must run on the app task for the same reason the poll
+         * does - it ends a transfer, and ending one means esp_ota_abort() plus
+         * an NVS erase, neither of which belongs on the NimBLE host task.
+         *
+         * It is what gives an interrupted upgrade an ending. Without it a phone
+         * that went to the background left the device in RECEIVING forever,
+         * holding a stale session in NVS, with a progress number frozen at
+         * wherever the last chunk landed - indistinguishable from a transfer
+         * that was still working. Runs even when no OTA is in flight: the tick
+         * exits on the state check, and the alternative is a second call site
+         * that someone has to remember to add. */
+        nest_ota_tick();
+
+        /* The screen half of the same story. Kept separate from the watchdog on
+         * purpose: one decides whether the transfer is still alive, the other
+         * only ever reports what the transfer says about itself. */
+        nest_ota_ui_tick();
 
         /* Bench OTA hook: no-op unless CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART
          * is on, and then exactly one attempt per boot. Same task context as

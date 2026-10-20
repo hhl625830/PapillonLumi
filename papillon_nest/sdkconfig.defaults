@@ -44,6 +44,21 @@ CONFIG_PAPILLON_NEST_MAX_DEVICES=9
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # Same 360x360 QSPI round panel reference designs run the S3 at 240 MHz.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# W1 (power): CONFIG_PM_ENABLE used to be off, so the S3 sat at 240 MHz even
+# while the dial was asleep. Enable dynamic frequency scaling - the CPU drops
+# to 80 MHz when no task is runnable and climbs back on demand. Auto light
+# sleep is deliberately NOT requested: esp_pm_configure() passes
+# light_sleep_enable=false because this is an always-on QSPI panel driven by
+# the CPU, and gating the CPU mid-refresh shows up as a visible stutter. That
+# is the W3 follow-up and it needs on-glass proof first.
+#
+# DFS itself is configured at run time by configure_cpu_dfs() in app_main.c
+# (esp_pm_configure, min 80 MHz). There is no PM_DFS_INIT_AUTO here on purpose:
+# it would hard-code min = XTAL at startup, and the app's own call is the one
+# place the range is documented.
+# NOTE: sdkconfig.defaults only supplies values that are NOT already set in
+# sdkconfig; changing an existing option requires editing sdkconfig too.
+CONFIG_PM_ENABLE=y
 # The 4k-glyph CJK font lives in flash; a 64 KB / 64 B data cache noticeably
 # improves glyph lookup hit rate during text rendering.
 CONFIG_ESP32S3_DATA_CACHE_64KB=y
@@ -58,7 +73,15 @@ CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1=y
 
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+# P1 (perf + power): the 500 ms heap trace and the 15 s perf dump are blocking
+# UART writes that cost both CPU time and milliamps. Default to WARN, but keep
+# the compile-time ceiling at INFO so a field unit can be re-opened at runtime
+# with esp_log_level_set("*", ESP_LOG_INFO) without a rebuild.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL=2
+CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_LOG_LEVEL=2
 CONFIG_LV_COLOR_DEPTH_16=y
 CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_LV_USE_CLIB_STRING=y
