@@ -365,6 +365,8 @@ Page(Object.assign({
       clearTimeout(this._scanStopTimer)
       this._scanStopTimer = null
     }
+    // 扫描兜底定时器（全量降级 / getBluetoothDevices 轮询）同理，页面卸载后必须收掉
+    this.clearScanTimers()
     this.disconnectAll()
     wx.closeBluetoothAdapter()
     wx.offBLECharacteristicValueChange()

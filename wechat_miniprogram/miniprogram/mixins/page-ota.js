@@ -200,6 +200,9 @@ module.exports = {
 
     wx.offBluetoothDeviceFound()
     wx.onBluetoothDeviceFound(this.handleDeviceFound.bind(this))
+    // OTA 定位扫描同样带 services 过滤，回报的必然是蝴蝶；这里显式置位，
+    // 免得上一次首页兜底留下的「全量扫描」标记让 handleDeviceFound 二次过滤误杀。
+    this._scanFiltered = true
     wx.startBluetoothDevicesDiscovery({
       allowDuplicatesKey: false,
       services: [SERVICE_UUID],

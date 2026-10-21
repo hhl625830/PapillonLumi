@@ -27,7 +27,8 @@ const {
   bufferToHex,
   bytesToBuffer,
   describeProperties,
-  normalizeUuid
+  normalizeUuid,
+  parseAdvertisedUuids
 } = require('../utils/ble-protocol')
 const {
   bytesToHex,
@@ -166,34 +167,107 @@ module.exports = {
     })
   },
 
+  // 清掉扫描兜底用的两个定时器。停止扫描 / 建链 / 页面卸载都要调，
+  // 否则全量降级会在扫描已经结束后再起一次 discovery。
+  clearScanTimers() {
+    if (this._scanFallbackTimer) {
+      clearTimeout(this._scanFallbackTimer)
+      this._scanFallbackTimer = null
+    }
+    if (this._scanPullTimer) {
+      clearInterval(this._scanPullTimer)
+      this._scanPullTimer = null
+    }
+  },
+
   scanDevices() {
     wx.offBluetoothDeviceFound()
     wx.onBluetoothDeviceFound(this.handleDeviceFound.bind(this))
 
+    this.clearScanTimers()
+    this.startDiscovery([SERVICE_UUID])
+    this.pullDiscoveredDevices()
+
+    // 第二层保险：个别安卓机型带着 services 过滤一条都不回（系统扫描过滤器对
+    // 128 位 UUID 的实现不一致）。3 秒后仍一无所获，改成全量扫描 —— 过滤交给
+    // handleDeviceFound（服务 UUID 或名字命中），功能等价，只是周围设备会多一些。
+    this._scanFallbackTimer = setTimeout(() => {
+      this._scanFallbackTimer = null
+      if (this._unloaded || !this.data.scanning || this.data.devices.length) {
+        return
+      }
+      if (wx.stopBluetoothDevicesDiscovery) {
+        wx.stopBluetoothDevicesDiscovery({ complete: () => {} })
+      }
+      this.addLog('未发现设备，改为全量扫描')
+      this.startDiscovery(null)
+    }, 3000)
+  },
+
+  // 两个分支分开写：「不过滤」必须是不传 services 字段 —— 传空数组在
+  // 部分基础库上会被当成「过滤所有」，一条设备都回不来。
+  startDiscovery(services) {
+    // 全量扫描时 onBluetoothDeviceFound 不再只回蝴蝶，handleDeviceFound 必须自己判。
+    this._scanFiltered = !!(services && services.length)
+    const onSuccess = () => {
+      const sessions = { ...this.sessions }
+      Object.keys(sessions).forEach(deviceId => {
+        sessions[deviceId].lastSeenAt = 0
+      })
+      this.syncSessionsToView(sessions, this.data.activeDeviceId, {
+        busy: false,
+        scanning: true,
+        scanButtonText: '继续扫描'
+      })
+      this.addLog('开始扫描 PAPILLON')
+    }
+    const onFail = err => {
+      this.setData({
+        busy: false,
+        scanning: false,
+        scanButtonText: '重新扫描'
+      })
+      this.addLog(`扫描失败：${(err && (err.errMsg || err.errCode)) || '未知错误'}`)
+    }
+
+    if (this._scanFiltered) {
+      wx.startBluetoothDevicesDiscovery({
+        allowDuplicatesKey: false,
+        services,
+        success: onSuccess,
+        fail: onFail
+      })
+      return
+    }
     wx.startBluetoothDevicesDiscovery({
       allowDuplicatesKey: false,
-      services: [SERVICE_UUID],
-      success: () => {
-        const sessions = { ...this.sessions }
-        Object.keys(sessions).forEach(deviceId => {
-          sessions[deviceId].lastSeenAt = 0
-        })
-        this.syncSessionsToView(sessions, this.data.activeDeviceId, {
-          busy: false,
-          scanning: true,
-          scanButtonText: '继续扫描'
-        })
-        this.addLog('开始扫描 PAPILLON')
-      },
-      fail: err => {
-        this.setData({
-          busy: false,
-          scanning: false,
-          scanButtonText: '重新扫描'
-        })
-        this.addLog(`扫描失败：${err.errMsg || err.errCode}`)
-      }
+      success: onSuccess,
+      fail: onFail
     })
+  },
+
+  // 第三层保险：部分机型 onBluetoothDeviceFound 一次都不回调，但
+  // getBluetoothDevices 里有货。扫描期间按固定节奏拉几次喂给同一个解析器。
+  pullDiscoveredDevices() {
+    let rounds = 0
+    this._scanPullTimer = setInterval(() => {
+      if (this._unloaded || !this.data.scanning) {
+        return
+      }
+      rounds += 1
+      if (rounds > 10) {
+        this.clearScanTimers()
+        return
+      }
+      wx.getBluetoothDevices({
+        success: res => {
+          if (res && res.devices && res.devices.length) {
+            this.handleDeviceFound({ devices: res.devices })
+          }
+        },
+        fail: () => {}
+      })
+    }, 1200)
   },
 
   handleDeviceFound(res) {
@@ -205,10 +279,12 @@ module.exports = {
 
     foundDevices.forEach(device => {
       const name = device.name || device.localName || ''
-      const serviceUuids = (device.advertisServiceUUIDs || []).map(normalizeUuid)
+      // 部分机型不给 advertisServiceUUIDs，只给 AD 原始字节 —— 两块都看一遍。
+      const serviceUuids = (device.advertisServiceUUIDs || [])
+        .map(normalizeUuid)
+        .concat(parseAdvertisedUuids(device.advertisData).map(normalizeUuid))
       // 终端(NEST)广播 PAPILLON-NEST-xxxxxx。startBluetoothDevicesDiscovery 已带
       // services:[SERVICE_UUID] 过滤，NEST 本就不会被回报；这里只做尽力排除。
-      // 注意：iOS 在发现回调里 advertisServiceUUIDs / name 常为空，绝不能据此排除，否则误杀蝴蝶。
       const isNest = serviceUuids.indexOf(NEST_PROV_SERVICE_UUID) >= 0 || name.toUpperCase().indexOf('PAPILLON-NEST') === 0
 
       // 本次扫描已按 SERVICE_UUID 过滤，onBluetoothDeviceFound 回报的设备必然广播了该服务。
@@ -217,6 +293,16 @@ module.exports = {
       // 且非 NEST，就收进 session。
       if (isNest || !device.deviceId) {
         return
+      }
+
+      // 全量扫描（services 过滤在部分安卓机型上一条都不回时的兜底）：回报的是周围
+      // 所有 BLE 设备，必须自己认蝴蝶 —— 服务 UUID 命中 **或** 名字以 PAPILLON 开头。
+      // 两者都拿不到时只能丢弃，否则列表会被无关设备淹没。
+      if (this._scanFiltered === false) {
+        const isButterfly = serviceUuids.indexOf(SERVICE_UUID) >= 0 || name.toUpperCase().indexOf('PAPILLON') === 0
+        if (!isButterfly) {
+          return
+        }
       }
 
       const isNew = !sessions[device.deviceId]
@@ -325,6 +411,7 @@ module.exports = {
     }
 
     if (this.data.scanning) {
+      this.clearScanTimers()
       // BLE 建链与设备发现不能并发；等待系统确认停止扫描，避免 iOS 微信下连接直接失败。
       // 2026-10-07：这条链路上任何一环不回调，连接就会永久停在 busy —— 连带九宫格
       // 整片 disabled（canControl 依赖 session.ready），现象正是「点了没反应」。
@@ -1359,6 +1446,7 @@ module.exports = {
   },
 
   disconnectTargets(targetIds) {
+    this.clearScanTimers()
     if (this.data.scanning) {
       wx.stopBluetoothDevicesDiscovery()
     }

@@ -342,6 +342,66 @@ function describeProperties(properties) {
   return names.length ? names.join(' / ') : '未知'
 }
 
+// 从原始广播包（advertisData）里解出服务 UUID。
+// 部分机型只给 AD 原始字节、不给 advertisServiceUUIDs，全量扫描兜底时靠它认设备
+// （与 pages/nest-provision 的 isNestDevice() 同一套解包逻辑）。
+const AD_TYPE_UUID_16 = 0x02
+const AD_TYPE_UUID_16_PARTIAL = 0x01
+const AD_TYPE_UUID_32 = 0x04
+const AD_TYPE_UUID_32_PARTIAL = 0x03
+const AD_TYPE_UUID_128 = 0x06
+const AD_TYPE_UUID_128_PARTIAL = 0x07
+
+function bytesToHex(bytes) {
+  let hex = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    const piece = (bytes[i] & 0xff).toString(16)
+    hex += piece.length < 2 ? `0${piece}` : piece
+  }
+  return hex
+}
+
+function parseAdvertisedUuids(advertisData) {
+  if (!advertisData) {
+    return []
+  }
+  let bytes = null
+  try {
+    bytes = new Uint8Array(advertisData)
+  } catch (err) {
+    return []
+  }
+  const uuids = []
+  let offset = 0
+  while (offset + 2 <= bytes.length) {
+    const len = bytes[offset]
+    if (len === 0) {
+      break
+    }
+    const type = bytes[offset + 1]
+    const start = offset + 2
+    const valueLen = len - 1
+    if (valueLen < 0 || start + valueLen > bytes.length) {
+      break
+    }
+    const value = bytes.slice(start, start + valueLen)
+    if (
+      type === AD_TYPE_UUID_16_PARTIAL || type === AD_TYPE_UUID_16 ||
+      type === AD_TYPE_UUID_32_PARTIAL || type === AD_TYPE_UUID_32 ||
+      type === AD_TYPE_UUID_128_PARTIAL || type === AD_TYPE_UUID_128
+    ) {
+      const hex = bytesToHex(Array.from(value).reverse())
+      uuids.push(
+        valueLen === 16
+          ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+          : hex
+      )
+    }
+    offset += len + 1
+  }
+  return uuids
+}
+
 module.exports = {
   ACK_STATUS_TEXT,
   ACK_UUID,
@@ -388,5 +448,6 @@ module.exports = {
   bufferToHex,
   bytesToBuffer,
   describeProperties,
-  normalizeUuid
+  normalizeUuid,
+  parseAdvertisedUuids
 }
