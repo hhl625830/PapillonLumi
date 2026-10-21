@@ -505,6 +505,36 @@ static void test_unavailable_bands_degrade_cleanly(void)
     printf("  unavailable bands and NaN inputs degrade cleanly\n");
 }
 
+/* 2026-10-21 regression: after the music stops the audio chain sits in FADE
+ * for the whole T_QUIET window while the AGC keeps energy01 well above
+ * WAKE_ENERGY (an empty room reads ~0.24). WAKE had to exclude FADE, or the
+ * butterfly looped HOME -> WAKE -> EXPLORE -> RETURN for half a minute and
+ * never settled back onto the seat. FLOW must still wake it - that is the
+ * "it heard something" beat. */
+static void test_fade_does_not_wake_the_seat(void)
+{
+    printf("test_fade_does_not_wake_the_seat\n");
+
+    nest_rhythm_flight_reset();
+    nest_rhythm_flight_input_t in = base_input();
+    in.emotion = NEST_RHYTHM_EMOTION_FADE;
+    in.energy01 = 0.24f;              /* the AGC's empty-room floor */
+    for (int i = 0; i < 375; ++i) {   /* the full 30 s T_QUIET window */
+        (void)nest_rhythm_flight_step(&in);
+        CHECK(nest_rhythm_flight_state() == NEST_RHYTHM_FLIGHT_HOME,
+              "FADE woke the butterfly out of HOME at tick %d (state %s)",
+              i, nest_rhythm_flight_state_name(nest_rhythm_flight_state()));
+    }
+
+    /* The same input with FLOW must still wake it: the gate is on the emotion,
+     * not on a harder energy number. */
+    in.emotion = NEST_RHYTHM_EMOTION_FLOW;
+    (void)nest_rhythm_flight_step(&in);
+    CHECK(nest_rhythm_flight_state() == NEST_RHYTHM_FLIGHT_WAKE,
+          "FLOW no longer wakes the seat (state %s)",
+          nest_rhythm_flight_state_name(nest_rhythm_flight_state()));
+}
+
 int main(void)
 {
     printf("nest_rhythm_flight host test (T29 §4 Flight Language V1.0)\n\n");
@@ -516,6 +546,7 @@ int main(void)
     test_snapshot_restore_is_exact();
     test_long_run_stability();
     test_unavailable_bands_degrade_cleanly();
+    test_fade_does_not_wake_the_seat();
 
     CHECK(nest_rhythm_flight_selfcheck(), "module selfcheck returned FAIL");
 

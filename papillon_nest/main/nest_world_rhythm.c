@@ -56,32 +56,35 @@
  *     an error message, not the state machine's vocabulary.
  * ------------------------------------------------------------------ */
 
-/* Source pixel sizes of the two assets the seat swaps between. The seat has
- * ONE on-glass size, but the colour butterfly is a 200 px asset and the
- * empty-seat white a 128 px one, so equal on-glass size means UNEQUAL zooms:
- * white_zoom = colour_zoom * 200/128. (2026-10-16) */
-#define COLOUR_SRC_PX 200
-#define CORE_SRC_PX 128
+/* Source pixel sizes of the two assets the seat swaps between. The CANVASES
+ * differ (colour 200 px, white 128 px) but the ARTWORK does not: measured from
+ * the alpha channels (2026-10-21), both carry the same 121x117 butterfly, the
+ * colour one floating in transparent margin (60 % of its canvas) and the white
+ * one filling 95 % of its canvas. Equal on-glass size therefore means EQUAL
+ * zoom - the old white_zoom = colour_zoom * 200/128 scaled the canvases to the
+ * same box and so drew the white butterfly 1.56x larger than the colour one,
+ * which is exactly the "占位比彩蝶大" report of 2026-10-21. */
 
-/* The colour butterfly at home: 200 px of artwork shown at 120 px. */
+/* The colour butterfly at home: 200 px of canvas shown at 154 zoom (the
+ * butterfly artwork inside it measures ~73 px on glass). */
 #define CENTER_ZOOM 154
 #define CENTER_SIZE_PX 120
 
 /* Box sizes, pinned to the largest size each object is ever drawn at so that
  * render() never resizes a moving object - a per-frame layout pass is exactly
  * what cost T30 its frame budget. The colour butterfly's flight size is
- * energy-driven (T29 §18) up to ZOOM_MAX 163 plus a 5 % tap shimmer, i.e.
- * ~134 px; the empty-seat white must match that on glass, so 136 px covers
- * both. The home colour and the resting white are 120 px, so the ~16 px margin
- * is the price of never re-laying-out while moving. */
+ * energy-driven (T29 §18) up to ZOOM_MAX 163 plus a 5 % tap shimmer, i.e. a
+ * ~134 px canvas; the empty-seat white's largest canvas is ~86 px (128 px
+ * asset at the same zoom), so 136 px covers every case. */
 #define FLY_SIZE_PX 136
 #define CORE_SIZE_PX 136
 
-/* The core white's own resting zoom on its 128 px asset: 128 px shown at
- * 120 px (240/256). Reusing the existing asset rather than commissioning a new
- * one is T29 §18; being above its native resolution at rest is a visual risk to
- * be checked on the glass, not a reason to add a 2 MB asset. */
-#define CORE_ZOOM 240
+/* The core white's resting zoom. Same zoom as the colour butterfly, per the
+ * asset note above: the two artworks are the same 121x117 butterfly, so equal
+ * zoom is what makes the seat hand-over read as one object changing colour.
+ * (The old 240 drew the white 1.56x larger than the colour butterfly it was
+ * guarding the seat for.) */
+#define CORE_ZOOM 154
 
 /* How long the core takes to appear and to yield. Instant swapping would read
  * as two objects blinking; the seat has to look handed over. */
@@ -855,20 +858,20 @@ static void render(void)
     }
 
     /* --- the seat's ONE size --------------------------------------------
-     * The seat holds one of two objects in turn. Whichever it is, it is drawn
-     * to the SAME on-glass size, so the hand-over reads as one object changing
-     * colour rather than two different-sized creatures (2026-10-16). The colour
-     * butterfly sets that size - energy-driven in flight (T29 §18), the calm
-     * breathed seat size at home - and the empty-seat white simply matches it.
-     * They are different assets (200 px vs 128 px), so matching on glass means
-     * white_zoom = colour_zoom * 200/128. */
+     * The seat holds one of two objects in turn. The two assets carry the SAME
+     * butterfly artwork in different canvases (see the note at COLOUR/CORE
+     * above), so one zoom serves both and the hand-over reads as one object
+     * changing colour rather than two different-sized creatures (fixed
+     * 2026-10-21: the old canvas-ratio scaling drew the white 1.56x larger).
+     * The colour butterfly sets the size - energy-driven in flight (T29 §18),
+     * the calm breathed seat size at home - and the empty-seat white matches
+     * it exactly. */
     const bool flying = !colour_at_home;
     const float colour_scale =
         flying ? (float)pose.zoom * (1.0f + shimmer)
                : (float)CENTER_ZOOM *
                      (1.0f - (s_breath_amplitude + shimmer) * swell);
-    const float white_scale =
-        colour_scale * ((float)COLOUR_SRC_PX / (float)CORE_SRC_PX);
+    const float white_scale = colour_scale;
 
     /* --- the core white butterfly --------------------------------------- */
     if (s_ui.core_butterfly) {

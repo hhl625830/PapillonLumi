@@ -363,7 +363,17 @@ bool nest_rhythm_flight_step(const nest_rhythm_flight_input_t *in)
     /* --- state machine ------------------------------------------------- */
     switch (s_flight.state) {
     case NEST_RHYTHM_FLIGHT_HOME:
+        /* FADE is excluded on purpose, and the reason is the AGC rather than
+         * taste. After the music stops the audio chain sits in FADE for the
+         * whole T_QUIET window (30 s), while the AGC-normalised energy01 of an
+         * empty room never drops below WAKE_ENERGY (it hovers around 0.24 --
+         * see the E_AWAKE note in nest_rhythm_phase.c). Waking on FADE there
+         * meant HOME -> WAKE -> EXPLORE -> RETURN looping for half a minute:
+         * the colour butterfly never settled back onto the seat and the core
+         * white kept flashing in to hold it. FADE is "the music is leaving",
+         * and leaving is what RETURN already handles. */
         if (in->emotion != NEST_RHYTHM_EMOTION_CALM &&
+            in->emotion != NEST_RHYTHM_EMOTION_FADE &&
             energy01 >= WAKE_ENERGY) {
             /* WAKE is 2-5 s: loud music wakes it faster, which is the "it
              * heard something" beat the product asks for. */
