@@ -396,7 +396,12 @@ Page(Object.assign({
     const color = activeSession ? activeSession.selectedColor : { r: 255, g: 255, b: 255 }
     const connected = connectedCount > 0
     const ready = !!(activeSession && activeSession.ready)
-    const activeName = activeSession ? activeSession.name : DEVICE_NAME
+    // 只有真的连上（ready / connected）才把设备名顶到封面下方。否则扫描一发现
+    // 设备就顶着它的名字，而「断开」还是灰的 —— 看上去像已经连上了，且和列表里
+    // 那一行重复，容易被读成「连了一台却显示两台」。
+    const activeName = activeSession && (activeSession.ready || activeSession.connected)
+      ? activeSession.name
+      : DEVICE_NAME
 
     // ota 先于 deviceRecord 构建：DEVICE RECORD 的 CLOUD 行要用同一份
     // "云端最新版本号"，两处各拉一次迟早会漂。
