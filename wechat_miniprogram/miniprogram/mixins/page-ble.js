@@ -372,6 +372,19 @@ module.exports = {
         return
       }
 
+      // 能扫到 = 它此刻不在连接态（固件一旦被连上就停广播）。本地若还挂着同 ID /
+      // 同名的 connected 会话，只能是断链事件没到留下的残影 —— 不清掉的话
+      // startScan / connectDevice 都会被 data.connected 拦住，表现就是「点连接没反应」。
+      Object.keys(sessions).forEach(sessionId => {
+        const stale = sessions[sessionId]
+        if (!stale || !stale.connected || stale.connecting) {
+          return
+        }
+        if (sessionId === device.deviceId || (name && stale.name === name)) {
+          delete sessions[sessionId]
+        }
+      })
+
       const isNew = !sessions[device.deviceId]
       const session = sessions[device.deviceId] || createDeviceSession({
         deviceId: device.deviceId,
@@ -478,23 +491,42 @@ module.exports = {
     })
 
     const createConnection = () => {
-      wx.createBLEConnection({
-        deviceId,
-        timeout: 10000,
-        success: () => {
-          this.finalizeConnectedSession(deviceId, session.name)
-        },
-        fail: err => {
-          this.updateSession(deviceId, item => {
-            resetSessionConnection(item)
-          }, () => {
-            this.setData({
-              busy: false
+      const startConnection = () => {
+        wx.createBLEConnection({
+          deviceId,
+          timeout: 10000,
+          success: () => {
+            this.finalizeConnectedSession(deviceId, session.name)
+          },
+          fail: err => {
+            this.updateSession(deviceId, item => {
+              resetSessionConnection(item)
+            }, () => {
+              this.setData({
+                busy: false
+              })
             })
+            this.addLog(`${session.name} 连接失败：${err.errMsg || err.errCode}`)
+          }
+        })
+      }
+
+      // 半连接态（connected / connecting 却始终没 ready，例如上次订阅中断、或设备
+      // 断电后断链事件没到）：旧链路还挂在系统里，再发 createBLEConnection 只会
+      // 拿到「连接已存在」，表现就是点「连接」毫无反应。先断，再连。
+      if (session.connected || session.connecting) {
+        resetSessionConnection(session)
+        if (typeof wx.closeBLEConnection === 'function') {
+          wx.closeBLEConnection({
+            deviceId,
+            complete: () => startConnection()
           })
-          this.addLog(`${session.name} 连接失败：${err.errMsg || err.errCode}`)
+        } else {
+          startConnection()
         }
-      })
+        return
+      }
+      startConnection()
     }
 
     if (this.data.scanning) {
