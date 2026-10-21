@@ -351,13 +351,22 @@ static void advance_emotion(float energy01, float confidence, bool locked)
 
     /* Minimum dwell: without it a confidence hovering on the threshold
      * retargets the trajectory several times a second and the butterfly
-     * twitches (T29 §4.1). Leaving for FADE or PEAK is allowed to skip the
-     * dwell - those are the two moments the user is looking at. */
+     * twitches (T29 §4.1).
+     *
+     * The dwell is a guard for ONE case - FLOW <-> ACTIVE, the two emotions a
+     * steady track wanders between. It is not a tax on reacting. Leaving
+     * CALM (the room wakes) and leaving FADE (the music came back while the
+     * room was still formally fading) must both be immediate: they are the
+     * two moments the eye is on the seat, and holding them for 10 s reads as a
+     * dead butterfly. Measured on 2026-10-21: resuming music 5 s after a stop
+     * cost 4.96 s of stillness before the departure. */
     if (wanted == s_phase.emotion) {
         return;
     }
+    const bool resting = (s_phase.emotion == NEST_RHYTHM_EMOTION_CALM ||
+                          s_phase.emotion == NEST_RHYTHM_EMOTION_FADE);
     const bool urgent = (wanted == NEST_RHYTHM_EMOTION_PEAK ||
-                         wanted == NEST_RHYTHM_EMOTION_FADE);
+                         wanted == NEST_RHYTHM_EMOTION_FADE) || resting;
     if (urgent || s_phase.emotion_ms >= NEST_RHYTHM_PHASE_EMOTION_DWELL_MS) {
         set_emotion(wanted);
     }

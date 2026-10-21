@@ -72,6 +72,21 @@
  * breathing animation, so it is invisible. */
 #define HOME_EPS_PX 4
 
+/* --- Radius floor -------------------------------------------------------
+ * ...and why it is not 20.
+ *
+ * The colour butterfly and the empty-seat white carry the SAME artwork (see the
+ * asset note in nest_world_rhythm.c), so at equal zoom they are the same size on
+ * glass: ~72 px, i.e. +/-36 px from their own centre. A radius floor of 20 px
+ * therefore puts the flyer's centre INSIDE the white's footprint - it circles
+ * on top of the very thing it is supposed to have handed the seat to, and the
+ * two read as one tangled object. That is the "一直在白蝶附近画圈" report of
+ * 2026-10-21.
+ *
+ * The floor is the seat's radius plus a gap, so the flyer is always visibly
+ * outside the core it left. Energy still opens it out towards the ceiling. */
+#define NEST_RHYTHM_FLIGHT_MIN_RADIUS_PX 80
+
 static struct {
     bool inited;
 
@@ -225,9 +240,55 @@ static nest_rhythm_flight_path_t desired_path(float energy01, float bpm,
     return NEST_RHYTHM_FLIGHT_PATH_DRIFT;
 }
 
+/* --- The one handle for "how fast is this butterfly?" -------------------
+ *
+ * The whole flight is a real butterfly SLOWED DOWN by this factor, and it is
+ * the only number to touch when the motion reads too fast or too slow.
+ *
+ * Why a slowdown is necessary at all (T46 §11.2): a real butterfly cruises at
+ * ~1.5 m/s with a 60 mm wingspan, i.e. ~25 wingspans per second. On this panel
+ * one wingspan is 73 px, so the honest translation is ~1825 px/s - across a
+ * 360 px panel, and 15x the speed ceiling the pose can be moved at.
+ *
+ * The base turn rate: at 1.5 m/s on a 0.5 m curvature radius a butterfly turns
+ * at 172 deg/s; divided by the same factor that is ~14 deg/s. Every trajectory
+ * below is a multiple of that base, so changing FLIGHT_TIME_SCALE rescales the
+ * entire flight coherently instead of leaving three independent magic numbers
+ * to drift apart.
+ *
+ * UNVERIFIED (T29-06): the 0.5 m curvature radius is a plausible cruising
+ * value, not a measurement of this product's butterfly. */
+#define FLIGHT_TIME_SCALE 12
+#define REAL_TURN_DPS 172.0f
+#define TURN_DPS (REAL_TURN_DPS / (float)FLIGHT_TIME_SCALE)
+
+/* Advance an angle by a RATE, not by a per-step constant.
+ *
+ * This is the bug behind "一直在白蝶附近画圈" (2026-10-21). The trajectories
+ * were written with a per-frame angular step and then had the step either
+ * zeroed or left as-is:
+ *   - ORBIT's whole rate term was multiplied by 0.0f, so the butterfly never
+ *     orbited at all - it just swayed +/-14 deg and breathed +/-8 px in place;
+ *   - SPIRAL added (18 + 12*resonance) degrees *per tick*, which at the 80 ms
+ *     world tick is ~330 deg/s - roughly a revolution per second.
+ *
+ * Meanwhile move_toward() caps the pose at MAX_STEP_PX per tick (125 px/s), and
+ * one lap at the outer radius is ~590 px, i.e. ~4.7 s of travel at best. Chasing a
+ * target that goes round 5-13 times faster than it can move simply drags the
+ * butterfly into a tight spiral around the core - which is exactly what "打转"
+ * looks like on the glass.
+ *
+ * Expressed as deg/s the numbers are what they were always meant to be: a lap
+ * takes ~15-30 s, and the tangential speed at the outer radius (~13-43 px/s)
+ * stays well inside the speed ceiling. */
+static float advance_theta(float theta_deg, float deg_per_second, uint32_t dt_ms)
+{
+    return theta_deg + deg_per_second * ((float)dt_ms / 1000.0f);
+}
+
 /* Target polar coordinates for the current trajectory. */
 static void trajectory_target(float energy01, float bpm,
-                              uint16_t resonance_permille,
+                              uint16_t resonance_permille, uint32_t dt_ms,
                               float *out_theta_deg, float *out_radius_px)
 {
     const float resonance = (float)resonance_permille / 1000.0f;
@@ -236,16 +297,17 @@ static void trajectory_target(float energy01, float bpm,
     const float ceiling = (s_flight.state == NEST_RHYTHM_FLIGHT_PEAK)
                               ? (float)NEST_RHYTHM_FLIGHT_MAX_RADIUS_PX
                               : 96.0f;
-    const float base = 20.0f + energy01 * (ceiling - 20.0f);
+    const float floor_px = (float)NEST_RHYTHM_FLIGHT_MIN_RADIUS_PX;
+    const float base = floor_px + energy01 * (ceiling - floor_px);
 
     switch (s_flight.path) {
     case NEST_RHYTHM_FLIGHT_PATH_ORBIT:
         /* Calm: a wide, slow circle whose radius breathes. */
-        *out_theta_deg = s_flight.theta_deg +
-                         (8.0f + 14.0f * clamp01(bpm / 150.0f)) *
-                             (float)s_flight.state_ms / 1000.0f * 0.0f +
-                         cycle_sine(s_flight.clock_ms, PERIOD_ORBIT_MS, 0.0f) *
-                             14.0f;
+        *out_theta_deg =
+            advance_theta(s_flight.theta_deg,
+                          TURN_DPS * (0.55f + 0.95f * clamp01(bpm / 150.0f)),
+                          dt_ms) +
+            cycle_sine(s_flight.clock_ms, PERIOD_ORBIT_MS, 0.0f) * 14.0f;
         *out_radius_px = base +
                          cycle_sine(s_flight.clock_ms, PERIOD_WANDER_MS, 1.1f) *
                              8.0f;
@@ -269,15 +331,14 @@ static void trajectory_target(float energy01, float bpm,
          * the butterfly crosses the same five points again and again without
          * ever tracing a circle, which is the COSMOS echo the product asks
          * for. */
-        *out_theta_deg = s_flight.theta_deg +
-                         (10.0f + 16.0f * clamp01(bpm / 150.0f)) *
-                             cycle_sine(s_flight.clock_ms, PERIOD_STAR_MS, 0.0f);
-        *out_radius_px = base +
-                         18.0f * cosf(5.0f * (s_flight.theta_deg +
-                                              cycle_sine(s_flight.clock_ms,
-                                                         PERIOD_STAR_MS, 0.0f) *
-                                                  20.0f) *
-                                      PI_F / 180.0f);
+        /* A rose needs theta to keep going round: r = base + 18*cos(5*theta)
+         * only traces five lobes if theta accumulates. The old code
+         * oscillated theta about a fixed base, which is why it wobbled. */
+        *out_theta_deg = advance_theta(
+            s_flight.theta_deg,
+            TURN_DPS * (0.70f + 1.10f * clamp01(bpm / 150.0f)), dt_ms);
+        *out_radius_px = base + 18.0f * cosf(5.0f * (*out_theta_deg) *
+                                                  PI_F / 180.0f);
         break;
 
     case NEST_RHYTHM_FLIGHT_PATH_SPIRAL:
@@ -287,18 +348,16 @@ static void trajectory_target(float energy01, float bpm,
         if (s_flight.spiral_ms < NEST_RHYTHM_FLIGHT_SPIRAL_MS) {
             const float t = (float)s_flight.spiral_ms /
                             (float)NEST_RHYTHM_FLIGHT_SPIRAL_MS;
-            *out_radius_px = 12.0f + t * ((float)NEST_RHYTHM_FLIGHT_MAX_RADIUS_PX -
-                                          12.0f);
+            *out_radius_px = floor_px + t * ((float)NEST_RHYTHM_FLIGHT_MAX_RADIUS_PX -
+                                              floor_px);
         } else {
             *out_radius_px = (float)NEST_RHYTHM_FLIGHT_MAX_RADIUS_PX -
                              8.0f * cycle_sine(s_flight.clock_ms,
                                                PERIOD_WANDER_MS, 0.4f);
         }
-        *out_theta_deg = s_flight.theta_deg +
-                         (14.0f + 10.0f * resonance) *
-                             cycle_sine(s_flight.clock_ms, PERIOD_STAR_MS, 0.0f) *
-                             0.0f +
-                         (18.0f + 12.0f * resonance);
+        *out_theta_deg =
+            advance_theta(s_flight.theta_deg,
+                          TURN_DPS * (1.25f + 0.85f * resonance), dt_ms);
         break;
     }
 
@@ -501,8 +560,8 @@ bool nest_rhythm_flight_step(const nest_rhythm_flight_input_t *in)
             target_radius = 0.0f;
         }
     } else {
-        trajectory_target(energy01, bpm, in->resonance_permille, &target_theta,
-                          &target_radius);
+        trajectory_target(energy01, bpm, in->resonance_permille, dt_ms,
+                          &target_theta, &target_radius);
     }
 
     /* Keep the angle bounded: it is an unbounded accumulator otherwise, and a
