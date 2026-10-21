@@ -363,14 +363,13 @@ module.exports = {
         return
       }
 
-      // 全量扫描（services 过滤在部分安卓机型上一条都不回时的兜底）：回报的是周围
-      // 所有 BLE 设备，必须自己认蝴蝶 —— 服务 UUID 命中 **或** 名字以 PAPILLON 开头。
-      // 两者都拿不到时只能丢弃，否则列表会被无关设备淹没。
-      if (this._scanFiltered === false) {
-        const isButterfly = serviceUuids.indexOf(SERVICE_UUID) >= 0 || name.toUpperCase().indexOf('PAPILLON') === 0
-        if (!isButterfly) {
-          return
-        }
+      // ⚠️ 不再依赖平台过滤：实测 iOS 的 startBluetoothDevicesDiscovery({services})
+      // 会连 Mac、手表、iPad 一起回传，安卓部分机型则相反（带过滤一条都不回）。
+      // 所以两种模式下都自己认蝶 —— 服务 UUID 命中 **或** 名字以 PAPILLON 开头。
+      // UUID 优先看 advertisData 解包，iOS 的 advertisServiceUUIDs 常为空。
+      const isButterfly = serviceUuids.indexOf(SERVICE_UUID) >= 0 || name.toUpperCase().indexOf('PAPILLON') === 0
+      if (!isButterfly) {
+        return
       }
 
       const isNew = !sessions[device.deviceId]
@@ -432,9 +431,9 @@ module.exports = {
 
     if (hitDevices.length) {
       this.addLog(`命中蝴蝶广播：${hitDevices.join('、')}`)
-    } else if (this._scanFiltered === false && !this._scanMissLogged) {
+    } else if (!this._scanMissLogged && foundDevices.length) {
       this._scanMissLogged = true
-      this.addLog(`全量扫描收到 ${foundDevices.length} 台，无一台广播蝴蝶服务`)
+      this.addLog(`收到 ${foundDevices.length} 台设备，无一台是 PAPILLON`)
     }
 
     if (newDeviceNames.length) {
@@ -1543,11 +1542,10 @@ module.exports = {
       wx.closeBLEConnection({ deviceId })
     })
 
+    // 断开即摘掉会话：手动断开后不该继续在列表里挂着这台设备
     const sessions = { ...this.sessions }
     targetIds.forEach(deviceId => {
-      if (sessions[deviceId]) {
-        resetSessionConnection(sessions[deviceId])
-      }
+      delete sessions[deviceId]
     })
 
     this.syncSessionsToView(sessions, this.data.activeDeviceId, {
@@ -1590,14 +1588,15 @@ module.exports = {
         this.startOtaReconnect(res.deviceId)
         return
       }
-      this.updateSession(res.deviceId, item => {
-        resetSessionConnection(item)
-      }, () => {
-        this.setData({
-          lightSyncState: 'idle'
-        })
+      // 断线即把这条会话整条摘掉（不是 reset）：蝴蝶断电/拔线后链路超时断开，
+      // 若只 reset，列表里会一直挂着这台「上次连接的设备」，看起来像还连着。
+      const droppedName = target ? target.name : ''
+      const sessions = { ...this.sessions }
+      delete sessions[res.deviceId]
+      this.syncSessionsToView(sessions, this.data.activeDeviceId, {
+        lightSyncState: 'idle'
       })
-      this.addLog(`${this.sessions[res.deviceId].name} 连接已断开`)
+      this.addLog(`${droppedName || '设备'} 连接已断开`)
     }
   },
 
