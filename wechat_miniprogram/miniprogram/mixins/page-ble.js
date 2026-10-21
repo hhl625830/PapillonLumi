@@ -142,7 +142,11 @@ module.exports = {
       // 不 await：定位失败/被拒都不该拖住扫描。坐标就绪后，蝴蝶连上时会用它取日出日落。
       this.resolveSunGeo(true)
 
-      wx.openBluetoothAdapter({
+      // 先关再开：adapter 可能停在「假活」态（系统蓝牙重启过、或上一次连接/断开
+      // 留下半死实例）。这种状态下 openBluetoothAdapter 与 startBluetoothDevicesDiscovery
+      // 都返回成功，却一条设备都收不到 —— 实测表现为「突然一台都扫不到，连 Mac、
+      // 手表都不回」。close 是唯一可靠的复位手段。
+      const openAdapter = () => wx.openBluetoothAdapter({
         success: () => {
           this.addLog('手机蓝牙已打开')
           this.scanDevices()
@@ -168,6 +172,12 @@ module.exports = {
           }
         }
       })
+
+      if (typeof wx.closeBluetoothAdapter === 'function') {
+        wx.closeBluetoothAdapter({ complete: openAdapter })
+      } else {
+        openAdapter()
+      }
     })
   },
 
