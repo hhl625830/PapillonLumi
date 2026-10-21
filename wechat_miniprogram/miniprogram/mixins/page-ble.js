@@ -235,6 +235,7 @@ module.exports = {
 
     this.clearScanTimers()
     this._scanDiagLogged = false
+    this._scanMissLogged = false
     this.startDiscovery([SERVICE_UUID])
     this.pullDiscoveredDevices()
 
@@ -335,6 +336,8 @@ module.exports = {
     const foundDevices = res.devices || []
     const sessions = { ...this.sessions }
     const newDeviceNames = []
+    // 命中蝴蝶服务 UUID 的设备（名字可能为空），用于区分「空气里没有蝶」与「蝶在但没名字」
+    const hitDevices = []
     let firstNewDeviceId = ''
     let changed = false
 
@@ -344,6 +347,10 @@ module.exports = {
       const serviceUuids = (device.advertisServiceUUIDs || [])
         .map(normalizeUuid)
         .concat(parseAdvertisedUuids(device.advertisData).map(normalizeUuid))
+
+      if (serviceUuids.indexOf(SERVICE_UUID) >= 0) {
+        hitDevices.push(`${name || '无名'} / ${(device.deviceId || '').slice(-6)}`)
+      }
       // 终端(NEST)广播 PAPILLON-NEST-xxxxxx。startBluetoothDevicesDiscovery 已带
       // services:[SERVICE_UUID] 过滤，NEST 本就不会被回报；这里只做尽力排除。
       const isNest = serviceUuids.indexOf(NEST_PROV_SERVICE_UUID) >= 0 || name.toUpperCase().indexOf('PAPILLON-NEST') === 0
@@ -406,8 +413,28 @@ module.exports = {
       }
     }
 
+    // 诊断用原始数据（真机调试 Console 可见，不进日志区）：确认无名设备的广播包里
+    // 到底有没有蝴蝶服务 UUID —— 这是「空气里没有蝶」与「蝶在但没名字」的唯一判据。
+    if (typeof console !== 'undefined' && foundDevices.length) {
+      console.log('[PAPILLON] deviceFound', JSON.stringify(foundDevices.map(device => ({
+        n: device.name || '',
+        ln: device.localName || '',
+        id: (device.deviceId || '').slice(-6),
+        u: device.advertisServiceUUIDs || [],
+        pu: parseAdvertisedUuids(device.advertisData),
+        ad: device.advertisData ? device.advertisData.byteLength : 0
+      }))))
+    }
+
     if (!changed) {
       return
+    }
+
+    if (hitDevices.length) {
+      this.addLog(`命中蝴蝶广播：${hitDevices.join('、')}`)
+    } else if (this._scanFiltered === false && !this._scanMissLogged) {
+      this._scanMissLogged = true
+      this.addLog(`全量扫描收到 ${foundDevices.length} 台，无一台广播蝴蝶服务`)
     }
 
     if (newDeviceNames.length) {
