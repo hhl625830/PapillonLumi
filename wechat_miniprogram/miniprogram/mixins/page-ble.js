@@ -72,6 +72,10 @@ const {
   privacyErrorText
 } = require('../utils/privacy')
 
+// 扫描期间多久没再收到某台设备的广播，就判定它已离场（拔电、走远）。
+// allowDuplicatesKey 打开后在场设备会持续刷新 lastSeenAt，这是唯一可靠的在场判据。
+const SCAN_STALE_MS = 8000
+
 module.exports = {
   // 蓝牙属于隐私接口：未同意隐私协议时 openBluetoothAdapter 会被平台直接拦掉
   // （errno 112 = 后台没声明「访问你的蓝牙」；103/104 = 用户拒绝/未同意）。
@@ -182,6 +186,10 @@ module.exports = {
       clearTimeout(this._scanGiveUpTimer)
       this._scanGiveUpTimer = null
     }
+    if (this._scanJanitorTimer) {
+      clearInterval(this._scanJanitorTimer)
+      this._scanJanitorTimer = null
+    }
   },
 
   // 扫描环境自检：一次复测就能看清卡在哪一环 —— 平台 / 适配器是否可用 / 定位是否授权。
@@ -236,8 +244,10 @@ module.exports = {
     this.clearScanTimers()
     this._scanDiagLogged = false
     this._scanMissLogged = false
+    this._scanLiveFound = false
     this.startDiscovery([SERVICE_UUID])
     this.pullDiscoveredDevices()
+    this.startScanJanitor()
 
     // 第二层保险：个别安卓机型带着 services 过滤一条都不回（系统扫描过滤器对
     // 128 位 UUID 的实现不一致）。3 秒后仍一无所获，改成全量扫描 —— 过滤交给
@@ -292,9 +302,11 @@ module.exports = {
       this.addLog(`扫描失败：${(err && (err.errMsg || err.errCode)) || '未知错误'}`)
     }
 
+    // allowDuplicatesKey 必须为 true：false 时同一台设备只回调一次，lastSeenAt
+    // 再也不刷新，就没法判断它是否还在广播 —— 断电的蝴蝶会一直留在列表里。
     if (this._scanFiltered) {
       wx.startBluetoothDevicesDiscovery({
-        allowDuplicatesKey: false,
+        allowDuplicatesKey: true,
         services,
         success: onSuccess,
         fail: onFail
@@ -302,10 +314,39 @@ module.exports = {
       return
     }
     wx.startBluetoothDevicesDiscovery({
-      allowDuplicatesKey: false,
+      allowDuplicatesKey: true,
       success: onSuccess,
       fail: onFail
     })
+  },
+
+  // 在场巡检：每 2 秒摘掉「扫描期间超过 SCAN_STALE_MS 没再被广播」的会话。
+  // 已连接/连接中的不动（它们本来就不广播）。
+  startScanJanitor() {
+    if (this._scanJanitorTimer) {
+      clearInterval(this._scanJanitorTimer)
+    }
+    this._scanJanitorTimer = setInterval(() => {
+      if (this._unloaded || !this.data.scanning) {
+        return
+      }
+      const now = Date.now()
+      const sessions = { ...this.sessions }
+      let removed = false
+      Object.keys(sessions).forEach(id => {
+        const item = sessions[id]
+        if (!item || item.connected || item.connecting || item.otaBusy) {
+          return
+        }
+        if (now - (item.lastSeenAt || 0) > SCAN_STALE_MS) {
+          delete sessions[id]
+          removed = true
+        }
+      })
+      if (removed) {
+        this.syncSessionsToView(sessions, this.data.activeDeviceId)
+      }
+    }, 2000)
   },
 
   // 第三层保险：部分机型 onBluetoothDeviceFound 一次都不回调，但
@@ -321,10 +362,18 @@ module.exports = {
         this.clearScanTimers()
         return
       }
+      // ⚠️ getBluetoothDevices 是**累积**列表：设备停止广播（断开、拔电）之后仍留在
+      // 里面，且 allowDuplicatesKey=false 下不会再上报。把它当"在场"判据，就会把
+      // 早已断开的蝴蝶每隔 1.2s 喂回来一次 —— 表现为「连过的那台一直挂在列表里」。
+      // 所以只在**一次实时回调都没收到**时才用它兜底（真兜底场景：某些机型
+      // onBluetoothDeviceFound 完全不回调）。
+      if (this._scanLiveFound) {
+        return
+      }
       wx.getBluetoothDevices({
         success: res => {
           if (res && res.devices && res.devices.length) {
-            this.handleDeviceFound({ devices: res.devices })
+            this.handleDeviceFound({ devices: res.devices }, true)
           }
         },
         fail: () => {}
@@ -332,7 +381,11 @@ module.exports = {
     }, 1200)
   },
 
-  handleDeviceFound(res) {
+  // fromPull=true 表示数据来自 getBluetoothDevices 的累积缓存，不能当"此刻在场"。
+  handleDeviceFound(res, fromPull) {
+    if (!fromPull) {
+      this._scanLiveFound = true
+    }
     const foundDevices = res.devices || []
     const sessions = { ...this.sessions }
     const newDeviceNames = []
