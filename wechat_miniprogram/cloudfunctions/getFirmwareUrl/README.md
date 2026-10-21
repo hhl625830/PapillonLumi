@@ -257,13 +257,13 @@ void ota_task(void *arg) {
 
 ---
 
-## 9. 与 getSunTimes 的关系
+## 9. 与 getSunTimes 的关系（getSunTimes 已于 2026-10-18 归档）
 
-两个云函数完全独立：
+历史上两个云函数完全独立：
 
-| 云函数 | 调用者 | 触发时机 |
-|---|---|---|
-| `getSunTimes` | 小程序 | 用户点「获取今日日出日落」 |
-| `getFirmwareUrl` | 设备 + 小程序 | 设备 OTA 时 / 小程序查最新版本号 |
+| 云函数 | 调用者 | 触发时机 | 现状 |
+|---|---|---|---|
+| `getSunTimes` | 小程序 | 用户点「获取今日日出日落」 | 已归档至 `_archive/getSunTimes/`，不再部署；日出日落改本地计算 |
+| `getFirmwareUrl` | 设备 + 小程序 | 设备 OTA 时 / 小程序查最新版本号 | 在用 |
 
-部署顺序无所谓，互不影响。`config.json` 白名单也不重叠（getSunTimes 走外网 HTTP,本函数走云存储 SDK API）。
+部署顺序无所谓，互不影响。`config.json` 白名单也不重叠（getSunTimes 走外网 HTTP,本函数走云存储 SDK API）。getSunTimes 归档后本函数不受影响，可独立部署。

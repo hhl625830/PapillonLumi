@@ -78,7 +78,14 @@ module.exports = {
       return
     }
     const next = this.recomputeSunView(this.data.canControl)
-    this.setData({ sun: next })
+    // 每分钟整包替换 sun 会让渲染层重算整个 03 章；稳态下 sun 内容逐分钟基本不变
+    // （只有倒计时 / 窗口态会变），走同一套差量逻辑跳过无变化的那一次。
+    const diff = typeof this.diffViewPayload === 'function'
+      ? this.diffViewPayload({ sun: next })
+      : { sun: next }
+    if (diff) {
+      this.setData(diff)
+    }
     // 每分钟顺带刷一次月相（内部有节流签名，内容没变不推 setData）
     if (typeof this.tickMoon === 'function') {
       this.tickMoon()

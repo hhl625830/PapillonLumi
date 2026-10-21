@@ -60,7 +60,28 @@
        （2026-09-14 用户定调）。故文案一律购买导向，绝不能出现「未连接 / 未发现设备 /
        请先购买」这类把连接状态说出口的字眼，否则等于绕开「连接状态唯一化」把状态位加回来。
        已连接的人看不到这一行：买了灯的人不需要入口。 -->
-  <view wx:if="{{connectedDeviceCount === 0}}" class="acquire-entry" hover-class="acquire-entry-active" hover-stay-time="80" aria-role="button" aria-label="获取电子蝴蝶" bindtap="gotoPurchase">
+  <!-- ============ 01 → 02 之间的图版说明（仅未连接时） ============
+       ⚠️ 为什么加这块（2026-10-21）：审核员手里没有电子蝴蝶，走完首页看到的是
+       「一个扫描按钮 + 九章控制面板」，第二章起大半控件是 disabled —— 从审核视角
+       很容易读成「功能不可完整体验 / 页面无实质内容」。这块用一图两行文字交代
+       「这是什么、它怎么和手机配合」，属于**说明**而非交互，不新增任何入口。
+       ★ 图片用 papillon-board-thumb.png（360×327，量化后 31KB），不是原图：
+         原图 1326×1203 解码要 6.4MB，放在首屏关键路径上纯属浪费 —— 这里显示宽
+         176rpx（≈88px@2x），360px 已够 2x 清晰度。原图仍只作分享图使用。
+       ⚠️ 文案禁止出现「未连接 / 未发现设备」等状态字眼（连接状态唯一化，见 02 章注释）；
+         这里只说「这是什么 + 怎么开始」。 -->
+  <view wx:if="{{connectedDeviceCount === 0}}" class="specimen-plate">
+    <view class="specimen-plate-figure">
+      <image class="specimen-plate-image" src="/assets/papillon-board-thumb.png" mode="aspectFit"></image>
+    </view>
+    <view class="specimen-plate-copy">
+      <view class="specimen-plate-latin">Papilio luminis</view>
+      <view class="specimen-plate-desc">一块做成蝴蝶形状的电路标本灯。通电后，由这个小程序经蓝牙控制它的灯效、亮度与昼夜作息。</view>
+      <view class="specimen-plate-step">给它通电 · 再点上方「扫描 PAPILLON」</view>
+    </view>
+  </view>
+
+  <view wx:if="{{connectedDeviceCount === 0 && purchaseEntryVisible}}" class="acquire-entry" hover-class="acquire-entry-active" hover-stay-time="80" aria-role="button" aria-label="获取电子蝴蝶" bindtap="gotoPurchase">
     <view class="acquire-copy">
       <!-- 2026-09-15（用户定）：入口文案英文化、缩到一个词 ——
              全站去描述文字，这里只留「动作 + 指示」两件东西。

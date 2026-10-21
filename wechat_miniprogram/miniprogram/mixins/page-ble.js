@@ -41,7 +41,6 @@ const {
   createDeviceSession,
   formatUptime,
   isValidSemver,
-  looksLikePapillonName,
   resetSessionConnection,
   syncIdleText
 } = require('../utils/device-session')
@@ -67,45 +66,36 @@ const {
 const {
   colorControlState
 } = require('../utils/ui-control')
+const {
+  classifyPrivacyError,
+  privacyErrorText
+} = require('../utils/privacy')
 
 module.exports = {
-  // 蓝牙属于隐私接口：先确认用户已同意隐私协议，否则 openBluetoothAdapter 会被平台拦截
+  // 蓝牙属于隐私接口：未同意隐私协议时 openBluetoothAdapter 会被平台直接拦掉
+  // （errno 112 = 后台没声明「访问你的蓝牙」；103/104 = 用户拒绝/未同意）。
+  //
+  // ⚠️ 必须在这里**同步**调 requirePrivacyAuthorize：微信要求它在用户手势里调用，
+  // 中间夹一次异步（比如先 getPrivacySetting 再判断再调）手势就丢了，会直接 fail。
+  // 已同意的用户走这条路径是幂等的 —— 立即 success，不弹窗。
   ensurePrivacyAuthorized(callback) {
-    if (!wx.getPrivacySetting) {
+    const done = granted => {
       if (typeof callback === 'function') {
-        callback(true)
+        callback(granted)
       }
+    }
+
+    if (typeof wx.requirePrivacyAuthorize !== 'function') {
+      // 基础库 < 2.32.3 未集成隐私功能，也不会拦截隐私接口
+      done(true)
       return
     }
 
-    wx.getPrivacySetting({
-      success: res => {
-        if (!res.needAuthorization) {
-          if (typeof callback === 'function') {
-            callback(true)
-          }
-          return
-        }
-
-        wx.requirePrivacyAuthorize({
-          success: () => {
-            if (typeof callback === 'function') {
-              callback(true)
-            }
-          },
-          fail: () => {
-            this.addLog('未同意隐私协议，无法使用蓝牙')
-            if (typeof callback === 'function') {
-              callback(false)
-            }
-          }
-        })
-      },
-      fail: () => {
-        // 低版本基础库无隐私授权逻辑，直接放行
-        if (typeof callback === 'function') {
-          callback(true)
-        }
+    wx.requirePrivacyAuthorize({
+      success: () => done(true),
+      fail: err => {
+        this.addLog(privacyErrorText(err, 'bluetooth') || '未同意隐私协议，无法使用蓝牙')
+        done(false)
       }
     })
   },
@@ -124,9 +114,6 @@ module.exports = {
       return
     }
     this.track('scan_start')
-    // 借这次用户手势顺手申请模糊定位（位置接口须在用户主动触发下申请）。
-    // 不 await：定位失败/被拒都不该拖住扫描。坐标就绪后，蝴蝶连上时会用它取日出日落。
-    this.resolveSunGeo(true)
     this.setData({
       busy: true,
       // 扫描结果就地展开在按钮下方，不再需要滚到 DEVICE 章节去看列表
@@ -144,6 +131,12 @@ module.exports = {
         return
       }
 
+      // 定位挪到隐私通过之后：模糊定位同样是隐私接口，若与蓝牙在「未同意」状态下并发，
+      // 官方弹窗只处理一次，第二个接口会被 103/104 直接拒掉 —— 表现就是
+      // 「定位失败 + 蓝牙初始化失败」两条红字同时冒出来，看着像蓝牙坏了。
+      // 不 await：定位失败/被拒都不该拖住扫描。坐标就绪后，蝴蝶连上时会用它取日出日落。
+      this.resolveSunGeo(true)
+
       wx.openBluetoothAdapter({
         success: () => {
           this.addLog('手机蓝牙已打开')
@@ -155,7 +148,19 @@ module.exports = {
             scanning: false,
             scanButtonText: '重新扫描'
           })
-          this.addLog(`蓝牙初始化失败：${err.errMsg || err.errCode}`)
+          // 隐私类错误翻成「谁该做什么」，其余原样展示（adapter 未开 / 超时等）
+          const hint = privacyErrorText(err, 'bluetooth')
+          this.addLog(hint ? `蓝牙初始化失败：${hint}` : `蓝牙初始化失败：${(err && (err.errMsg || err.errCode)) || '未知错误'}`)
+          // 日志区在下方要滚动才看得到，故障态再给一次抬眼可及的提示
+          if (hint) {
+            wx.showToast({
+              title: classifyPrivacyError(err && err.errMsg) === 'denied'
+                ? '请同意隐私协议后重试'
+                : '蓝牙权限未就绪，详见日志',
+              icon: 'none',
+              duration: 3000
+            })
+          }
         }
       })
     })
@@ -201,13 +206,16 @@ module.exports = {
     foundDevices.forEach(device => {
       const name = device.name || device.localName || ''
       const serviceUuids = (device.advertisServiceUUIDs || []).map(normalizeUuid)
-      // 终端也广播 PAPILLON-NEST-xxxxxx，会被名字判据 `PAPILLON-` 前缀误认成蝴蝶，
-      // 然后以「蝴蝶」身份进 session 列表 —— 所有蝴蝶逻辑（状态包解析 / OTA /
-      // 温湿度）会跑在一个根本没有状态包的设备上。名字给人看，UUID 给程序分流。
-      const isNest = serviceUuids.indexOf(NEST_PROV_SERVICE_UUID) >= 0
-      const looksLikePapillon = !isNest && (looksLikePapillonName(name) || serviceUuids.indexOf(SERVICE_UUID) >= 0)
+      // 终端(NEST)广播 PAPILLON-NEST-xxxxxx。startBluetoothDevicesDiscovery 已带
+      // services:[SERVICE_UUID] 过滤，NEST 本就不会被回报；这里只做尽力排除。
+      // 注意：iOS 在发现回调里 advertisServiceUUIDs / name 常为空，绝不能据此排除，否则误杀蝴蝶。
+      const isNest = serviceUuids.indexOf(NEST_PROV_SERVICE_UUID) >= 0 || name.toUpperCase().indexOf('PAPILLON-NEST') === 0
 
-      if (!looksLikePapillon || !device.deviceId) {
+      // 本次扫描已按 SERVICE_UUID 过滤，onBluetoothDeviceFound 回报的设备必然广播了该服务。
+      // iOS 下 advertisServiceUUIDs 与 name/localName 经常为空，若再据这些字段二次过滤，
+      // 蝴蝶会被静默丢弃、列表永远为空（经典「扫得到却显示不出」）。故只要 deviceId 在、
+      // 且非 NEST，就收进 session。
+      if (isNest || !device.deviceId) {
         return
       }
 

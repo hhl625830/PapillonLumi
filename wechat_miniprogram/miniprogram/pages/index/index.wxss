@@ -905,6 +905,61 @@ button::after {
   .butterfly-lit { animation: none; opacity: 0.95; }
 }
 
+/* 01 → 02 之间的图版说明（仅未连接时渲染，2026-10-21 加）。
+   目的见 index.wxml 注释：给审核员/新用户一句「这是什么、怎么开始」。
+   排版语言取本章已迁的 V2 令牌（01 已整章令牌化），不新造字号档位：
+   latin 名用 serif display（与 section-latin 同族）、正文 ink-64、步骤行 mono。
+   ⚠️ 不做卡片：无底色、无边框、无阴影，靠图文左右分栏 + 章距呼吸。
+   ⚠️ 图宽 176rpx 固定（flex 0 0 auto），文字列 1 1 auto + min-width:0，
+      否则长句不换行会把图挤扁（同 .acquire-copy 的坑）。 */
+.specimen-plate {
+  display: flex;
+  align-items: center;
+  gap: 28rpx;
+  margin-top: 20rpx;
+}
+
+.specimen-plate-figure {
+  flex: 0 0 auto;
+  width: 176rpx;
+}
+
+.specimen-plate-image {
+  width: 176rpx;
+  /* 360×327 的比例（≈1.10:1），写死高度避免首次渲染时占位抖动 */
+  height: 160rpx;
+}
+
+.specimen-plate-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.specimen-plate-latin {
+  font-family: var(--font-serif-display);
+  font-size: 30rpx;
+  line-height: 1.3;
+  letter-spacing: 0.5rpx;
+  color: var(--color-ink);
+}
+
+.specimen-plate-desc {
+  margin-top: 10rpx;
+  font-size: 24rpx;
+  line-height: 1.6;
+  color: var(--ink-64);
+}
+
+.specimen-plate-step {
+  /* ink-48 在纸色上约 3.4:1，只够大字；这行 20rpx，故用 ink-64 保可读性。 */
+  margin-top: 12rpx;
+  font-family: var(--font-mono-data);
+  font-size: 20rpx;
+  line-height: 1.5;
+  letter-spacing: 0.5rpx;
+  color: var(--ink-64);
+}
+
 /* 02 的购买入口 / 电子蝴蝶商店入口（只在未连接时渲染），位置 = **舞台之上**。
    ★ 2026-09-15 从章尾挪上来的，勿挪回去 ★ 蝶从舞台顶边飞走（P2 = (600,−540)），
    把入口摆在它消失的一侧，「蝶是飞向它的伙伴去了」这层寓意才成立 —— 蝶离开这一页，

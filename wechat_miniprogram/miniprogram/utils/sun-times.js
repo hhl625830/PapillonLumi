@@ -230,14 +230,25 @@ function getLocationAuthState() {
   })
 }
 
+// 隐私协议门禁（2026-10-21 起不再调用，保留说明以免被"优化"回来）。
+// 原先在 requestFuzzyLocation 前调 wx.requirePrivacyAuthorize，但它要求用户手势，
+// 而定位是自动触发的 —— 非手势下的 fail 会被误判成用户拒绝，反而把定位打死。
+// 现在交给平台：getFuzzyLocation 未同意时自动弹官方隐私弹窗。
+
 function requestFuzzyLocation() {
   return new Promise((resolve, reject) => {
     if (typeof wx === 'undefined' || typeof wx.getFuzzyLocation !== 'function') {
       reject({ errMsg: '当前基础库不支持模糊定位', reason: 'unsupported' })
       return
     }
+    // 不在调用前先跑 wx.requirePrivacyAuthorize：
+    //   ① 它要求在「用户手势」里调用，而定位是连接后自动触发的（非手势），
+    //      提前调只会拿到 "can only be invoked by user tap gesture" 然后被判成用户拒绝；
+    //   ② getFuzzyLocation 本身就是隐私接口，未同意时微信会自动弹官方隐私弹窗，
+    //      由平台兜底比我们手动管理更可靠。
+    // 未声明/未同意时这里拿到的就是 112 或 103/104，交给 classifyLocationError 归到 'privacy'。
     wx.getFuzzyLocation({
-      // 取 wgs84：消费方 sunrise-sunset.org 要的就是 WGS84。
+      // 取 wgs84：本地天文计算用的就是 WGS84。
       // （若日后恢复城市名逆地址解析，高德要 gcj02 —— 届时两者差 ~500m，对日出日落无影响。）
       type: 'wgs84',
       success: res => {
@@ -263,6 +274,10 @@ function classifyLocationError(raw) {
   if (/auth deny|authorize:fail|permission denied|user deny/i.test(text)) {
     return 'denied'
   }
+  // 隐私协议未声明 / 用户未同意（errno 112 / 103 / 104）
+  if (/privacy/i.test(text)) {
+    return 'privacy'
+  }
   if (/requiredPrivateInfos/i.test(text)) {
     return 'undeclared'
   }
@@ -282,6 +297,8 @@ function locationErrorText(reason, raw) {
   switch (reason) {
     case 'denied':
       return '未获得定位授权'
+    case 'privacy':
+      return '位置信息未声明或未同意（后台需勾选「收集你的位置信息」）'
     case 'undeclared':
       return '未声明模糊定位接口'
     case 'not_opened':

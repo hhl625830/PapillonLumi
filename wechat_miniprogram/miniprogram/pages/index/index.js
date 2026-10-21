@@ -84,6 +84,13 @@ Page(Object.assign({
     // 扫描结果面板：点了「扫描 PAPILLON」才展开；连接就绪后自动收起。
     // 设备列表不再常驻 DEVICE 章节（2026-09-13 用户要求：发现设备并入扫描流程）。
     scanListVisible: false,
+    // 02 章上沿的商店入口开关（2026-10-21）。
+    // ⚠️ 提审版置 false：pages/purchase 目前只有「购买通道正在建设中」占位，
+    //    而该入口在 connectedDeviceCount === 0 时**必定渲染** —— 审核员没有硬件，
+    //    一进首页就能看到它，点进去是空壳页，属于典型的「有入口无内容 / 功能不可用」。
+    //    等 purchase 页补上真实商品内容（图版 + 规格 + 联系方式）后再置 true；
+    //    入口本身的 WXML 与 gotoPurchase 方法都保留，不需要重写。
+    purchaseEntryVisible: false,
     devices: [],
     activeDeviceId: '',
     activeDeviceName: DEVICE_NAME,
@@ -471,6 +478,39 @@ Page(Object.assign({
     }
     return viewState
   },
+  // 差量 setData。
+  // buildViewState 每次都重建整份视图对象（status / flags / ota / wifi / deviceRecord /
+  // devices / sun 等 40+ 字段），而设备状态包是 notify + 2s 轮询双通道，稳态下每 2 秒
+  // 就要走一次。整包下发意味着：即使只有温度变了，也要把 40 个字段全部序列化过桥，
+  // 并让渲染层对整页 WXML 做一次 diff（首页 655 行）。
+  // 这里逐字段比对，只把真正变化的字段交给 setData。
+  // 附带收益：NaN 经 JSON.stringify 变成 null，两边同为 NaN 时判等 → 不再把 NaN 塞进
+  // setData（微信对 NaN 直接报 "data is invalid"，这是 BLE 解析异常时最容易踩的雷）。
+  diffViewPayload(next) {
+    const prev = this.data
+    let diff = null
+    Object.keys(next).forEach(key => {
+      const before = prev[key]
+      const after = next[key]
+      if (before === after) {
+        return
+      }
+      if (before && after && typeof before === 'object' && typeof after === 'object') {
+        try {
+          if (JSON.stringify(before) === JSON.stringify(after)) {
+            return
+          }
+        } catch (e) {
+          // 极端情况（循环引用等）：保守起见按「有变化」处理
+        }
+      }
+      if (!diff) {
+        diff = {}
+      }
+      diff[key] = after
+    })
+    return diff
+  },
   syncSessionsToView(sessions, activeDeviceId = this.data.activeDeviceId, extra = {}, callback) {
     this.sessions = sessions
     if (this._unloaded) {
@@ -492,15 +532,20 @@ Page(Object.assign({
       viewState.logs = [`${this.logTimeLabel()} ${transitionMessage}`].concat(this.data.logs).slice(0, LOG_MAX_LINES)
     }
 
-    this.setData({
-      ...viewState,
-      ...extraData
-    }, () => {
+    const applyViewState = () => {
       this.refreshSimulation()
       if (typeof callback === 'function') {
         callback()
       }
-    })
+    }
+    // 差量下发：内容没变就一个字节都不过桥，但回调语义保持不变
+    // （调用方普遍依赖回调续接下一步 BLE 操作）。
+    const diff = this.diffViewPayload(Object.assign({}, viewState, extraData))
+    if (!diff) {
+      applyViewState()
+      return
+    }
+    this.setData(diff, applyViewState)
   },
   refreshDeviceRows(sessions, callback) {
     this.sessions = sessions

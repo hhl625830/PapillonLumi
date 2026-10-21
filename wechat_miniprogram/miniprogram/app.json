@@ -10,6 +10,7 @@
     "navigationBarTextStyle": "black",
     "backgroundColor": "#F7F5F2"
   },
+  "__usePrivacyCheck__": true,
   "requiredPrivateInfos": [
     "getFuzzyLocation"
   ],

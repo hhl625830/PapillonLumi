@@ -33,8 +33,7 @@ PapillonLumi 是由电子蝴蝶、其他终端设备和微信小程序组成的 
 
         │ wx.cloud.callFunction
         └──────────────► CloudBase
-                         ├── getSunTimes
-                         └── getFirmwareUrl
+                         └── getFirmwareUrl（唯一在用；getSunTimes 已于 2026-10-18 归档至 _archive/，不再部署）
 ```
 
 ## 3. 目录结构
@@ -64,7 +63,7 @@ PapillonLumi 是由电子蝴蝶、其他终端设备和微信小程序组成的 
 - 页面目录使用小写 `kebab-case`。
 - 页面文件使用微信小程序标准 `index.js`、`index.json`、`index.wxml`、`index.wxss`。
 - JavaScript、脚本和资源文件使用小写 `kebab-case`。
-- 云函数目录名保持 `getSunTimes`、`getFirmwareUrl`，因为名称属于 CloudBase 调用契约。
+- 云函数目录名保持 `getFirmwareUrl`，因为名称属于 CloudBase 调用契约。（`getSunTimes` 已于 2026-10-18 归档至 `_archive/`，不再部署，其名称仅作历史参考。）
 - BLE UUID、命令码和设备广播名保持固件协议定义。
 
 ## 4. 页面架构
@@ -210,9 +209,11 @@ PapillonLumi 是由电子蝴蝶、其他终端设备和微信小程序组成的 
 
 ## 7. CloudBase 架构
 
-### 7.1 `getSunTimes`
+### 7.1 `getSunTimes`（已归档，2026-10-18）
 
-接收纬度、经度、日期和是否解析城市名，代理 sunrise-sunset.org，并可选调用高德或腾讯逆地址解析。
+原职责：接收纬度、经度、日期和是否解析城市名，代理 sunrise-sunset.org，并可选调用高德或腾讯逆地址解析。
+
+> 自 2026-10-18 起，日出日落改为小程序端本地 NOAA 计算（`utils/sun-times.js`），不再依赖任何云函数。本函数已移出 `cloudfunctions/`、归档至 `_archive/getSunTimes/`，不再部署、小程序侧零引用。如需恢复境外日出日落 API，可将其移回 `cloudfunctions/` 并恢复 `utils/sun-times.js` 的调用分支。
 
 ### 7.2 `getFirmwareUrl`
 

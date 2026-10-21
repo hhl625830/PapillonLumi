@@ -22,6 +22,9 @@ const {
   encodeWifiCredentials,
   chunkWifiCredentials
 } = require('../../utils/wifi-cred')
+const {
+  privacyErrorText
+} = require('../../utils/privacy')
 
 // 终端服务（9f7d0010 段）与蝴蝶服务（9f7d0001 段）同家族、不重叠。
 const NEST_PROV_SERVICE_UUID = '9f7d0010-3d5a-4f6b-9f8d-8b6f3a2c0001'
@@ -333,10 +336,10 @@ Page({
         this.setData({ needPrivacyTap: false })
         this.startScan()
       },
-      fail: () => {
+      fail: err => {
         this.setData({
           needPrivacyTap: true,
-          errorText: '未同意隐私协议，无法使用蓝牙'
+          errorText: privacyErrorText(err, 'bluetooth') || '未同意隐私协议，无法使用蓝牙'
         })
       }
     })
@@ -368,10 +371,13 @@ Page({
     wx.openBluetoothAdapter({
       success: () => this.scanDevices(),
       fail: err => {
+        const hint = privacyErrorText(err, 'bluetooth')
         this.setData({
           scanning: false,
           emptyHint: '',
-          errorText: `蓝牙初始化失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`
+          errorText: hint
+            ? `蓝牙初始化失败：${hint}`
+            : `蓝牙初始化失败：${(err && (err.errMsg || err.errCode)) || '未知错误'}`
         })
       }
     })
