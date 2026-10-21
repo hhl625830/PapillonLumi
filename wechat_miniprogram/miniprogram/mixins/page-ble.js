@@ -178,6 +178,55 @@ module.exports = {
       clearInterval(this._scanPullTimer)
       this._scanPullTimer = null
     }
+    if (this._scanGiveUpTimer) {
+      clearTimeout(this._scanGiveUpTimer)
+      this._scanGiveUpTimer = null
+    }
+  },
+
+  // 扫描环境自检：一次复测就能看清卡在哪一环 —— 平台 / 适配器是否可用 / 定位是否授权。
+  // 只在每轮扫描首次 startDiscovery 成功时打一条，不刷屏。
+  logScanDiagnostics() {
+    if (this._scanDiagLogged) {
+      return
+    }
+    this._scanDiagLogged = true
+
+    let platform = '未知平台'
+    try {
+      platform = (wx.getSystemInfoSync() || {}).platform || '未知平台'
+    } catch (err) {}
+
+    const flush = adapterText => {
+      if (typeof wx.getSetting !== 'function') {
+        this.addLog(`扫描环境：${platform} · ${adapterText}`)
+        return
+      }
+      wx.getSetting({
+        success: res => {
+          const auth = (res && res.authSetting) || {}
+          const loc = auth['scope.userFuzzyLocation']
+          const locText = loc === true ? '定位已授权' : (loc === false ? '定位被拒' : '定位未询问')
+          this.addLog(`扫描环境：${platform} · ${adapterText} · ${locText}`)
+        },
+        fail: () => this.addLog(`扫描环境：${platform} · ${adapterText}`)
+      })
+    }
+
+    if (typeof wx.getBluetoothAdapterState !== 'function') {
+      flush('适配器状态未知')
+      return
+    }
+    wx.getBluetoothAdapterState({
+      success: res => {
+        if (!res || !res.available) {
+          flush('适配器不可用')
+          return
+        }
+        flush(res.discovering ? '正在扫描' : '适配器可用但未扫描')
+      },
+      fail: () => flush('适配器状态读取失败')
+    })
   },
 
   scanDevices() {
@@ -185,6 +234,7 @@ module.exports = {
     wx.onBluetoothDeviceFound(this.handleDeviceFound.bind(this))
 
     this.clearScanTimers()
+    this._scanDiagLogged = false
     this.startDiscovery([SERVICE_UUID])
     this.pullDiscoveredDevices()
 
@@ -201,6 +251,16 @@ module.exports = {
       }
       this.addLog('未发现设备，改为全量扫描')
       this.startDiscovery(null)
+
+      // 全量扫描也空 → 小程序侧三层全走过仍无货，基本可判定「空气中没有这只蝶」。
+      // 给一条可执行的二分指引，别让用户继续在小程序里反复点。
+      this._scanGiveUpTimer = setTimeout(() => {
+        this._scanGiveUpTimer = null
+        if (this._unloaded || !this.data.scanning || this.data.devices.length) {
+          return
+        }
+        this.addLog('全量扫描仍无设备：请用手机系统蓝牙列表确认能否看到 PAPILLON')
+      }, 6000)
     }, 3000)
   },
 
@@ -220,6 +280,7 @@ module.exports = {
         scanButtonText: '继续扫描'
       })
       this.addLog('开始扫描 PAPILLON')
+      this.logScanDiagnostics()
     }
     const onFail = err => {
       this.setData({
