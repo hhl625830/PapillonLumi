@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "mbedtls/md.h"
@@ -36,6 +37,23 @@ static const char *TAG = "nest_ota";
 #define NEST_OTA_VER_MAX 31
 #define NEST_OTA_READ_CHUNK 4096u
 
+/* Receive watchdog: how long RECEIVING may go without a single chunk before the
+ * transfer is declared dead.
+ *
+ * 30 s is three orders of magnitude more than the gap between chunks even on the
+ * slowest measured WeChat link (3 KB/s of 244-byte payloads is ~12 chunks per
+ * second), so it cannot fire on a merely slow transfer. What it has to cover is
+ * a phone that went to the background or walked out of range: those have no
+ * upper bound of their own, and before this the device waited for them forever.
+ * It is deliberately shorter than the 180 s provisioning window so the timeout
+ * is reported while the user is still standing there. */
+#define NEST_OTA_RECV_TIMEOUT_MS 30000
+
+/* How often nest_ota_tick() actually inspects the watchdog. The app loop that
+ * calls it runs at NEST_MAIN_LOOP_PERIOD_MS; the deadline is 30 s, so there is
+ * nothing to gain from checking it 200x more often than that. */
+#define NEST_OTA_TICK_PERIOD_MS 500
+
 /* --------------------------------------------------------------- module state */
 
 static SemaphoreHandle_t s_lock;
@@ -52,9 +70,13 @@ static uint8_t *s_sig;
 static size_t s_sig_len;
 static char s_version[NEST_OTA_VER_MAX + 1];
 static uint8_t s_last_err = NEST_OTA_ERRCODE_NONE;
-/* Bumped by nest_ota_set_progress(); see the header for why the Wi-Fi path may
- * write the byte counters but not s_state. */
+/* Bumped by nest_ota_set_progress() and by every phase change; see the header
+ * for why the Wi-Fi path may write the byte counters but not s_state. */
 static uint32_t s_progress_seq;
+static nest_ota_phase_t s_phase = NEST_OTA_PHASE_IDLE;
+/* Last time a chunk landed (BLE direct-push only). See nest_ota_tick(). */
+static int64_t s_last_chunk_us;
+static int64_t s_last_tick_us;
 
 /* ------------------------------------------------------------- small helpers */
 
@@ -371,6 +393,8 @@ esp_err_t nest_ota_begin(uint32_t total_size, const char *version,
     s_version[vlen] = '\0';
 
     s_state = NEST_OTA_RECEIVING;
+    s_phase = NEST_OTA_PHASE_DOWNLOAD;
+    s_last_chunk_us = esp_timer_get_time();
     set_err(NEST_OTA_ERRCODE_NONE);
     nvs_persist_session();
 
@@ -423,6 +447,11 @@ esp_err_t nest_ota_write(uint32_t offset, const uint8_t *data, size_t len)
     if (end > s_received) {
         s_received = end;
     }
+    /* The watchdog's "still alive" evidence. Deliberately stamped after the
+     * write succeeded: a chunk that was rejected (bounds / state) must not
+     * extend the deadline, or a phone sending garbage forever would keep the
+     * session alive indefinitely. */
+    s_last_chunk_us = esp_timer_get_time();
 
     /* Periodic headroom sample (every 64 chunks). This is the hot path and
      * walking the heap's free list is not free, so it is deliberately coarse.
@@ -455,6 +484,10 @@ esp_err_t nest_ota_commit(void)
         return NEST_OTA_ERR_STATE;
     }
     s_state = NEST_OTA_VERIFYING;
+    /* Phase first: the byte counter cannot advance any more, so from here on the
+     * phase is the only thing that still says what the device is doing. */
+    s_phase = NEST_OTA_PHASE_VERIFY;
+    s_progress_seq++;
     unlock();
 
     /* (1) whole image must have arrived. */
@@ -552,6 +585,8 @@ esp_err_t nest_ota_commit(void)
     s_handle = 0;
     lock();
     s_state = NEST_OTA_COMMITTED;
+    s_phase = NEST_OTA_PHASE_COMMIT;
+    s_progress_seq++;
     set_err(NEST_OTA_ERRCODE_NONE);
     unlock();
 
@@ -560,12 +595,17 @@ esp_err_t nest_ota_commit(void)
     return ESP_OK;
 }
 
-esp_err_t nest_ota_abort(void)
+/* Release the staging handle and drop the session, WITHOUT setting the error
+ * byte. Caller holds the lock.
+ *
+ * The error byte is the caller's to decide because that is what distinguishes
+ * the two ways a transfer ends here: nest_ota_abort() is the phone asking for
+ * it (no error), while the watchdog in nest_ota_tick() is the device giving up
+ * on a peer that stopped sending (NEST_OTA_ERRCODE_TIMEOUT). Sharing the
+ * teardown and leaving the verdict to the caller is what keeps those two from
+ * drifting apart. */
+static void release_session_locked(void)
 {
-    if (!s_inited) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    lock();
     if (s_handle != 0) {
         esp_ota_abort(s_handle);
         s_handle = 0;
@@ -578,7 +618,24 @@ esp_err_t nest_ota_abort(void)
     s_total = 0;
     s_received = 0;
     s_state = NEST_OTA_ABORTED;
+    s_phase = NEST_OTA_PHASE_IDLE;
+    s_last_chunk_us = 0;
+    /* The target version goes with the session: nest_ota_target_version() feeds
+     * the screen label and the BLE info characteristic, and a cleared session
+     * that still named a version would keep an upgrade on screen that is no
+     * longer happening. */
+    s_version[0] = '\0';
+}
+
+esp_err_t nest_ota_abort(void)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    lock();
+    release_session_locked();
     set_err(NEST_OTA_ERRCODE_NONE);
+    s_progress_seq++;
     unlock();
 
     nvs_clear_session();
@@ -651,6 +708,80 @@ uint32_t nest_ota_progress_seq(void)
     seq = s_progress_seq;
     unlock();
     return seq;
+}
+
+void nest_ota_set_phase(nest_ota_phase_t phase)
+{
+    lock();
+    if (s_phase != phase) {
+        s_phase = phase;
+        /* Same edge the byte counters use: the poll turns this into a notify, so
+         * a phase change reaches the phone over the channel that already exists
+         * instead of needing a second one. */
+        s_progress_seq++;
+        ESP_LOGI(TAG, "phase -> %d", (int)phase);
+    }
+    unlock();
+}
+
+nest_ota_phase_t nest_ota_phase(void)
+{
+    nest_ota_phase_t p;
+    lock();
+    p = s_phase;
+    unlock();
+    return p;
+}
+
+const char *nest_ota_target_version(void)
+{
+    /* Read-only snapshot of a NUL-terminated buffer that is only ever replaced
+     * wholesale under the lock, so returning the pointer is safe. */
+    lock();
+    const char *v = s_version;
+    unlock();
+    return v;
+}
+
+void nest_ota_tick(void)
+{
+    if (!s_inited) {
+        return;
+    }
+
+    const int64_t now_us = esp_timer_get_time();
+
+    lock();
+
+    /* Throttle: the caller is the 5 ms app loop, the deadline is 30 s. */
+    if (s_last_tick_us != 0 && (now_us - s_last_tick_us) < (int64_t)NEST_OTA_TICK_PERIOD_MS * 1000) {
+        unlock();
+        return;
+    }
+    s_last_tick_us = now_us;
+
+    if (s_state != NEST_OTA_RECEIVING || s_last_chunk_us == 0) {
+        unlock();
+        return;
+    }
+
+    const int64_t idle_ms = (now_us - s_last_chunk_us) / 1000;
+    if (idle_ms < (int64_t)NEST_OTA_RECV_TIMEOUT_MS) {
+        unlock();
+        return;
+    }
+
+    ESP_LOGW(TAG, "receive watchdog fired: %lld ms without a chunk (limit %u ms) at %u/%u B",
+             (long long)idle_ms, (unsigned)NEST_OTA_RECV_TIMEOUT_MS, (unsigned)s_received,
+             (unsigned)s_total);
+    release_session_locked();
+    set_err(NEST_OTA_ERRCODE_TIMEOUT);
+    s_progress_seq++;
+    unlock();
+
+    /* Same NVS effect as nest_ota_abort(): a session nothing is driving must not
+     * survive to be reported as "incomplete" on the next boot. */
+    nvs_clear_session();
 }
 
 bool nest_ota_version_acceptable(const char *incoming)

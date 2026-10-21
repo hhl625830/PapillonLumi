@@ -70,6 +70,12 @@ idf_component_register(
         # esp_http_client. Blocks for the whole download, so it only ever runs on
         # its own task (spawned from nest_wifi_prov_poll on the app task).
         "nest_ota_http.c"
+        # OTA screen panel (L3). The L0 modules above are forbidden from
+        # touching LVGL, so the panel reads their published facts (phase /
+        # error / target version) instead of being called by them. Driven from
+        # the app loop: nest_ota_ui_tick() and nest_ota_tick() together, in that
+        # order, right after nest_wifi_prov_poll().
+        "nest_ota_ui.c"
         "nest_season.c"
         "nest_lunar.c"
         "nest_world_nature.c"

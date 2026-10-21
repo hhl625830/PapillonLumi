@@ -89,6 +89,17 @@ static const char *TAG = "nest_ota_http";
 #define NEST_OTA_HTTP_PUBLISH_STEP (256U * 1024U)
 #define NEST_OTA_HTTP_PUBLISH_PCT 2
 
+/* How long the verified image waits before esp_restart(), so the REBOOT phase
+ * and the "done" screen have a connection interval to actually leave the device.
+ *
+ * Without it the sequence the user sees is a percentage, then a black screen -
+ * the phone is told nothing about a reboot it is about to lose the connection
+ * to, and it reads exactly like a crash. 400 ms is two to four connection
+ * intervals at the MTU this link negotiates, and it costs nothing: the image is
+ * already verified and the boot pointer already moved, so nothing can be lost
+ * by waiting. */
+#define NEST_OTA_HTTP_REBOOT_GRACE_MS 400
+
 /* ------------------------------------------------------------- module state */
 
 static struct {
@@ -455,6 +466,27 @@ static void publish_progress(void)
     nest_ota_set_progress((uint32_t)s_downloaded_bytes, total);
 }
 
+/* Publish the counters unconditionally.
+ *
+ * The throttle above is the right thing during the download and the wrong thing
+ * at the end of it: its step is 256 KB / 2%, so the last few chunks of a 2.8 MB
+ * image almost never reach a new step and the final sample is never sent. The
+ * percentage the phone is left looking at is then not "where the download is"
+ * but "where the last published step happened to be" - a number that stops
+ * moving while the device has already gone on to verify and flash. Called once
+ * after esp_https_ota() returns (success or failure) so the last byte count is
+ * always the true one. */
+static void publish_progress_final(void)
+{
+    uint32_t total = s_publish_total;
+    nest_ota_set_progress((uint32_t)s_downloaded_bytes, total);
+    s_last_publish_bytes = s_downloaded_bytes;
+    if (total > 0) {
+        uint32_t p = (uint32_t)((s_downloaded_bytes * 100U) / total);
+        s_last_publish_pct = (uint8_t)(p > 100U ? 100U : p);
+    }
+}
+
 /* Hashes the image bytes as they stream past.
  *
  * HTTP_EVENT_ON_DATA is the only place the raw image is observable:
@@ -523,6 +555,12 @@ esp_err_t nest_ota_http_start(void)
         ESP_LOGE(TAG, "no manifest URL compiled in - Wi-Fi OTA is disabled");
         return ESP_ERR_INVALID_STATE;
     }
+
+    /* Announced before the first byte of work, and before every refusal below.
+     * The phase is what makes a failed attempt visible at all: the byte counters
+     * never move on a manifest that would not parse, so without this the device
+     * looks idle while it is rejecting an upgrade. */
+    nest_ota_set_phase(NEST_OTA_PHASE_DOWNLOAD);
 
     /* Free the numbers before touching anything. The contiguity pre-check has
      * already happened in the caller (before this task's stack was carved out);
@@ -663,6 +701,13 @@ esp_err_t nest_ota_http_start(void)
 
     esp_err_t ret = esp_https_ota(&ota_config);
 
+    /* The bytes have stopped arriving; everything from here is digest, flash and
+     * reboot, none of which moves a byte counter. Publish the true final count
+     * and name the phase, so a phone watching the percentage sees it complete
+     * and then sees WHAT the device is busy with instead of a frozen number. */
+    publish_progress_final();
+    nest_ota_set_phase(NEST_OTA_PHASE_VERIFY);
+
     /* Turn the 6 KB stack estimate in nest_wifi_prov.c into a measurement
      * (StackType_t is 1 byte on xtensa, so this is bytes). Only the current
      * task's water mark is observable, and this is the only point where the
@@ -704,11 +749,22 @@ esp_err_t nest_ota_http_start(void)
 
     ESP_LOGI(TAG, "image verified: %u B, sha256 %02x%02x%02x%02x..., signature ok",
              (unsigned)s_downloaded_bytes, actual_sha[0], actual_sha[1], actual_sha[2], actual_sha[3]);
+
+    /* esp_https_ota() closes its own handle and sets the boot pointer before it
+     * returns, so COMMIT here reports a fact rather than starting a step. It is
+     * still worth reporting separately from VERIFY: those are the two places an
+     * upgrade can fail after the bytes are in, and a phone that can tell them
+     * apart can say which one went wrong. */
+    nest_ota_set_phase(NEST_OTA_PHASE_COMMIT);
+
     /* Deliberately NOT esp_ota_mark_app_valid_cancel_rollback(): the new image
      * marks itself valid after its own first-boot self-test, otherwise a new
      * image that panics would be committed rather than rolled back. */
     ESP_LOGI(TAG, "restarting into the new firmware (min free heap %u B)",
              (unsigned)esp_get_minimum_free_heap_size());
+
+    nest_ota_set_phase(NEST_OTA_PHASE_REBOOT);
+    vTaskDelay(pdMS_TO_TICKS(NEST_OTA_HTTP_REBOOT_GRACE_MS));
     esp_restart();
 
     /* esp_restart() does not return; this keeps the compiler happy. */

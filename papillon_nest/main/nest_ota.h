@@ -29,6 +29,27 @@ typedef enum {
     NEST_OTA_ABORTED,
 } nest_ota_state_t;
 
+/* What the transfer is DOING right now, as opposed to what the state machine
+ * has decided (nest_ota_state_t).
+ *
+ * The two are not redundant. The progress byte answers "how many bytes", which
+ * is exactly the question that stops being useful at the end of a download:
+ * after the last chunk arrives the device still has to finish the streaming
+ * SHA-256, close the staging handle and reboot, and none of that moves the byte
+ * counter. A phone watching only the percentage therefore sees it freeze at
+ * whatever the last published sample was - which is what the field reports as
+ * "stuck at 88%". The phase byte is the missing half: it is what makes "the
+ * bytes are done but the device is not" observable.
+ *
+ * Reported in the FIRMWARE_CTRL status packet's byte 11 (see nest_wifi_prov). */
+typedef enum {
+    NEST_OTA_PHASE_IDLE = 0,
+    NEST_OTA_PHASE_DOWNLOAD = 1, /* chunks / HTTPS bytes arriving            */
+    NEST_OTA_PHASE_VERIFY = 2,   /* digest finish + signature image compare  */
+    NEST_OTA_PHASE_COMMIT = 3,   /* esp_ota_end + set_boot_partition         */
+    NEST_OTA_PHASE_REBOOT = 4,   /* committed, waiting for the restart       */
+} nest_ota_phase_t;
+
 /* Error codes reported in the FIRMWARE_CTRL status packet's `error` byte and
  * returned (mapped) from the begin/commit paths. These are the user error range
  * 0x7000..0x7FFF so they do not collide with ESP-IDF codes. */
@@ -65,6 +86,16 @@ typedef enum {
      * it IS worth retrying - the remedy is "free memory and retry", not "fetch a
      * different image". */
     NEST_OTA_ERRCODE_LCD_DMA = 14,
+    /* Transfer abandoned by the device because no chunk arrived for
+     * NEST_OTA_RECV_TIMEOUT_MS while RECEIVING.
+     *
+     * Before this existed an interrupted push had no ending at all: the state
+     * machine sat in RECEIVING forever, the progress byte froze at whatever the
+     * last chunk reached, and the only evidence was a stale session in NVS that
+     * nothing ever reported. A phone that went to the background looked exactly
+     * like a device that was still working. The watchdog gives the flow an end,
+     * and this code is what that end is called. */
+    NEST_OTA_ERRCODE_TIMEOUT = 15,
 } nest_ota_errcode_t;
 
 /* User error codes (esp_err_t). */
@@ -77,6 +108,7 @@ typedef enum {
 #define NEST_OTA_ERR_OTA        ((esp_err_t)0x7007)
 #define NEST_OTA_ERR_NVS        ((esp_err_t)0x7008)
 #define NEST_OTA_ERR_LCD_DMA    ((esp_err_t)0x700E)
+#define NEST_OTA_ERR_TIMEOUT    ((esp_err_t)0x700F)
 
 /* One-time init: create the module lock and check for a stale in-progress
  * session left in NVS by a previous dropped connection (it is NOT auto-restored
@@ -133,10 +165,39 @@ void nest_ota_set_errcode(uint8_t code);
  * Not part of the state machine. Do not drive phase transitions from it. */
 void nest_ota_set_progress(uint32_t received, uint32_t total);
 
-/* Monotonic counter bumped by every nest_ota_set_progress() call. The poll uses
- * it as the "there is a new sample to send" edge, so the transport module never
- * has to reach into the BLE layer to raise a notify flag. */
+/* Monotonic counter bumped by every nest_ota_set_progress() call *and* every
+ * phase change. The poll uses it as the "there is a new sample to send" edge, so
+ * the transport module never has to reach into the BLE layer to raise a notify
+ * flag - and a phase transition reaches the phone by the same channel as a byte
+ * count, with no second mechanism. */
 uint32_t nest_ota_progress_seq(void);
+
+/* Publish / read the current phase (see nest_ota_phase_t). Same ownership rule
+ * as nest_ota_set_progress(): the Wi-Fi-URL path is allowed to announce its
+ * phases here because it owns the download, but it must not drive the BLE push
+ * state machine. */
+void nest_ota_set_phase(nest_ota_phase_t phase);
+nest_ota_phase_t nest_ota_phase(void);
+
+/* Version string the running transfer is heading for ("" when idle). Exposed so
+ * the screen and the BLE info characteristic can label the upgrade with what it
+ * is upgrading TO - the running version is already readable from the app
+ * descriptor, and without this half the label can only say "an upgrade". */
+const char *nest_ota_target_version(void);
+
+/* Receive watchdog. Call from the same periodic app-task poll that drives
+ * nest_wifi_prov_poll().
+ *
+ * Only the BLE direct-push flow is guarded: it is the one that can sit in
+ * RECEIVING with a peer that has silently stopped sending. The Wi-Fi-URL path
+ * never enters that state (nest_ota_set_progress deliberately does not drive
+ * s_state), so it is unaffected - its own liveness is the socket timeout in
+ * CONFIG_PAPILLON_NEST_OTA_HTTP_TIMEOUT_MS.
+ *
+ * Firing it aborts the transfer and reports NEST_OTA_ERRCODE_TIMEOUT. That is a
+ * different outcome from "the image was bad": the bytes are not blamed, the
+ * session is released and the phone can re-issue START. */
+void nest_ota_tick(void);
 
 /* Soft anti-rollback predicate: true when `incoming` is >= the running
  * PROJECT_VER. Exposed so the Wi-Fi-URL path (nest_ota_http) rejects downgrades

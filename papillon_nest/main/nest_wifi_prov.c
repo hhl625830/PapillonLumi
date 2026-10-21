@@ -819,12 +819,19 @@ static int append_ssid(struct os_mbuf *om)
 
 static int append_info(struct os_mbuf *om)
 {
-    /* "version|build_date|sha256(32 hex = first 16 bytes)" - compact,
-     * newline-free, so the mini program can split on '|'. build_date = date +
-     * ' ' + time from the app descriptor. The digest is the first 16 BYTES of
-     * app_elf_sha256 rendered as 32 hex CHARACTERS (not 16): the full 32 bytes
-     * is overkill for a liveness/identity check and would not fit a single ATT
-     * MTU without Read Blob. */
+    /* "version|build_date|sha256(32 hex = first 16 bytes)|target_version" -
+     * compact, newline-free, so the mini program can split on '|'. build_date =
+     * date + ' ' + time from the app descriptor. The digest is the first 16
+     * BYTES of app_elf_sha256 rendered as 32 hex CHARACTERS (not 16): the full
+     * 32 bytes is overkill for a liveness/identity check and would not fit a
+     * single ATT MTU without Read Blob.
+     *
+     * The fourth field was APPENDED, on purpose: a phone built against three
+     * fields splits on '|' and finds the same three values in the same places,
+     * so an old build keeps working unchanged. It carries the version an upgrade
+     * is heading for, or "" when no transfer is running - without it the phone
+     * can name the version it is leaving but not the one it is going to, which
+     * is the half a user actually asks about while watching a progress bar. */
     const esp_app_desc_t *desc = esp_app_get_description();
     if (!desc) {
         return BLE_ATT_ERR_UNLIKELY;
@@ -835,8 +842,14 @@ static int append_info(struct os_mbuf *om)
         snprintf(&sha_hex[i * 2], sizeof(sha_hex) - (size_t)(i * 2), "%02x", desc->app_elf_sha256[i]);
     }
 
-    char buf[128];
-    int n = snprintf(buf, sizeof(buf), "%s|%s %s|%s", desc->version, desc->date, desc->time, sha_hex);
+    const char *target = nest_ota_target_version();
+    if (target == NULL) {
+        target = "";
+    }
+
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "%s|%s %s|%s|%s", desc->version, desc->date, desc->time,
+                     sha_hex, target);
     if (n < 0) {
         return BLE_ATT_ERR_UNLIKELY;
     }
@@ -1027,6 +1040,13 @@ static int handle_ota_ctrl(struct os_mbuf *om)
         }
     } else if (data[0] == 0x02) { /* COMMIT */
         esp_err_t err = nest_ota_commit();
+        if (err == ESP_OK) {
+            /* Set now and not at the restart: for the 800 ms below the phone
+             * still has a connection, and "the device is about to reboot on
+             * purpose" is exactly the thing it must be able to tell apart from
+             * "the device died". */
+            nest_ota_set_phase(NEST_OTA_PHASE_REBOOT);
+        }
         NEST_PROV_LOCK();
         s_ota_notify_dirty = true;
         if (err == ESP_OK) {
@@ -1081,28 +1101,85 @@ static int handle_ota_ctrl(struct os_mbuf *om)
     return ret;
 }
 
+/* FIRMWARE_CTRL status packet layout (byte index):
+ *
+ *   0      state       nest_ota_state_t
+ *   1      progress    0..100, from the byte counters
+ *   2..5   received    little-endian u32
+ *   6..9   total       little-endian u32
+ *   10     error       nest_ota_errcode_t
+ *   11     phase       nest_ota_phase_t   <- added 2026-10-19
+ *
+ * Byte 11 is one byte APPENDED, which is why it is safe for a phone that was
+ * built against the 11-byte layout: it reads the fields it knows and ignores the
+ * trailing one. Inserting it anywhere else, or shrinking any field, would not
+ * be.
+ *
+ * Why it exists: the byte counters stop at the end of the download, but the
+ * device keeps working (digest, flash, reboot) for seconds afterwards. Without
+ * a phase the phone can only watch a number that has stopped moving, which is
+ * what the field reports as "stuck at 88%". */
+#define NEST_PROV_OTA_STATUS_LEN 12u
+
+/* What the packet says, before it is serialised. The notify path logs it, so it
+ * has to be readable as fields rather than re-decoded out of the byte array. */
+typedef struct {
+    uint8_t state;
+    uint8_t pct;
+    uint8_t err;
+    uint8_t phase;
+    uint32_t received;
+    uint32_t total;
+} ota_snapshot_t;
+
+/* One builder for BOTH the READ and the notify path. They used to carry two
+ * copies of the same eleven bytes, which is exactly how a twelfth byte would
+ * have ended up in one of them and not the other. `snap_out` may be NULL. */
+static size_t build_ota_status(uint8_t *pkt, size_t cap, ota_snapshot_t *snap_out)
+{
+    if (cap < NEST_PROV_OTA_STATUS_LEN) {
+        return 0;
+    }
+
+    ota_snapshot_t s;
+    uint8_t state, pct;
+    uint32_t received, total;
+    nest_ota_get_progress(&state, &pct, &received, &total);
+    s.state = state;
+    s.pct = pct;
+    s.received = received;
+    s.total = total;
+    s.err = nest_ota_last_errcode();
+    s.phase = (uint8_t)nest_ota_phase();
+
+    pkt[0] = s.state;
+    pkt[1] = s.pct;
+    pkt[2] = (uint8_t)(s.received & 0xFF);
+    pkt[3] = (uint8_t)((s.received >> 8) & 0xFF);
+    pkt[4] = (uint8_t)((s.received >> 16) & 0xFF);
+    pkt[5] = (uint8_t)((s.received >> 24) & 0xFF);
+    pkt[6] = (uint8_t)(s.total & 0xFF);
+    pkt[7] = (uint8_t)((s.total >> 8) & 0xFF);
+    pkt[8] = (uint8_t)((s.total >> 16) & 0xFF);
+    pkt[9] = (uint8_t)((s.total >> 24) & 0xFF);
+    pkt[10] = s.err;
+    pkt[11] = s.phase;
+
+    if (snap_out) {
+        *snap_out = s;
+    }
+    return NEST_PROV_OTA_STATUS_LEN;
+}
+
 /* Build the FIRMWARE_CTRL status packet into `om` (READ path). */
 static int append_ota_status(struct os_mbuf *om)
 {
-    uint8_t state, pct, errc;
-    uint32_t received, total;
-    nest_ota_get_progress(&state, &pct, &received, &total);
-    errc = nest_ota_last_errcode();
-
-    uint8_t pkt[11];
-    pkt[0] = state;
-    pkt[1] = pct;
-    pkt[2] = (uint8_t)(received & 0xFF);
-    pkt[3] = (uint8_t)((received >> 8) & 0xFF);
-    pkt[4] = (uint8_t)((received >> 16) & 0xFF);
-    pkt[5] = (uint8_t)((received >> 24) & 0xFF);
-    pkt[6] = (uint8_t)(total & 0xFF);
-    pkt[7] = (uint8_t)((total >> 8) & 0xFF);
-    pkt[8] = (uint8_t)((total >> 16) & 0xFF);
-    pkt[9] = (uint8_t)((total >> 24) & 0xFF);
-    pkt[10] = errc;
-
-    int rc = os_mbuf_append(om, pkt, sizeof(pkt));
+    uint8_t pkt[NEST_PROV_OTA_STATUS_LEN];
+    size_t n = build_ota_status(pkt, sizeof(pkt), NULL);
+    if (n == 0) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+    int rc = os_mbuf_append(om, pkt, (uint16_t)n);
     return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
@@ -1121,25 +1198,14 @@ static void push_ota_status(void)
         return;
     }
 
-    uint8_t state, pct, errc;
-    uint32_t received, total;
-    nest_ota_get_progress(&state, &pct, &received, &total);
-    errc = nest_ota_last_errcode();
+    uint8_t pkt[NEST_PROV_OTA_STATUS_LEN];
+    ota_snapshot_t snap;
+    size_t n = build_ota_status(pkt, sizeof(pkt), &snap);
+    if (n == 0) {
+        return;
+    }
 
-    uint8_t pkt[11];
-    pkt[0] = state;
-    pkt[1] = pct;
-    pkt[2] = (uint8_t)(received & 0xFF);
-    pkt[3] = (uint8_t)((received >> 8) & 0xFF);
-    pkt[4] = (uint8_t)((received >> 16) & 0xFF);
-    pkt[5] = (uint8_t)((received >> 24) & 0xFF);
-    pkt[6] = (uint8_t)(total & 0xFF);
-    pkt[7] = (uint8_t)((total >> 8) & 0xFF);
-    pkt[8] = (uint8_t)((total >> 16) & 0xFF);
-    pkt[9] = (uint8_t)((total >> 24) & 0xFF);
-    pkt[10] = errc;
-
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(pkt, sizeof(pkt));
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(pkt, (uint16_t)n);
     if (!om) {
         ESP_LOGW(TAG, "ota notify: out of mbufs");
         return;
@@ -1149,8 +1215,8 @@ static void push_ota_status(void)
         ESP_LOGW(TAG, "ota status notify failed: rc=%d", rc);
         return;
     }
-    ESP_LOGI(TAG, "ota status -> state=%u pct=%u recv=%u total=%u err=%u", state, pct,
-             (unsigned)received, (unsigned)total, errc);
+    ESP_LOGI(TAG, "ota status -> state=%u pct=%u recv=%u total=%u err=%u phase=%u", snap.state,
+             snap.pct, (unsigned)snap.received, (unsigned)snap.total, snap.err, snap.phase);
 }
 
 static int nest_prov_access_cb(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
