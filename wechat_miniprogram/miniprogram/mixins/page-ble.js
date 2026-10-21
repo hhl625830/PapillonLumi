@@ -72,10 +72,6 @@ const {
   privacyErrorText
 } = require('../utils/privacy')
 
-// 扫描期间多久没再收到某台设备的广播，就判定它已离场（拔电、走远）。
-// allowDuplicatesKey 打开后在场设备会持续刷新 lastSeenAt，这是唯一可靠的在场判据。
-const SCAN_STALE_MS = 8000
-
 module.exports = {
   // 蓝牙属于隐私接口：未同意隐私协议时 openBluetoothAdapter 会被平台直接拦掉
   // （errno 112 = 后台没声明「访问你的蓝牙」；103/104 = 用户拒绝/未同意）。
@@ -142,10 +138,10 @@ module.exports = {
       // 不 await：定位失败/被拒都不该拖住扫描。坐标就绪后，蝴蝶连上时会用它取日出日落。
       this.resolveSunGeo(true)
 
-      // 先关再开：adapter 可能停在「假活」态（系统蓝牙重启过、或上一次连接/断开
-      // 留下半死实例）。这种状态下 openBluetoothAdapter 与 startBluetoothDevicesDiscovery
-      // 都返回成功，却一条设备都收不到 —— 实测表现为「突然一台都扫不到，连 Mac、
-      // 手表都不回」。close 是唯一可靠的复位手段。
+      // ⚠️ 这里**不能**先 closeBluetoothAdapter 再 open：iOS 实测会进入
+      // 「open 成功、discovery success，但一条设备都不产出」的假活态，
+      // 表现就是突然完全扫不到（2026-10-21 踩过：连 Mac/手表都收不到）。
+      // adapter 复位只在系统蓝牙关开（handleAdapterStateChange）时做。
       const openAdapter = () => wx.openBluetoothAdapter({
         success: () => {
           this.addLog('手机蓝牙已打开')
@@ -173,13 +169,7 @@ module.exports = {
         }
       })
 
-      if (typeof wx.closeBluetoothAdapter === 'function') {
-        // 这行也是「是否跑到最新包」的标记：日志里没有它就说明编译没生效
-        this.addLog('重置蓝牙适配器')
-        wx.closeBluetoothAdapter({ complete: openAdapter })
-      } else {
-        openAdapter()
-      }
+      openAdapter()
     })
   },
 
@@ -197,10 +187,6 @@ module.exports = {
     if (this._scanGiveUpTimer) {
       clearTimeout(this._scanGiveUpTimer)
       this._scanGiveUpTimer = null
-    }
-    if (this._scanJanitorTimer) {
-      clearInterval(this._scanJanitorTimer)
-      this._scanJanitorTimer = null
     }
   },
 
@@ -257,9 +243,20 @@ module.exports = {
     this._scanDiagLogged = false
     this._scanMissLogged = false
     this._scanLiveFound = false
+
+    // 每轮扫描从干净列表开始：只保留仍在连接/连接中/升级中的会话。
+    // getBluetoothDevices 是累积缓存，上一轮发现过、之后断电的设备会被反复喂回来；
+    // 「重新开始扫描」是最可靠、也最可预期的清理时机。
+    const carried = {}
+    Object.keys(this.sessions).forEach(deviceId => {
+      const item = this.sessions[deviceId]
+      if (item && (item.connected || item.connecting || item.otaBusy)) {
+        carried[deviceId] = item
+      }
+    })
+    this.sessions = carried
     this.startDiscovery([SERVICE_UUID])
     this.pullDiscoveredDevices()
-    this.startScanJanitor()
 
     // 第二层保险：个别安卓机型带着 services 过滤一条都不回（系统扫描过滤器对
     // 128 位 UUID 的实现不一致）。3 秒后仍一无所获，改成全量扫描 —— 过滤交给
@@ -314,11 +311,12 @@ module.exports = {
       this.addLog(`扫描失败：${(err && (err.errMsg || err.errCode)) || '未知错误'}`)
     }
 
-    // allowDuplicatesKey 必须为 true：false 时同一台设备只回调一次，lastSeenAt
-    // 再也不刷新，就没法判断它是否还在广播 —— 断电的蝴蝶会一直留在列表里。
+    // allowDuplicatesKey 保持 false：iOS 微信并不保证为 true 时持续回调，
+    // 一旦不回调又拿它当在场判据，设备会被判超时清空（2026-10-21 踩过）。
+    // 需要「断电设备不残留」时，靠每次扫描重新开始 + 断开即摘会话解决。
     if (this._scanFiltered) {
       wx.startBluetoothDevicesDiscovery({
-        allowDuplicatesKey: true,
+        allowDuplicatesKey: false,
         services,
         success: onSuccess,
         fail: onFail
@@ -326,39 +324,10 @@ module.exports = {
       return
     }
     wx.startBluetoothDevicesDiscovery({
-      allowDuplicatesKey: true,
+      allowDuplicatesKey: false,
       success: onSuccess,
       fail: onFail
     })
-  },
-
-  // 在场巡检：每 2 秒摘掉「扫描期间超过 SCAN_STALE_MS 没再被广播」的会话。
-  // 已连接/连接中的不动（它们本来就不广播）。
-  startScanJanitor() {
-    if (this._scanJanitorTimer) {
-      clearInterval(this._scanJanitorTimer)
-    }
-    this._scanJanitorTimer = setInterval(() => {
-      if (this._unloaded || !this.data.scanning) {
-        return
-      }
-      const now = Date.now()
-      const sessions = { ...this.sessions }
-      let removed = false
-      Object.keys(sessions).forEach(id => {
-        const item = sessions[id]
-        if (!item || item.connected || item.connecting || item.otaBusy) {
-          return
-        }
-        if (now - (item.lastSeenAt || 0) > SCAN_STALE_MS) {
-          delete sessions[id]
-          removed = true
-        }
-      })
-      if (removed) {
-        this.syncSessionsToView(sessions, this.data.activeDeviceId)
-      }
-    }, 2000)
   },
 
   // 第三层保险：部分机型 onBluetoothDeviceFound 一次都不回调，但
@@ -511,7 +480,12 @@ module.exports = {
       this.addLog(`命中蝴蝶广播：${hitDevices.join('、')}`)
     } else if (!this._scanMissLogged && foundDevices.length) {
       this._scanMissLogged = true
-      this.addLog(`收到 ${foundDevices.length} 台设备，无一台是 PAPILLON`)
+      // 带上收到的设备名摘要：一眼能看出「扫描到底有没有产出设备」，
+      // 而不是靠猜是 adapter 假活还是过滤误杀。
+      const brief = foundDevices.slice(0, 3)
+        .map(item => item.name || item.localName || `无名/${(item.deviceId || '').slice(-4)}`)
+        .join('、')
+      this.addLog(`收到 ${foundDevices.length} 台，无一台是 PAPILLON：${brief}`)
     }
 
     if (newDeviceNames.length) {
