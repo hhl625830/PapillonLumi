@@ -1643,6 +1643,15 @@ module.exports = {
 
   handleAdapterStateChange(res) {
     if (!res.available) {
+      // 关蓝牙前记下是否在扫描：手机蓝牙重启后，小程序手里的 adapter 实例已经
+      // 失效 —— 再 openBluetoothAdapter 虽然返回成功，startBluetoothDevicesDiscovery
+      // 也会 success，但**一条设备都不回**（实测：全量扫描 0 台，连 Mac、手表
+      // 都扫不到）。必须 close 掉让下次 open 干净重建。
+      this._scanInterrupted = !!(this.data.scanning || this.data.busy)
+      this.clearScanTimers()
+      if (typeof wx.closeBluetoothAdapter === 'function') {
+        wx.closeBluetoothAdapter({ complete: () => {} })
+      }
       const sessions = { ...this.sessions }
       Object.keys(sessions).forEach(deviceId => {
         resetSessionConnection(sessions[deviceId])
@@ -1654,7 +1663,23 @@ module.exports = {
         lightSyncText: ''
       })
       this.addLog('手机蓝牙不可用')
+      return
     }
+
+    // 蓝牙重新打开：接上中断前的那轮扫描
+    if (!this._scanInterrupted) {
+      return
+    }
+    this._scanInterrupted = false
+    wx.openBluetoothAdapter({
+      success: () => {
+        this.addLog('手机蓝牙已恢复，重新扫描')
+        this.scanDevices()
+      },
+      fail: err => {
+        this.addLog(`蓝牙恢复失败：${(err && (err.errMsg || err.errCode)) || '未知'}`)
+      }
+    })
   },
 
   handleConnectionStateChange(res) {
