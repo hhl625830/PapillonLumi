@@ -174,6 +174,8 @@ module.exports = {
       })
 
       if (typeof wx.closeBluetoothAdapter === 'function') {
+        // 这行也是「是否跑到最新包」的标记：日志里没有它就说明编译没生效
+        this.addLog('重置蓝牙适配器')
         wx.closeBluetoothAdapter({ complete: openAdapter })
       } else {
         openAdapter()
