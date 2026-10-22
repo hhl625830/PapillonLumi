@@ -696,37 +696,13 @@ static void render(void)
     s_have_phase = true;
     mirror_phase_state();
 
-    nest_rhythm_flight_input_t flight_in;
-    memset(&flight_in, 0, sizeof(flight_in));
-    flight_in.energy01 = s_phase_out.energy01;
-    flight_in.onset = s_have_consumed && s_frame.onset;
-    flight_in.bpm = s_have_consumed ? s_frame.bpm : 0.0f;
-    flight_in.confidence = s_have_consumed ? s_frame.confidence : 0.0f;
-    flight_in.phase = s_have_consumed ? s_frame.phase : 0.0f;
-    /* The three bands come from nest_beat (L2) and are handed to the flight
-     * module (L1) as plain numbers. That direction is deliberate: L1 may not
-     * call up into L2, so the flight module never learns that a spectrum
-     * exists - it only ever sees three floats, and -1 still means "the caller
-     * has none", which is what keeps it host-testable.
-     *
-     * A false `valid` (silence, or a rate too low to place the 2 kHz edge)
-     * leaves the marker at -1 and the module keeps degrading as it did before
-     * T29-02 landed. */
-    nest_beat_spectrum_t spec;
-    if (nest_beat_spectrum(&spec) && spec.valid) {
-        flight_in.band_low01  = spec.band_low01;
-        flight_in.band_mid01  = spec.band_mid01;
-        flight_in.band_high01 = spec.band_high01;
-    } else {
-        flight_in.band_low01  = -1.0f;
-        flight_in.band_mid01  = -1.0f;
-        flight_in.band_high01 = -1.0f;
-    }
-    flight_in.resonance_permille = s_phase_out.resonance_permille;
-    flight_in.emotion = s_phase_out.emotion;
-    flight_in.dt_ms = TICK_PERIOD_MS;
-    (void)nest_rhythm_flight_step(&flight_in);
-
+    /* T48/RHYTHM: the colour butterfly no longer leaves its seat. Per the
+     * product decision it stays at the centre and breathes in place, instead
+     * of flying out following the rhythm. The flight module
+     * (nest_rhythm_flight) is kept intact - it is still exercised by the host
+     * bench - but the page no longer steps it, so its pose is frozen at the
+     * HOME it was reset to on entry. Everything else (phase, the nine orbit
+     * butterflies, the breathing, the dormant core-white) is unchanged. */
     nest_rhythm_flight_pose_t pose;
     if (!nest_rhythm_flight_pose(&pose)) {
         return;
@@ -755,7 +731,11 @@ static void render(void)
     (void)nest_rhythm_orbit_step(drift_ms, &orbit_in, &ctx);
 
     /* --- the centre seat: who is in it ---------------------------------- */
-    const bool colour_at_home = (pose.state == NEST_RHYTHM_FLIGHT_HOME);
+    /* T48/RHYTHM: the colour butterfly is pinned to its seat - it never flies
+     * out following the rhythm, it only breathes here. The flight module is no
+     * longer stepped (see above), so pose.state stays HOME regardless; this is
+     * stated explicitly rather than read from pose to document intent. */
+    const bool colour_at_home = true;
     if (colour_at_home == s_core_visible) {
         /* Cross-fade either way; a hard swap reads as two objects blinking. */
         s_core_visible = !colour_at_home;

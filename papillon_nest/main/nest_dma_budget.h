@@ -4,17 +4,24 @@
  *
  * WHY THIS IS ITS OWN HEADER
  * --------------------------
- * Every LCD flush has to borrow ONE contiguous internal-DMA block to bounce the
+ * Every LCD flush USED to borrow ONE contiguous internal-DMA block to bounce the
  * frame through: the LVGL draw buffer lives in PSRAM, and the SPI master driver
- * copies each transaction into an internal buffer before handing it to GDMA
+ * copied each transaction into an internal buffer before handing it to GDMA
  * (esp_driver_spi/src/gpspi/spi_common.c -> spicommon_dma_setup_priv_buffer() -
- * PER TRANSACTION, not per bus). If that allocation fails, the transaction never
- * reaches the queue, the completion interrupt never fires, and the frame is
+ * PER TRANSACTION, not per bus). If that allocation failed, the transaction never
+ * reached the queue, the completion interrupt never fired, and the frame was
  * dropped. Measured on this board (2026-10-19):
  *     "Failed to allocate priv TX buffer"   78x
  *     "flush stuck (ISRAck missing)"         77x
  * one-to-one, and when it happens repeatedly the screen visibly tears (the
  * earlier "the screen broke" report was the same mechanism, just severe).
+ *
+ * T47 (2026-10-22) flipped psram_dma_direct ON: with ESP-IDF v6.0.2 the driver
+ * writes the TX buffer back to PSRAM via esp_cache_msync(C2M) itself, so the
+ * per-flush internal bounce is gone and the flush path no longer borrows
+ * internal DRAM at all. This header is now DEFENSE-IN-DEPTH: if the flag is ever
+ * reverted, the OTA guard below still refuses a download that would otherwise
+ * break the screen for the whole transfer.
  *
  * Measured steady state: the largest internal DMA block sits at 11776 B once
  * BLE/Wi-Fi have taken their reserved share. Any single allocation above that

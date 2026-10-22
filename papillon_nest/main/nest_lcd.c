@@ -78,11 +78,16 @@
  * 8 lines -> 5.76 KB requests, roughly a third of the internal DRAM pressure
  * per flush and far more likely to be satisfiable in a fragmented heap.
  *
- * psram_dma_direct (= SPI_TRANS_DMA_USE_PSRAM) was tried as an alternative that
- * streams the frame straight out of PSRAM, but on this QSPI panel it yields a
- * BLACK SCREEN: GPDMA reads PSRAM directly and sees the not-yet-written-back
- * cache lines (the CPU's lv_draw_sw_rgb565_swap output), so garbage/zeros go to
- * the panel. The internal-bounce path is the proven, correct one - keep it. */
+ * psram_dma_direct (= SPI_TRANS_DMA_USE_PSRAM) is deliberately left OFF here.
+ * It was historically avoided because on an earlier IDF it yielded a BLACK
+ * SCREEN (GPDMA read PSRAM directly, saw not-yet-written-back cache lines).
+ * T47 (2026-10-22) trialed flipping it back on under ESP-IDF v6.0.2, assuming
+ * spi_common.c:438-439 does the C2M write-back itself - but on THIS board it
+ * died at boot (DMA TX underflow / recycle spi transactions failed / reboot
+ * loop), so the historical conclusion stands and the flag stays 0. The T47
+ * root-cause fix therefore goes through M1 (draw buffer in internal
+ * DMA-capable RAM, single buffer), not through eliminating the bounce. 8 lines
+ * keeps the per-flush internal bounce request at 5.76 KB. */
 #define NEST_LVGL_DRAW_BUF_LINES 8
 
 /* nest_dma_budget.h is what the OTA modules read (they are L0 and must not pull
@@ -141,6 +146,11 @@ static bool s_ready;
  * genuinely stuck SPI (the LVGL task watchdog is far longer) while letting a
  * heavy full-screen flush complete. */
 #define NEST_LCD_FLUSH_WDT_TIMEOUT_MS 90
+/* M3 (T47): only WARN when the largest contiguous internal-DMA block drops
+ * below this. The flush path no longer borrows internal DRAM (M2), but some
+ * other subsystem may still be eating it - this catches WHO, without spamming
+ * the console at INFO and risking the USB-CDC write-block hang (T46 lesson). */
+#define NEST_LCD_PROBE_LOW_WATER_B 8192U
 static uint32_t s_flush_seq = 0;
 static bool s_flush_acked = true;
 /* Issues that have not been acked by the completion ISR yet. Read in the flush
@@ -451,12 +461,19 @@ static esp_err_t install_lcd_io(uint32_t pclk_hz, esp_lcd_panel_io_handle_t *io_
         .lcd_param_bits = NEST_LCD_SPI_PARAM_BITS,
         .flags = {
             .quad_mode = 1,
-            /* NOTE: do NOT set .psram_dma_direct here. On this QSPI panel it makes
-             * GPDMA read the LVGL draw buffer straight out of PSRAM, but PSRAM is
-             * cacheable and the CPU's pixel writes (lv_draw_sw_rgb565_swap) sit in
-             * the cache, so the DMA sees stale/zero lines -> black screen. The
-             * internal-bounce-buffer path (default, since 20 draw-buffer lines fit
-             * internal DMA) copies correctly via the cache and is the working one. */
+            /* M2 (T47) REVERTED 2026-10-22: psram_dma_direct=1 was trialed on
+             * ESP-IDF v6.0.2 assuming spi_common.c:438-439 does the cache
+             * write-back (esp_cache_msync C2M) itself. It does NOT save this
+             * board: the flashed firmware died at boot with
+             *   "DMA TX underflow" / "recycle spi transactions failed" /
+             *   "draw_bitmap failed" / "flush stuck (ISRAck missing)" and a
+             * rst:0x15 reboot loop - i.e. worse than the old "black screen".
+             * So the historical conclusion stands: the QSPI ST77916 path cannot
+             * DMA straight out of PSRAM on this board. Keep 0 (the proven
+             * internal-bounce path). The T47 root-cause fix now goes through M1
+             * (move the LVGL draw buffer into internal DMA-capable RAM, single
+             * buffer) instead of eliminating the bounce. */
+            .psram_dma_direct = 0,
         },
     };
     return esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)NEST_LCD_HOST, &io_config, io_handle);
@@ -665,6 +682,16 @@ static void flush_stats_timer_cb(void *arg)
              s_flush_full_count ? (unsigned)(s_flush_full_sum_us / s_flush_full_count) : 0,
              s_flush_full_max_us,
              (unsigned)dma_free, (unsigned)dma_largest);
+
+    /* M3 (T47): event-triggered only. With M2 the flush no longer depends on
+     * this block, but if a separate subsystem transiently eats internal DRAM we
+     * still want to know WHO - and only when it actually dips, never on the
+     * normal 5 s tick (avoids the INFO write-block hang from T46). */
+    if (dma_largest < NEST_LCD_PROBE_LOW_WATER_B) {
+        ESP_LOGW(TAG, "heap low-water: intDMA %u B free / %u B largest (threshold %u B)",
+                 (unsigned)dma_free, (unsigned)dma_largest,
+                 (unsigned)NEST_LCD_PROBE_LOW_WATER_B);
+    }
 
     /* Reset the window so consecutive reports are comparable (before/after a
      * UI change) instead of a lifetime average. */
