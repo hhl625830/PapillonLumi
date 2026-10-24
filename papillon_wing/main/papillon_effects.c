@@ -339,6 +339,12 @@ uint8_t papillon_effects_get_brightness_cap(void)
 
 static uint8_t brightness_floor_for_mode(papillon_ble_mode_t mode)
 {
+    /* 空闲暗态：待机回退时亮度已由 set_idle_dim 显式压到 IDLE_BRIGHTNESS，
+     * 此处直接返回 0 不下限，否则会被 208 强制抬回刺眼值。仅影响"待机星栖"；
+     * 日出/主动选择的星栖仍走下方下限，保证该亮时亮。 */
+    if (papillon_runtime_is_idle_dim()) {
+        return 0;
+    }
     /* 日出同样适用：它是"用户不在滑杆前"的第三条路径（另外两条是显式 DEFAULT
      * 命令和手机断开后的 idle 回退）。用户睡前把亮度拉到 20、指望闹钟式的日出
      * 叫醒自己，结果日出在 20 上跑 = 什么都看不见——这比 DEFAULT 看不见更糟，

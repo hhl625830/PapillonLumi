@@ -251,6 +251,35 @@ menu "Papillon Configuration"
                 A user brightness of 0 is an explicit "off" and is never
                 raised. Applied in papillon_effects.c::brightness_floor_for_mode().
 
+        config PAPILLON_IDLE_BRIGHTNESS
+            int "Standby brightness when idle fallback engages (0-255)"
+            default 20
+            range 0 255
+            help
+                When the device has received no command (BLE or ESP-NOW) for
+                PAPILLON_IDLE_FALLBACK_TIMEOUT_MS, it drops into a dim standby:
+                the 星栖 (DEFAULT) effect at this brightness instead of the
+                DEFAULT floor above. The point is a calm "nobody is touching it"
+                glow that is clearly dimmer than the 208 floor, not a glaring
+                breathing light. 20 is about 8% of full scale — visible but
+                unobtrusive. Raise it for a brighter standby, or set 0 for a
+                near-off standby (still not a hard OFF; use the OFF command for
+                that).
+
+        config PAPILLON_IDLE_FALLBACK_TIMEOUT_MS
+            int "Idle fallback delay before standby (ms)"
+            default 120000
+            range 5000 3600000
+            help
+                How long the device tolerates no commands before entering the
+                dim standby above. The default 120000 ms (2 min) leaves a wide
+                window for simply admiring the effect without touching the
+                phone, so it does not dim the moment you stop interacting.
+                Lower it for a more aggressive power-saving standby, raise it if
+                you find the dimming premature. Counts whether or not BLE is
+                connected; sunrise/sunset are exempt so the alarm is never cut
+                short.
+
     endmenu
 
     menu "Battery monitor"

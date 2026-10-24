@@ -14,6 +14,8 @@ static papillon_runtime_snapshot_t s_state = {
     .ota_in_progress = false,
 };
 static uint32_t s_idle_elapsed_ms;
+static bool s_idle_dim;
+static uint8_t s_idle_saved_brightness;
 
 static void lock(void)
 {
@@ -141,15 +143,24 @@ void papillon_runtime_reset_idle(void)
 {
     lock();
     s_idle_elapsed_ms = 0;
+    /* 任何命令到达都退出空闲暗态，并还原回退前保存的亮度，避免"待机压暗"
+     * 把用户上次设置的亮度吃掉。未处于暗态时本调用为无操作。 */
+    if (s_idle_dim) {
+        s_state.brightness = s_idle_saved_brightness;
+        s_idle_dim = false;
+    }
     unlock();
 }
 
-bool papillon_runtime_idle_tick(uint32_t elapsed_ms, uint32_t timeout_ms, bool ble_connected)
+bool papillon_runtime_idle_tick(uint32_t elapsed_ms, uint32_t timeout_ms)
 {
     lock();
 
-    if (ble_connected || s_state.mode == PAPILLON_BLE_MODE_DEFAULT ||
-        s_state.mode == PAPILLON_BLE_MODE_SUNRISE || s_state.mode == PAPILLON_BLE_MODE_SUNSET) {
+    /* 日出/日落是用户主动触发的定时效果，空闲回退不得打断它——否则闹钟
+     * 式的日出会被"没人动它"的待机逻辑提前掐掉。星栖（DEFAULT）不再豁免：
+     * 用户只是看着不动手、或设备开机后一直没人碰，都应在超时后进入暗待机。 */
+    papillon_ble_mode_t mode = s_state.mode;
+    if (mode == PAPILLON_BLE_MODE_SUNRISE || mode == PAPILLON_BLE_MODE_SUNSET) {
         s_idle_elapsed_ms = 0;
         unlock();
         return false;
@@ -165,4 +176,27 @@ bool papillon_runtime_idle_tick(uint32_t elapsed_ms, uint32_t timeout_ms, bool b
     }
     unlock();
     return expired;
+}
+
+void papillon_runtime_set_idle_dim(bool on, uint8_t idle_brightness)
+{
+    lock();
+    if (on) {
+        /* 仅在首次进入时保存亮度；已在暗态时重复进入（每轮 idle 到期）不覆盖
+         * 保存值，确保还原回的是用户进入待机前的真实亮度。 */
+        if (!s_idle_dim) {
+            s_idle_saved_brightness = s_state.brightness;
+        }
+        s_state.brightness = idle_brightness;
+        s_idle_dim = true;
+    }
+    unlock();
+}
+
+bool papillon_runtime_is_idle_dim(void)
+{
+    lock();
+    bool value = s_idle_dim;
+    unlock();
+    return value;
 }

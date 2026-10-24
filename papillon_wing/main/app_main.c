@@ -35,7 +35,21 @@
 
 #define LOOP_TICK_MS 50
 #define STATUS_INTERVAL_MS 2000
-#define IDLE_DEFAULT_TIMEOUT_MS (5u * 60u * 1000u)
+/* 空闲回退：累计未收到任何命令超过此时长（蓝牙连着也照算），电子蝴蝶回到
+ * 待机态——星栖（DEFAULT）模式 + 暗亮度（IDLE_BRIGHTNESS）。默认 120s 给足
+ * "只是看着不动手"的窗口，避免刚摆好就暗下去；可按需调小/调大。 */
+#ifndef CONFIG_PAPILLON_IDLE_FALLBACK_TIMEOUT_MS
+#define IDLE_FALLBACK_TIMEOUT_MS (120u * 1000u)
+#else
+#define IDLE_FALLBACK_TIMEOUT_MS CONFIG_PAPILLON_IDLE_FALLBACK_TIMEOUT_MS
+#endif
+/* 空闲回退时的待机亮度。默认 20：明显比 208 下限暗得多，作为"没人动它"的
+ * 弱待机光，同时仍可见。 */
+#ifndef CONFIG_PAPILLON_IDLE_BRIGHTNESS
+#define IDLE_BRIGHTNESS 20
+#else
+#define IDLE_BRIGHTNESS CONFIG_PAPILLON_IDLE_BRIGHTNESS
+#endif
 
 #define STATUS_FLAG_SENSOR_AVAILABLE BIT0
 #define STATUS_FLAG_SENSOR_READ_OK BIT1
@@ -554,22 +568,28 @@ static bool command_cb(const papillon_ble_command_t *command, void *ctx)
 
 static void update_idle_mode(void)
 {
-    /* 夜间休眠期间必须跳过 idle 回退。runtime_idle_tick() 只对
-     * DEFAULT / SUNRISE / SUNSET 豁免，而休眠就是 mode=OFF —— 不拦住这里的话，
-     * 设备睡着 5 分钟后会被自己的 idle 超时重新拉回 DEFAULT 呼吸，
-     * "夜间休眠"就变成了"夜间亮 5 分钟、暗 55 分钟"的循环。 */
+    /* 夜间休眠期间必须跳过 idle 回退。runtime_idle_tick() 已对 SUNRISE/SUNSET
+     * 豁免，而休眠就是 mode=OFF —— 不拦住这里的话，设备睡着后会被自己的 idle
+     * 超时重新拉回 DEFAULT 呼吸，"夜间休眠"就变"夜间亮 2 分钟、暗 118 分钟"。 */
     if (papillon_daynight_is_asleep()) {
         papillon_runtime_reset_idle();
         return;
     }
 
-    /* BLE 连接意味着小程序正在使用设备,禁用 idle timeout,避免固件自动切回
-     * 呼吸灯与小程序 UI 不同步。仅当手机完全断开后才允许 idle 回退。 */
-    if (papillon_runtime_idle_tick(LOOP_TICK_MS, IDLE_DEFAULT_TIMEOUT_MS, papillon_ble_is_connected())) {
-        ESP_LOGI(TAG, "idle timeout reached, enter default breathing mode");
-        set_mode(PAPILLON_BLE_MODE_DEFAULT);
-        render_current_mode();
-        notify_status();
+    /* 空闲回退：蓝牙连着也算"有人"，但只要一段时间没收到任何命令，就回到
+     * 待机态（星栖 + 暗亮度）。回退时保存当前亮度并 notify_status，让小程序
+     * UI 同步；用户一碰设备（任意命令）即 reset_idle 还原亮度——对用户非破坏性。
+     * 已处于暗态时跳过重复渲染/notify，避免空闲期每轮都刷状态包。 */
+    if (papillon_runtime_idle_tick(LOOP_TICK_MS, IDLE_FALLBACK_TIMEOUT_MS)) {
+        if (!papillon_runtime_is_idle_dim()) {
+            ESP_LOGI(TAG, "idle timeout reached, enter standby (星栖 + dim %u)", (unsigned)IDLE_BRIGHTNESS);
+            papillon_runtime_set_idle_dim(true, IDLE_BRIGHTNESS);
+            if (papillon_runtime_get_mode() != PAPILLON_BLE_MODE_DEFAULT) {
+                set_mode(PAPILLON_BLE_MODE_DEFAULT);
+            }
+            render_current_mode();
+            notify_status();
+        }
     }
 }
 

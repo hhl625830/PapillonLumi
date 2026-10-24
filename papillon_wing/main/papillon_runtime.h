@@ -41,11 +41,15 @@ void papillon_runtime_clear_wifi_status_bits(uint8_t bits);
 bool papillon_runtime_try_begin_ota(void);
 void papillon_runtime_end_ota(void);
 
-/* Returns true when the current mode should be considered eligible for the
- * five-minute disconnected idle timeout. The elapsed counter is owned here so
- * idle policy does not leak into app_main globals. */
-bool papillon_runtime_idle_tick(uint32_t elapsed_ms, uint32_t timeout_ms, bool ble_connected);
+/* 空闲回退：累计未收到任何命令（BLE/ESP-NOW）超过 timeout_ms 后，由调用方把
+ * 设备切回待机态（星栖 + 暗亮度）。日出/日落是用户主动触发的定时效果，内部
+ * 已豁免，不会被空闲回退打断。计时器归本模块所有，idle 策略不泄漏到 app_main。 */
+bool papillon_runtime_idle_tick(uint32_t elapsed_ms, uint32_t timeout_ms);
 void papillon_runtime_reset_idle(void);
+/* 进入/退出空闲暗态。进入时保存当前亮度，退出（reset_idle 一律调用）时还原，
+ * 保证空闲回退对用户是非破坏性的——用户一碰设备即瞬间回到上次亮度，不丢设置。 */
+void papillon_runtime_set_idle_dim(bool on, uint8_t idle_brightness);
+bool papillon_runtime_is_idle_dim(void);
 
 #ifdef __cplusplus
 }
