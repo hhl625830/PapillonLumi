@@ -144,39 +144,71 @@ module.exports = {
     })
   },
 
+  // 色盘 / 亮度环的几何（中心、半径）在一次手势内不变，但页面可滚动，
+  // 故每次「手势开始」重新量一次，touchmove 复用缓存 —— 避免每帧强制一次 layout read
+  // （clientX/Y 与 boundingClientRect 的 left/top 同为视口坐标，缓存安全）。
+  applyColorFromWheelPoint(point, rect, callback) {
+    if (!point || !rect || !rect.width || !rect.height) {
+      if (typeof callback === 'function') {
+        callback(false)
+      }
+      return
+    }
+
+    const centerX = rect.left + rect.width / 2
+    const centerY = rect.top + rect.height / 2
+    const dx = point.x - centerX
+    const dy = point.y - centerY
+    const radius = Math.min(rect.width, rect.height) / 2
+    const distance = Math.min(Math.sqrt(dx * dx + dy * dy), radius)
+    if (distance <= radius * COLOR_WHEEL_CENTER_RADIUS_RATIO) {
+      if (typeof callback === 'function') {
+        callback(false)
+      }
+      return
+    }
+
+    const hue = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360
+    const saturation = distance / radius * 100
+    this.updatePaletteColor(hue, saturation, this.data.paletteValue, () => {
+      if (typeof callback === 'function') {
+        callback(true)
+      }
+    })
+  },
+
   updateColorFromWheelPoint(point, callback) {
     if (!point) {
       return
     }
-
+    // 缓存命中：直接算，不读布局
+    if (this._colorWheelRect) {
+      this.applyColorFromWheelPoint(point, this._colorWheelRect, callback)
+      return
+    }
     wx.createSelectorQuery()
       .in(this)
       .select('#colorWheel')
       .boundingClientRect(rect => {
-        if (!rect || !rect.width || !rect.height) {
-          return
+        if (rect && rect.width && rect.height) {
+          this._colorWheelRect = rect
         }
+        this.applyColorFromWheelPoint(point, rect, callback)
+      })
+      .exec()
+  },
 
-        const centerX = rect.left + rect.width / 2
-        const centerY = rect.top + rect.height / 2
-        const dx = point.x - centerX
-        const dy = point.y - centerY
-        const radius = Math.min(rect.width, rect.height) / 2
-        const distance = Math.min(Math.sqrt(dx * dx + dy * dy), radius)
-        if (distance <= radius * COLOR_WHEEL_CENTER_RADIUS_RATIO) {
-          if (typeof callback === 'function') {
-            callback(false)
-          }
-          return
+  onColorWheelTouchStart(event) {
+    const point = touchPointFromEvent(event)
+    // 手势开始重新量一次（页面可滚动，缓存会因滚动而失效）
+    wx.createSelectorQuery()
+      .in(this)
+      .select('#colorWheel')
+      .boundingClientRect(rect => {
+        if (rect && rect.width && rect.height) {
+          this._colorWheelRect = rect
         }
-
-        const hue = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360
-        const saturation = distance / radius * 100
-        this.updatePaletteColor(hue, saturation, this.data.paletteValue, () => {
-          if (typeof callback === 'function') {
-            callback(true)
-          }
-        })
+        this.applyColorFromWheelPoint(point, rect)
       })
       .exec()
   },
@@ -193,37 +225,64 @@ module.exports = {
     })
   },
 
-  onBrightnessRingTouch(event) {
-    const point = touchPointFromEvent(event)
-    if (!point) {
+  applyBrightnessFromRingPoint(point, rect) {
+    if (!point || !rect || !rect.width || !rect.height) {
       return
     }
 
+    const centerX = rect.left + rect.width / 2
+    const centerY = rect.top + rect.height / 2
+    const dx = point.x - centerX
+    const dy = point.y - centerY
+    const degrees = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360
+    const value = Math.round(degrees / 360 * 255)
+    const activeSession = this.sessions[this.data.activeDeviceId]
+    if (activeSession) {
+      activeSession.brightnessDraft = value
+    }
+    this.setData({
+      ...brightnessControlState(value)
+    }, () => {
+      this.refreshSimulation()
+    })
+  },
+
+  updateBrightnessFromRingPoint(point) {
+    if (!point) {
+      return
+    }
+    if (this._brightnessRingRect) {
+      this.applyBrightnessFromRingPoint(point, this._brightnessRingRect)
+      return
+    }
     wx.createSelectorQuery()
       .in(this)
       .select('#brightnessRing')
       .boundingClientRect(rect => {
-        if (!rect || !rect.width || !rect.height) {
-          return
+        if (rect && rect.width && rect.height) {
+          this._brightnessRingRect = rect
         }
-
-        const centerX = rect.left + rect.width / 2
-        const centerY = rect.top + rect.height / 2
-        const dx = point.x - centerX
-        const dy = point.y - centerY
-        const degrees = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360
-        const value = Math.round(degrees / 360 * 255)
-        const activeSession = this.sessions[this.data.activeDeviceId]
-        if (activeSession) {
-          activeSession.brightnessDraft = value
-        }
-        this.setData({
-          ...brightnessControlState(value)
-        }, () => {
-          this.refreshSimulation()
-        })
+        this.applyBrightnessFromRingPoint(point, rect)
       })
       .exec()
+  },
+
+  onBrightnessRingTouchStart(event) {
+    const point = touchPointFromEvent(event)
+    wx.createSelectorQuery()
+      .in(this)
+      .select('#brightnessRing')
+      .boundingClientRect(rect => {
+        if (rect && rect.width && rect.height) {
+          this._brightnessRingRect = rect
+        }
+        this.applyBrightnessFromRingPoint(point, rect)
+      })
+      .exec()
+  },
+
+  onBrightnessRingTouch(event) {
+    this.updateBrightnessFromRingPoint(touchPointFromEvent(event))
   },
 
   onBrightnessRingEnd() {
@@ -426,10 +485,10 @@ module.exports = {
       return
     }
 
-    // 帧计数仍然推进：ENVIRONMENT 的环境卡告警闪烁（v1 遗留）还在用它，
-    // 等 05 章换皮时一并改为 CSS 动画。蝶身光感已不依赖它。
-    this._simFrame = ((this._simFrame || 0) + 1) % 720
-
+    // 帧计数（_simFrame）原驱动 ENVIRONMENT 环境卡告警闪烁与灯板预览，这两处
+    // 视图均已下线（buildBoardDots / simulationStateFor 为 dead 代码，05 章换皮
+    // 将告警闪烁改为纯 CSS 动画），故不再推进。蝶身光感只随模式 / 亮度 /
+    // 连接态 / 告警的 signature 变化而 setData 一次。
     const alertsActive = !!(this.data.flags.temperatureAlertActive || this.data.flags.humidityAlertActive)
     // 只在状态真的变了才 setData —— 静止时一个字节都不发
     const signature = [

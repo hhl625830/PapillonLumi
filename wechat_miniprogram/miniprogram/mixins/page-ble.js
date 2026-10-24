@@ -72,6 +72,10 @@ const {
   privacyErrorText
 } = require('../utils/privacy')
 
+// 一轮扫描的「认输」时间。要盖过两层兜底（3s 转全扫描 + 6 轮 ×1.2s 拉取 ≈ 7.2s）
+// 再留一倍余量，否则会在降级手段还没跑完时就把扫描判死。与终端页 nest-provision 同值。
+const SCAN_GIVE_UP_MS = 15000
+
 module.exports = {
   // 蓝牙属于隐私接口：未同意隐私协议时 openBluetoothAdapter 会被平台直接拦掉
   // （errno 112 = 后台没声明「访问你的蓝牙」；103/104 = 用户拒绝/未同意）。
@@ -271,17 +275,33 @@ module.exports = {
       }
       this.addLog('未发现设备，改为全量扫描')
       this.startDiscovery(null)
-
-      // 全量扫描也空 → 小程序侧三层全走过仍无货，基本可判定「空气中没有这只蝶」。
-      // 给一条可执行的二分指引，别让用户继续在小程序里反复点。
-      this._scanGiveUpTimer = setTimeout(() => {
-        this._scanGiveUpTimer = null
-        if (this._unloaded || !this.data.scanning || this.data.devices.length) {
-          return
-        }
-        this.addLog('全量扫描仍无设备：请用手机系统蓝牙列表确认能否看到 PAPILLON')
-      }, 6000)
     }, 3000)
+
+    // 一轮扫描的「认输」时间（与终端页 nest-provision 同策略）：盖过两层兜底
+    // （3s 转全扫描 + 6 轮 ×1.2s 拉取 ≈ 7.2s）再留一倍余量，否则会在降级手段
+    // 还没跑完时把扫描判死。到点仍一无所获 → 停扫描、按钮复位、给可执行指引，
+    // 不再无限转圈（耗电 + 按钮态都干净）。
+    this._scanGiveUpTimer = setTimeout(() => {
+      this.giveUpScanning()
+    }, SCAN_GIVE_UP_MS)
+  },
+
+  // 一轮扫描到点仍一无所获。不停在这里，用户面对的就是永远的「正在扫描…」，
+  // 而扫不到的最常见原因往往不在手机侧：电子蝴蝶断电 / 没通电 / 离太远。
+  // 所以提示指向「确认设备已通电」，而不是泛泛说「重试」。
+  giveUpScanning() {
+    this._scanGiveUpTimer = null
+    if (this._unloaded || !this.data.scanning || this.data.devices.length) {
+      return
+    }
+    if (wx.stopBluetoothDevicesDiscovery) {
+      wx.stopBluetoothDevicesDiscovery({ complete: () => {} })
+    }
+    this.setData({
+      scanning: false,
+      scanButtonText: '重新扫描'
+    })
+    this.addLog('扫描超时：未发现电子蝴蝶，已停止扫描。请确认设备已通电且在附近')
   },
 
   // 两个分支分开写：「不过滤」必须是不传 services 字段 —— 传空数组在

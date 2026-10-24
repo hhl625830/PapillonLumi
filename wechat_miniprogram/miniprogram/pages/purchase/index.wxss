@@ -64,8 +64,8 @@
 }
 
 .acquire-back-arrow {
-  font-size: 26rpx;
-  color: #8a94a6;
+  width: 22rpx;
+  height: 22rpx;
 }
 
 .acquire-back-text {

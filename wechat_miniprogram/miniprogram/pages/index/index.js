@@ -32,7 +32,6 @@ const {
 const {
   BASIC_EFFECT_OPTIONS,
   PLANET_EFFECT_OPTIONS,
-  SIMULATION_INTERVAL_MS,
   computeCurrentPlanetColor
 } = require('../../utils/led-scene')
 
@@ -236,7 +235,6 @@ Page(Object.assign({
         this._safeRun('refreshSimulation', () => this.refreshSimulation())
       })
     })
-    this._safeRun('startSimulationTimer', () => this.startSimulationTimer())
     this._safeRun('startSunTickTimer', () => this.startSunTickTimer())
   },
   // 调试辅助：把异常打 addLog（会出现在开发者工具 Console + 真机 vConsole）
@@ -274,29 +272,13 @@ Page(Object.assign({
     this._pageVisible = true
     this._pageVisibleSince = Date.now()
     this.refreshSimulation()
-    this.startSimulationTimer()
     this.startSunTickTimer()
     this.tickSunWindow()
   },
   onHide() {
     this._pageVisible = false
     this._pageVisibleSince = 0
-    this.stopSimulationTimer()
     this.stopSunTickTimer()
-  },
-  startSimulationTimer() {
-    if (this.simulationTimer || this._unloaded) {
-      return
-    }
-    this.simulationTimer = setInterval(() => {
-      this.refreshSimulation()
-    }, SIMULATION_INTERVAL_MS)
-  },
-  stopSimulationTimer() {
-    if (this.simulationTimer) {
-      clearInterval(this.simulationTimer)
-      this.simulationTimer = null
-    }
   },
   // 08 · Wi-Fi 配置折叠区开合
   toggleWifiConfig() {
@@ -345,7 +327,6 @@ Page(Object.assign({
   onUnload() {
     this._unloaded = true
     this._pageVisible = false
-    this.stopSimulationTimer()
     this.stopSunTickTimer()
     if (this._statusPollTimer) {
       clearInterval(this._statusPollTimer)
@@ -493,8 +474,18 @@ Page(Object.assign({
   // 这里逐字段比对，只把真正变化的字段交给 setData。
   // 附带收益：NaN 经 JSON.stringify 变成 null，两边同为 NaN 时判等 → 不再把 NaN 塞进
   // setData（微信对 NaN 直接报 "data is invalid"，这是 BLE 解析异常时最容易踩的雷）。
+  // 嵌套对象差量比较用 JSON.stringify 做内容判等。稳态下 this.data 里的
+  // status / flags / ota / wifi / deviceRecord 等对象引用稳定，但 buildViewState
+  // 每次都重建整份视图（after 是新引用），于是 before 端会被反复 stringify。
+  // 用 WeakMap 缓存「对象引用 → 序列化串」：命中缓存即可省掉一次 stringify，
+  // 且 key 随对象被 GC 自动回收，无内存泄漏。after 端每次都是新构造仍需一次
+  // stringify，但会被缓存供下一轮当 prev 命中。零行为变化。
   diffViewPayload(next) {
     const prev = this.data
+    if (!this._payloadStringifyCache) {
+      this._payloadStringifyCache = new WeakMap()
+    }
+    const cache = this._payloadStringifyCache
     let diff = null
     Object.keys(next).forEach(key => {
       const before = prev[key]
@@ -504,7 +495,16 @@ Page(Object.assign({
       }
       if (before && after && typeof before === 'object' && typeof after === 'object') {
         try {
-          if (JSON.stringify(before) === JSON.stringify(after)) {
+          const stringifyCached = obj => {
+            const cached = cache.get(obj)
+            if (typeof cached === 'string') {
+              return cached
+            }
+            const str = JSON.stringify(obj)
+            cache.set(obj, str)
+            return str
+          }
+          if (stringifyCached(before) === stringifyCached(after)) {
             return
           }
         } catch (e) {

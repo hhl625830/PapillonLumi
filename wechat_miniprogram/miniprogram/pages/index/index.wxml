@@ -205,7 +205,7 @@
          湿度 3 档（<40 Dry · 40–65 Comfort · >65 Humid）。
          告警只在该列顶部压一条 vermilion 规线，不恢复卡片描边；精确判定见 09 诊断。 -->
     <view class="env-readout">
-      <view class="env-readout-col {{flags.temperatureAlertActive ? 'env-readout-alert' : ''}}">
+      <view class="env-readout-col {{flags.temperatureAlertActive && !flags.envAlertFastFlash ? 'env-readout-alert' : ''}} {{flags.temperatureAlertActive && flags.envAlertFastFlash ? 'env-readout-alert-fast' : ''}}">
         <view class="env-readout-label">
           <image class="env-readout-icon" src="/assets/icons/temperature-{{status.temperatureStateTone}}.svg" mode="aspectFit"/>
           <text>温度</text>
@@ -219,7 +219,7 @@
           <text class="env-readout-tier-text">{{status.temperatureStateTier}}</text>
         </view>
       </view>
-      <view class="env-readout-col {{flags.humidityAlertActive ? 'env-readout-alert' : ''}}">
+      <view class="env-readout-col {{flags.humidityAlertActive && !flags.envAlertFastFlash ? 'env-readout-alert' : ''}} {{flags.humidityAlertActive && flags.envAlertFastFlash ? 'env-readout-alert-fast' : ''}}">
         <view class="env-readout-label">
           <image class="env-readout-icon" src="/assets/icons/humidity-{{status.humidityStateTone}}.svg" mode="aspectFit"/>
           <text>湿度</text>
@@ -242,12 +242,12 @@
 
     <view class="palette-panel">
       <view class="dial-shell">
-        <view id="brightnessRing" class="brightness-ring" style="{{brightnessRingStyle}}" bindtouchstart="onBrightnessRingTouch" catchtouchmove="onBrightnessRingTouch" bindtouchend="onBrightnessRingEnd" bindtouchcancel="onBrightnessRingEnd">
+        <view id="brightnessRing" class="brightness-ring" style="{{brightnessRingStyle}}" bindtouchstart="onBrightnessRingTouchStart" catchtouchmove="onBrightnessRingTouch" bindtouchend="onBrightnessRingEnd" bindtouchcancel="onBrightnessRingEnd">
           <view class="brightness-ring-hole"></view>
           <view class="brightness-ring-marker" style="{{brightnessRingMarkerStyle}}">
             <view class="brightness-number">{{brightnessDraft}}</view>
           </view>
-          <view id="colorWheel" class="color-wheel" catchtouchstart="onColorWheelTouch" catchtouchmove="onColorWheelTouch" catchtouchend="onColorWheelEnd" catchtouchcancel="onColorWheelEnd">
+          <view id="colorWheel" class="color-wheel" catchtouchstart="onColorWheelTouchStart" catchtouchmove="onColorWheelTouch" catchtouchend="onColorWheelEnd" catchtouchcancel="onColorWheelEnd">
             <view class="color-wheel-marker" style="{{colorWheelMarkerStyle}}"></view>
           </view>
         </view>
@@ -397,11 +397,11 @@
     <view class="device-fold-row">
       <view class="device-fold-cell {{deviceRecordExpanded ? 'device-fold-cell-open' : ''}}" hover-class="device-fold-cell-hover" aria-role="button" aria-expanded="{{deviceRecordExpanded}}" aria-label="{{deviceRecordExpanded ? '收起设备记录' : '展开设备记录'}}" bindtap="toggleDeviceRecord">
         <text class="device-fold-label">Device Record</text>
-        <view class="device-fold-toggle">{{deviceRecordExpanded ? '↑' : '↓'}}</view>
+        <image class="device-fold-toggle" src="/assets/icons/arrow-{{deviceRecordExpanded ? 'up' : 'down'}}.svg" mode="aspectFit"/>
       </view>
       <view class="device-fold-cell {{wifiConfigExpanded ? 'device-fold-cell-open' : ''}}" hover-class="device-fold-cell-hover" aria-role="button" aria-expanded="{{wifiConfigExpanded}}" aria-label="{{wifiConfigExpanded ? '收起 Wi-Fi 设置' : '展开 Wi-Fi 设置'}}" bindtap="toggleWifiConfig">
         <text class="device-fold-label">Wi-Fi</text>
-        <view class="device-fold-toggle">{{wifiConfigExpanded ? '↑' : '↓'}}</view>
+        <image class="device-fold-toggle" src="/assets/icons/arrow-{{wifiConfigExpanded ? 'up' : 'down'}}.svg" mode="aspectFit"/>
       </view>
     </view>
 
@@ -504,7 +504,7 @@
               这里不给它加任何状态文案或指示灯（全站唯一的状态位是封面蝴蝶）。 -->
       <view class="wifi-nest-entry" aria-role="button" bindtap="gotoNestProvision" hover-class="wifi-nest-entry-hover">
         <text class="wifi-nest-entry-text">为终端设备（PAPILLON NEST）配网</text>
-        <text class="wifi-nest-entry-arrow">→</text>
+        <image class="wifi-nest-entry-arrow" src="/assets/icons/arrow-right.svg" mode="aspectFit"/>
       </view>
     </view>
 
@@ -530,11 +530,11 @@
         <view wx:if="{{ota.headVersionText}}" class="ota-head-versions">
           <text class="ota-head-versions-value">{{ota.headVersionText}}</text>
           <block wx:if="{{ota.headLatestText}}">
-            <text class="ota-head-versions-arrow">→</text>
+            <image class="ota-head-versions-arrow" src="/assets/icons/arrow-right-soft{{ota.headLive ? '-live' : ''}}.svg" mode="aspectFit"/>
             <text class="ota-head-versions-latest">{{ota.headLatestText}}</text>
           </block>
         </view>
-        <view wx:if="{{ota.canExpand}}" class="section-count device-record-toggle">{{otaExpanded ? '↑' : '↓'}}</view>
+        <image wx:if="{{ota.canExpand}}" class="section-count device-record-toggle" src="/assets/icons/arrow-{{otaExpanded ? 'up' : 'down'}}{{ota.headLive ? '-live' : ''}}.svg" mode="aspectFit"/>
       </view>
     </view>
 
@@ -598,7 +598,7 @@
       <view>
         <view class="section-title">Information</view>
       </view>
-      <view class="section-count device-record-toggle">{{engineeringExpanded ? '↑' : '↓'}}</view>
+      <image class="section-count device-record-toggle" src="/assets/icons/arrow-{{engineeringExpanded ? 'up' : 'down'}}.svg" mode="aspectFit"/>
     </view>
 
     <view wx:if="{{engineeringExpanded}}" class="device-record-body">

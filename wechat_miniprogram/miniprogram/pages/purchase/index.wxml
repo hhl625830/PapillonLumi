@@ -19,7 +19,7 @@
   </view>
 
   <view class="acquire-back" hover-class="acquire-back-active" hover-stay-time="80" bindtap="goBack">
-    <text class="acquire-back-arrow">←</text>
+    <image class="acquire-back-arrow" src="/assets/icons/arrow-left.svg" mode="aspectFit"/>
     <text class="acquire-back-text">返回</text>
   </view>
 </view>
