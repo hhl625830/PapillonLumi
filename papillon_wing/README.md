@@ -31,19 +31,133 @@ Or use the convenience script that pins the v6.0.2 toolchain:
 bash scripts/build_v6_0_2.sh
 ```
 
-Build, flash, and monitor in one command:
-
-```sh
-bash scripts/flash_v6_0_2.sh /dev/cu.usbmodemXXXX
-```
-
-Flash and monitor an existing build:
-
-```sh
-idf.py -p /dev/cu.usbmodemXXXX flash monitor
-```
+Prefer the script over a bare `idf.py build`: it is the only path that
+regenerates `main/firmware_version.h`, which is what makes the board report a
+real build number over UART (see the version-stamp diagram at the bottom of
+this file). A bare build reuses whatever stamp happens to be lying around, so
+the log line can name a build that has nothing to do with the image.
 
 This build enables BLE provisioning and uses the ESP32-C3FH4X 4 MB embedded flash with a 2 MB factory app partition.
+
+## Flash
+
+Four ways in, roughly in the order you should reach for them.
+
+### 0. Before flashing — find the port, confirm the board
+
+```sh
+ls /dev/cu.usbmodem*                     # what is plugged in?
+PROJECT_DIR="$PWD" && source ../scripts/_idf_env.sh
+esptool.py -p /dev/cu.usbmodem1101 chip-id
+```
+
+Expect `ESP32-C3 AZ (QFN32) (revision v1.1)` with a 4 MB embedded flash. If the
+port does not exist, the board is in USB-Serial/JTAG mode but not enumerated —
+reseat the cable.
+
+### 1. VS Code task (recommended — `Cmd-Shift-B`)
+
+`.vscode/tasks.json` defines:
+
+| Task | Does |
+| --- | --- |
+| `PAPILLON: Build (stamped)` | `scripts/build_v6_0_2.sh` |
+| `PAPILLON: Flash` | `scripts/flash_v6_0_2.sh <port>` |
+| `PAPILLON: Build + Flash` | the two above, in sequence |
+| `PAPILLON: Serial log (12 s)` | reset + capture the boot log |
+| `PAPILLON: Chip info` | `esptool.py chip-id` |
+
+The port is a prompt with `/dev/cu.usbmodem1101` as the default, so nothing is
+hard-coded per machine.
+
+The ESP-IDF extension's own 🔨/🔥 buttons work too, but **`.vscode/settings.json`
+must keep `"idf.buildPath": "build_v6_0_2"`**. The extension default is `build`,
+which is a *second, different* image directory — leave it at the default and
+the IDE and the command line silently disagree about what is on the board.
+(Note the key is `idf.buildPath`, not `buildDirectoryName`.)
+
+### 2. Command line (most predictable)
+
+```sh
+cd /Users/huhonglin/Documents/PapillonLumi/papillon_wing
+unset PYTHONPATH PYTHONSTARTUP          # see "Traps" below — do not skip
+bash scripts/build_v6_0_2.sh            # optional: refresh the version stamp
+bash scripts/flash_v6_0_2.sh /dev/cu.usbmodem1101
+```
+
+The flash script is `idf.py -B build_v6_0_2 -p <port> flash` plus the
+toolchain bootstrap; it writes all four images and hash-verifies each one.
+It does **not** open a monitor — use `Serial log` or `idf.py monitor` for that.
+
+### 3. Manual `esptool` (single-image or partial reflash)
+
+Useful when you only changed the app and do not want to touch the bootloader
+or the OTA data partition. Offsets come from `build_v6_0_2/flash_args`:
+
+| Offset | Image |
+| --- | --- |
+| `0x0` | `bootloader/bootloader.bin` |
+| `0x8000` | `partition_table/partition-table.bin` |
+| `0xd000` | `ota_data_initial.bin` |
+| `0x10000` | `papillon-wing.bin` (the app) |
+
+```sh
+esptool.py -p /dev/cu.usbmodem1101 --chip esp32c3 write_flash \
+    --flash-mode dio --flash-freq 80m --flash-size 4MB \
+    0x0     build_v6_0_2/bootloader/bootloader.bin \
+    0x8000  build_v6_0_2/partition_table/partition-table.bin \
+    0xd000  build_v6_0_2/ota_data_initial.bin \
+    0x10000 build_v6_0_2/papillon-wing.bin
+```
+
+Dropping `--chip esp32c3` is legal but then a wrong board on the cable gets
+flashed with C3 offsets instead of being rejected.
+
+### 4. OTA from the cloud (no cable)
+
+```sh
+bash scripts/build_v6_0_2.sh --release   # takes a new version_code
+bash scripts/upload_to_cloud.sh          # bin + manifest -> WeChat cloud storage
+```
+
+`--release` is what advances `version_code` (the number the mini program
+compares against the cloud manifest); a plain verification build deliberately
+reports the *previous* release's `version_code` so it cannot be mistaken for
+a published image. The device pulls from `CONFIG_PAPILLON_OTA_URL`.
+
+### Verifying what actually landed
+
+```sh
+PROJECT_DIR="$PWD" && source ../scripts/_idf_env.sh
+python3 scripts/serial_log.py --reset -t 12 -p /dev/cu.usbmodem1101
+```
+
+Look for the boot line, which is the only trustworthy answer to "what is
+running on this board":
+
+```
+papillon_app: firmware 1.4.0 version_code=68 build=79 release=no git f928199b
+```
+
+If the `git` field does not match `git rev-parse --short HEAD`, the image was
+built before the last commit — rebuild with `scripts/build_v6_0_2.sh`.
+
+### Traps
+
+- **`unset PYTHONPATH PYTHONSTARTUP` is load-bearing.** Host tooling (IDE
+  terminals, editor shims) injects a `sitecustomize` that turns `idf.py`'s
+  `os.mkdir(build/log)` `FileExistsError` into a `PermissionError`, so every
+  incremental build dies. `../scripts/_idf_env.sh` does this for you; a bare
+  `idf.py` does not.
+- **Two build directories exist.** `build_v6_0_2/` is canonical (used by the
+  build and flash scripts and by `idf.buildPath`). A stray `build/` from a bare
+  `idf.py build` is a different image — compare `shasum -a 256` on the two
+  `.bin` files before trusting either.
+- **`/dev/cu.*` vs `/dev/tty.*`.** Both work on macOS; prefer `/dev/cu.*` for
+  scripting because `tty.*` blocks waiting for DTR to be asserted.
+  `.vscode/settings.json` currently uses `/dev/tty.usbmodem1101`, and VS Code's
+  terminal will hold that node open — release it (quit the monitor) before
+  flashing from the command line or the port will be busy.
 
 ## BLE Provisioning
 
