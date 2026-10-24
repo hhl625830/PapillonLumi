@@ -15,6 +15,7 @@
  */
 
 #include <math.h>
+#include <string.h>
 #include <time.h>
 
 #include "esp_log.h"
@@ -286,6 +287,162 @@ typedef struct {
     uint8_t size;
 } nature_particle_t;
 
+/* == T48 v0.3: per-term sketch motif (节气素描母题) ==
+ *
+ * User direction (2026-10-24): on top of the existing field/dial/readout, add
+ * ONLY one hand-drawn line sketch per solar term (夏至 -> 蝉, 寒露 -> 雁),
+ * nothing else - no bitmap background, no extra text layer. The sketch lives
+ * in a 60x40 box at (70,210): its farthest corner from the screen centre is
+ * r ~= 130 px, inside the term ring's inner edge (TERM_DIAL_R 145 minus half
+ * the 22 px label height = 134), so it never collides with the ring.
+ *
+ * Rendering: plain lv_line strokes over static point arrays - no copy, no
+ * buffer, no per-frame copy. The 6 strokes live under one transparent
+ * motif_group container so a single LVGL animation can translate/rotate/fade
+ * the whole sketch. Each motif declares a motion archetype - cicada JUMPs in
+ * from below, geese FLY up, leaves FALL with a sway+tumble - so the seasonal
+ * material "comes alive" instead of sitting static. Only the motif's small
+ * dirty region repaints per frame (same order as the existing particle field),
+ * so the T47 full-frame DMA bounce path is untouched.
+ * Ink follows the term's own colour, same ramp as the ring names.
+ *
+ * Cost: ~37 points per motif in flash (< 150 B); motifs not yet authored stay
+ * hidden - the table grows one sketch at a time. */
+#define MOTIF_MAX_STROKES 6
+#define MOTIF_ORIGIN_X    70
+#define MOTIF_ORIGIN_Y    210
+/* 整组旋转/缩放的轴心（母题局部坐标），落叶翻滚、雁阵振翅绕此点转。 */
+#define MOTIF_CENTER_X    22
+#define MOTIF_CENTER_Y    12
+
+/* Bench switch - ALWAYS SET BACK TO 0 BEFORE ANY BUILD GOES OUT.
+ *
+ * Only 夏至 and 寒露 carry a sketch today, so on a normal calendar day the
+ * page is correctly bare and there is nothing to look at (that is the negative
+ * control, not a bug). This overrides the *term* the whole page renders for -
+ * dial highlight, ink colour, readout and sketch all follow it - so one bench
+ * build can walk the entire year:
+ *   0 = off (production)
+ *   1 = pin 夏至 (cicada)
+ *   2 = pin 寒露 (geese)
+ *   3 = each tap advances to the next of the 24 terms
+ * When != 0 the whole page is also forced into 节气日 mode (big centre name +
+ * sketch, dial/readout hidden) so the term page can be previewed directly.
+ * Tuning knobs: the box constants above, plus line width/opa in
+ * nest_world_nature_create(). */
+#define NATURE_TEST_TERM  0
+
+typedef struct {
+    const lv_point_precise_t *pts;
+    uint16_t          cnt;
+} motif_stroke_t;
+
+typedef struct {
+    const motif_stroke_t *strokes;
+    uint8_t               stroke_cnt;
+} motif_t;
+
+/* How a motif enters and idles - drives the group animation. */
+typedef enum {
+    MOTIF_NONE = 0,
+    MOTIF_JUMP,   /* 蝉：从下方弹入 */
+    MOTIF_FLY,    /* 雁：向上飞入 */
+    MOTIF_FALL,   /* 落叶：飘落 + 翻滚 */
+} motif_behavior_t;
+
+/* 夏至 · 蝉: head up-right, long wing sweep up-left, body diagonal. */
+static const lv_point_precise_t k_cicada_wing[] = {
+    {26, 2}, {19, 4}, {12, 8}, {7, 13}, {4, 19}, {5, 24}, {9, 27}, {15, 28}, {22, 27},
+};
+static const lv_point_precise_t k_cicada_wing2[] = {
+    {33, 7}, {37, 11}, {39, 17}, {38, 23}, {34, 27}, {29, 28},
+};
+static const lv_point_precise_t k_cicada_body[] = {
+    {40, 4}, {43, 8}, {44, 14}, {43, 20}, {40, 26}, {35, 31}, {29, 34}, {23, 35},
+};
+static const lv_point_precise_t k_cicada_head[] = {
+    {40, 4}, {44, 2}, {47, 4}, {47, 8}, {44, 10}, {41, 9}, {40, 6}, {40, 4},
+};
+static const lv_point_precise_t k_cicada_leg1[] = { {35, 31}, {38, 35}, {40, 39} };
+static const lv_point_precise_t k_cicada_leg2[] = { {29, 34}, {30, 38}, {28, 40} };
+
+static const motif_stroke_t k_cicada_strokes[MOTIF_MAX_STROKES] = {
+    {k_cicada_wing,  9},
+    {k_cicada_wing2, 6},
+    {k_cicada_body,  8},
+    {k_cicada_head,  8},
+    {k_cicada_leg1,  3},
+    {k_cicada_leg2,  3},
+};
+
+/* 寒露 · 鸿雁来宾: three "m" geese drifting down-right. */
+static const lv_point_precise_t k_goose1[] = { {4, 13}, {9, 8}, {13, 12}, {17, 7}, {22, 12} };
+static const lv_point_precise_t k_goose2[] = { {30, 20}, {34, 16}, {37, 19}, {40, 15}, {44, 19} };
+static const lv_point_precise_t k_goose3[] = { {20, 30}, {23, 27}, {25, 29}, {28, 26}, {30, 29} };
+
+static const motif_stroke_t k_geese_strokes[3] = {
+    {k_goose1, 5},
+    {k_goose2, 5},
+    {k_goose3, 5},
+};
+
+static const motif_t k_motif_cicada = { k_cicada_strokes, 6 };
+static const motif_t k_motif_geese  = { k_geese_strokes,  3 };
+
+/* 秋分/霜降 · 落叶：三片小葉随风飘落（每片 = 轮廓 + 叶脉）。 */
+static const lv_point_precise_t k_leaf_a_out[] = {
+    {-3, 4}, {1, 0}, {6, 0}, {10, 4}, {6, 8}, {1, 8}, {-3, 4}
+};
+static const lv_point_precise_t k_leaf_a_mid[] = { {-2, 4}, {9, 4} };
+static const lv_point_precise_t k_leaf_b_out[] = {
+    {16, 12}, {20, 8}, {25, 8}, {29, 12}, {25, 16}, {20, 16}, {16, 12}
+};
+static const lv_point_precise_t k_leaf_b_mid[] = { {17, 12}, {28, 12} };
+static const lv_point_precise_t k_leaf_c_out[] = {
+    {30, 6}, {34, 2}, {39, 2}, {43, 6}, {39, 10}, {34, 10}, {30, 6}
+};
+static const lv_point_precise_t k_leaf_c_mid[] = { {31, 6}, {42, 6} };
+
+static const motif_stroke_t k_leaf_strokes[MOTIF_MAX_STROKES] = {
+    {k_leaf_a_out, 7}, {k_leaf_a_mid, 2},
+    {k_leaf_b_out, 7}, {k_leaf_b_mid, 2},
+    {k_leaf_c_out, 7}, {k_leaf_c_mid, 2},
+};
+
+static const motif_t k_motif_leaf = { k_leaf_strokes, 6 };
+
+/* Keyed on the term NAME, not the index, so a table re-order in nest_season
+ * cannot silently hang the wrong sketch. Terms without a motif stay bare. */
+static const motif_t *motif_for_term(const char *name)
+{
+    if (name && strcmp(name, "夏至") == 0) {
+        return &k_motif_cicada;
+    }
+    if (name && strcmp(name, "寒露") == 0) {
+        return &k_motif_geese;
+    }
+    if (name && (strcmp(name, "秋分") == 0 || strcmp(name, "霜降") == 0)) {
+        return &k_motif_leaf;
+    }
+    return NULL;
+}
+
+/* Name -> index, so the bench override is immune to a table re-order too. */
+static int term_index_by_name(const char *name)
+{
+    for (int i = 0; i < NEST_SEASON_TERM_COUNT; ++i) {
+        if (strcmp(nest_season_term_name(i), name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+#if NATURE_TEST_TERM != 0
+/* -1 = follow the real calendar; otherwise the term the page renders for. */
+static int s_test_term = -1;
+#endif
+
 static struct {
     lv_obj_t          *field;
     /* One object draws every mote; see field_draw_event_cb() for why. */
@@ -300,6 +457,11 @@ static struct {
     int32_t            lunar_day_shown; /* Beijing day the centre was drawn for */
     nature_particle_t  state[PARTICLE_MAX];
     lv_obj_t          *hint;
+    /* T48 v0.3: sketch motif strokes, one lv_line each, hidden until a term
+     * with an authored sketch comes up. */
+    lv_obj_t          *motif_lines[MOTIF_MAX_STROKES];
+    lv_obj_t          *term_big;       /* 节气日：中央大号节气名覆盖层 */
+    bool               term_day_shown; /* 上次应用的节气日模式（false=常规界面） */
     lv_timer_t        *timer;
     bool               created;
     bool               active;
@@ -322,7 +484,18 @@ static struct {
     uint32_t           evt_duration_ms;
     nest_season_event_t evt_type;
     bool               evt_hint_armed;  /* surface the hou name when it ends */
+    lv_anim_t          term_enter_anim;  /* 节气日英雄页登场（boot 风格 fade+zoom） */
+    lv_obj_t          *motif_group;      /* 母题容器：单条动画驱动整组位移/旋转/淡入 */
+    motif_behavior_t   motif_behavior;   /* 当前母题运动原型 */
+    uint32_t           motif_start_ms;   /* 本次登场起点（换节气重播） */
+    lv_anim_t          motif_anim;       /* 母题持续运动动画 */
+    bool               motif_anim_on;
 } s_nature;
+
+/* forward declarations (T48 节气日双模式) */
+static bool nature_is_term_day(const nest_season_state_t *s, time_t now);
+static void nature_apply_mode_locked(bool term_day);
+static void hint_hide_locked(void);
 
 /* Small deterministic scatter: no rand(), so the field looks identical on every
  * boot and the host-side reasoning stays reproducible. */
@@ -605,6 +778,152 @@ static void hint_apply_term_color_locked(void)
  * colour. Walks all 24 labels, so callers must be rare - a term change (twice a
  * month), a palette class flip (a few times a year) and the first season read
  * after entry. Never the 50 ms tick. */
+/* Sketch motif (T48 v0.3): ink follows the term colour, set from the same
+ * `mote` value term_dial_refresh_locked() already computes. */
+static void motif_apply_color_locked(uint32_t color)
+{
+    for (int i = 0; i < MOTIF_MAX_STROKES; ++i) {
+        if (s_nature.motif_lines[i]) {
+            lv_obj_set_style_line_color(s_nature.motif_lines[i], lv_color_hex(color), 0);
+        }
+    }
+}
+
+/* Swap the sketch when the term changes. Strokes beyond the motif's count are
+ * hidden; a term without an authored sketch hides everything. Points are
+ * static arrays, so lv_line_set_points() keeps references without a copy. */
+static motif_behavior_t behavior_for_motif(const motif_t *m)
+{
+    if (m == &k_motif_cicada) return MOTIF_JUMP;
+    if (m == &k_motif_geese)  return MOTIF_FLY;
+    if (m == &k_motif_leaf)   return MOTIF_FALL;
+    return MOTIF_NONE;
+}
+
+/* ---- 母题运动（T48 v0.5）：让节气素材"活起来" ---- */
+
+static float mtf_clamp01(float t) { return t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t); }
+static float mtf_ease_out(float t)      { t = mtf_clamp01(t); float u = 1.0f - t; return 1.0f - u * u; }
+static float mtf_ease_in_out(float t)   { t = mtf_clamp01(t); return t < 0.5f ? 2.0f*t*t : 1.0f - (1.0f - (2.0f*t - 1.0f)*(2.0f*t - 1.0f)) / 2.0f; }
+static float mtf_ease_out_back(float t) { t = mtf_clamp01(t); float c1 = 1.70158f, c3 = c1 + 1.0f, u = t - 1.0f; return 1.0f + c3*u*u*u + c1*u*u; }
+
+static bool motif_visible_locked(void)
+{
+    return s_nature.motif_group && !lv_obj_has_flag(s_nature.motif_group, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* 单条持续动画：忽略 v，按真实时间计算整组位移/旋转/透明度。
+ * 只重绘母题那一小块脏区，开销与粒子同量级，不碰 T47 整屏 DMA。 */
+static void motif_anim_cb(void *var, int32_t v)
+{
+    (void)var; (void)v;
+    if (!motif_visible_locked()) {
+        return;
+    }
+    const int32_t el     = (int32_t)(lv_tick_get() - s_nature.motif_start_ms);
+    const int32_t ENTER  = 1100;
+    const float   p      = mtf_clamp01((float)el / (float)ENTER);
+    float dx = 0.0f, dy = 0.0f, rot = 0.0f, opa = 0.0f;
+
+    switch (s_nature.motif_behavior) {
+    case MOTIF_JUMP: {              /* 蝉：从下方弹入，落定后轻浮 */
+        float pe = mtf_ease_out_back(p);
+        dy  = (1.0f - pe) * 70.0f;
+        opa = p;
+        if (el > ENTER) dy += sinf((float)(el - ENTER) * 0.004f) * 3.0f;
+        break;
+    }
+    case MOTIF_FLY: {                /* 雁：从下方缓升"飞起来"，落定后飘移 + 微振翅 */
+        float pe = mtf_ease_out(p);
+        dy  =  (1.0f - pe) * 55.0f;   /* 起始在下方，上升归位 */
+        dx  = -(1.0f - pe) * 12.0f;
+        opa = p;
+        if (el > ENTER) {
+            dx  += sinf((float)(el - ENTER) * 0.0016f) * 7.0f;
+            rot  = sinf((float)(el - ENTER) * 0.004f) * 3.0f;
+        }
+        break;
+    }
+    case MOTIF_FALL: {               /* 落叶：从上方带摇摆飘落 + 翻滚 */
+        float pe = mtf_ease_in_out(p);
+        dy  = -(1.0f - pe) * 130.0f;
+        dx  = sinf(p * (float)M_PI) * 26.0f;
+        opa = p;
+        if (el > ENTER) {
+            dx  += sinf((float)(el - ENTER) * 0.002f) * 12.0f;
+            rot  = sinf((float)(el - ENTER) * 0.0015f) * 10.0f;
+        }
+        break;
+    }
+    default:
+        opa = 1.0f;
+        break;
+    }
+
+    lv_obj_set_x(s_nature.motif_group, MOTIF_ORIGIN_X + (int32_t)dx);
+    lv_obj_set_y(s_nature.motif_group, MOTIF_ORIGIN_Y + (int32_t)dy);
+    lv_obj_set_style_transform_rotation(s_nature.motif_group, (int32_t)(rot * 10.0f), 0); /* 0.1° units */
+    lv_obj_set_style_opa(s_nature.motif_group, (lv_opa_t)(mtf_clamp01(opa) * LV_OPA_60), 0);
+}
+
+static void motif_ensure_anim_locked(void)
+{
+    if (s_nature.motif_anim_on) {
+        return;
+    }
+    lv_anim_init(&s_nature.motif_anim);
+    lv_anim_set_var(&s_nature.motif_anim, s_nature.motif_group);
+    lv_anim_set_exec_cb(&s_nature.motif_anim, motif_anim_cb);
+    lv_anim_set_values(&s_nature.motif_anim, 0, 1000);
+    lv_anim_set_time(&s_nature.motif_anim, 1000);
+    lv_anim_set_repeat_count(&s_nature.motif_anim, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&s_nature.motif_anim, lv_anim_path_linear);
+    lv_anim_start(&s_nature.motif_anim);
+    s_nature.motif_anim_on = true;
+}
+
+static void motif_stop_anim_locked(void)
+{
+    if (!s_nature.motif_anim_on) {
+        return;
+    }
+    lv_anim_del(s_nature.motif_group, motif_anim_cb);
+    s_nature.motif_anim_on = false;
+}
+
+static void motif_update_locked(void)
+{
+    if (!s_nature.season_valid || !s_nature.motif_group) {
+        return;
+    }
+    const motif_t *m = motif_for_term(nest_season_term_name(s_nature.season.term_index));
+    if (m) {
+        lv_obj_clear_flag(s_nature.motif_group, LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < MOTIF_MAX_STROKES; ++i) {
+            lv_obj_t *line = s_nature.motif_lines[i];
+            if (!line) {
+                continue;
+            }
+            if (i < m->stroke_cnt) {
+                lv_line_set_points(line, m->strokes[i].pts, m->strokes[i].cnt);
+                lv_obj_clear_flag(line, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(line, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        motif_behavior_t b = behavior_for_motif(m);
+        if (b != s_nature.motif_behavior || !s_nature.motif_anim_on) {
+            s_nature.motif_behavior = b;
+            s_nature.motif_start_ms = lv_tick_get();   /* 换节气重播登场 */
+        }
+        motif_ensure_anim_locked();
+    } else {
+        lv_obj_add_flag(s_nature.motif_group, LV_OBJ_FLAG_HIDDEN);
+        motif_stop_anim_locked();
+        s_nature.motif_behavior = MOTIF_NONE;
+    }
+}
+
 static void term_dial_refresh_locked(void)
 {
     if (!s_nature.season_valid) {
@@ -661,6 +980,10 @@ static void term_dial_refresh_locked(void)
     if (s_nature.term_name) {
         lv_obj_set_style_text_color(s_nature.term_name, lv_color_hex(cur), 0);
     }
+    /* 节气日大号名随当前节气同色（与环上当前节气名同色系），仅可见时刷新。 */
+    if (s_nature.term_big && !lv_obj_has_flag(s_nature.term_big, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_style_text_color(s_nature.term_big, lv_color_hex(cur), 0);
+    }
     /* The readout is bare text on the field, so it takes the strongest ink the
      * palette offers - it is the one thing on this page that must stay legible
      * whatever the season colour does. */
@@ -686,6 +1009,8 @@ static void term_dial_refresh_locked(void)
     s_mote_r = (uint8_t)((mote >> 16) & 0xFF);
     s_mote_g = (uint8_t)((mote >> 8) & 0xFF);
     s_mote_b = (uint8_t)(mote & 0xFF);
+    /* The sketch wears the same term ink as the motes. */
+    motif_apply_color_locked(mote);
 }
 
 /* Light-field / dark-field classification of the field colour. Recomputed on
@@ -801,6 +1126,114 @@ static void term_readout_relayout_locked(void)
                     LV_ALIGN_OUT_RIGHT_MID, TERM_READOUT_GAP, 0);
 }
 
+/* 节气日判定（北京时间 UTC+8）：当前节气起始瞬间所在的北京日历日 = 节气日。
+ * 进入该节气后的第二天 0 点起即恢复常规界面，符合"到了对应节气那天"。
+ * 角落：若起始落在 23:50（北京）则节气日仅当晚数分钟；落在 00:10 则为完整一天。
+ * 一律以"起始瞬间所在北京日"为准，确定性、可复现。 */
+static bool nature_is_term_day(const nest_season_state_t *s, time_t now)
+{
+    if (!s || !s->valid) {
+        return false;
+    }
+    const time_t start = nest_season_term_start_utc(s->year, s->term_index);
+    if (start <= 0) {
+        return false;
+    }
+    const int32_t start_day = (int32_t)((start + (time_t)NATURE_TZ_MINUTES * 60) / 86400);
+    const int32_t today     = (int32_t)((now  + (time_t)NATURE_TZ_MINUTES * 60) / 86400);
+    return start_day == today;
+}
+
+/* 节气日英雄页登场动画（boot 风格）。单条进度动画同时驱动中央大号名
+ * (淡入 + 缩放) 与母题线条 (淡入)，复刻开机动画的 fade+zoom 手法。
+ * 只作用于中央小对象，绝不做整页 transform —— 与 T47 整屏帧缓冲 copy
+ * 护栏正交。重触发前先删除旧动画，避免叠加。 */
+static void term_day_enter_exec_cb(void *var, int32_t v)
+{
+    (void)var;
+    const int32_t p = v;                              /* 0..256 */
+    const int32_t big_opa   = (p * LV_OPA_COVER) / 256;
+    const int32_t big_zoom  = 200 + (56 * p) / 256;   /* 200..256 ≈ 78%..100% */
+    if (s_nature.term_big) {
+        lv_obj_set_style_opa(s_nature.term_big, (lv_opa_t)big_opa, 0);
+        lv_obj_set_style_transform_zoom(s_nature.term_big, big_zoom, 0);
+    }
+    /* 母题淡入/位移由 motif_anim_cb 单独驱动（group opa），此处不碰。 */
+}
+
+static void term_day_play_entrance_locked(void)
+{
+    if (!s_nature.term_big) {
+        return;
+    }
+    lv_anim_del(s_nature.term_big, term_day_enter_exec_cb);
+    term_day_enter_exec_cb(s_nature.term_big, 0);     /* 同步置初态，避免闪一帧 */
+    lv_anim_init(&s_nature.term_enter_anim);
+    lv_anim_set_var(&s_nature.term_enter_anim, s_nature.term_big);
+    lv_anim_set_exec_cb(&s_nature.term_enter_anim, term_day_enter_exec_cb);
+    lv_anim_set_values(&s_nature.term_enter_anim, 0, 256);
+    lv_anim_set_time(&s_nature.term_enter_anim, 850);
+    lv_anim_set_path_cb(&s_nature.term_enter_anim, lv_anim_path_ease_out);
+    lv_anim_start(&s_nature.term_enter_anim);
+}
+
+/* 双模式切换（T48 v0.4）：
+ *   节气日 -> 中央大号节气名 + 节气页：隐藏常规读数(农历/次节气)、表盘环、候语；
+ *            母题(素描)与活场/粒子始终保留，是"节气页"的专属身份。
+ *   常规日 -> 现有界面：表盘环 + 农历日期 + 次节气读数 + 候语，隐藏大号名。
+ * term_day 为 true 时每帧刷新大号名文本（点击遍历/换节气都要跟着变）。 */
+static void nature_apply_mode_locked(bool term_day)
+{
+    if (term_day) {
+        if (s_nature.term_big) {
+            lv_label_set_text(s_nature.term_big,
+                              nest_season_term_name(s_nature.season.term_index));
+            lv_obj_clear_flag(s_nature.term_big, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_nature.term_big);
+            /* 以自身中心为缩放轴心，避免 fade+zoom 时漂移 */
+            lv_obj_set_style_transform_pivot_x(s_nature.term_big,
+                                               lv_obj_get_width(s_nature.term_big) / 2, 0);
+            lv_obj_set_style_transform_pivot_y(s_nature.term_big,
+                                               lv_obj_get_height(s_nature.term_big) / 2, 0);
+        }
+        /* 节气日模式开启瞬间播一次登场（boot 风格 fade+zoom） */
+        if (!s_nature.term_day_shown) {
+            s_nature.term_day_shown = true;
+            ESP_LOGI(TAG, "term-day mode ON (节气页)");
+            lv_obj_add_flag(s_nature.term_name, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_nature.term_next, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_nature.term_date, LV_OBJ_FLAG_HIDDEN);
+            for (int i = 0; i < NEST_SEASON_TERM_COUNT; ++i) {
+                if (s_nature.term_labels[i]) {
+                    lv_obj_add_flag(s_nature.term_labels[i], LV_OBJ_FLAG_HIDDEN);
+                }
+            }
+            /* 候语按自身生命周期淡入淡出（偶尔出现），节气日页不强制隐藏。
+             * 母题素描保留在节气日英雄页（应节气的素材），随换节气刷新。 */
+            term_day_play_entrance_locked();
+        }
+    } else {
+        if (s_nature.term_day_shown) {
+            s_nature.term_day_shown = false;
+            ESP_LOGI(TAG, "term-day mode OFF (常规界面)");
+            lv_anim_del(s_nature.term_big, term_day_enter_exec_cb);  /* 停止登场动画 */
+            lv_obj_add_flag(s_nature.term_big, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_nature.term_name, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_nature.term_next, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_nature.term_date, LV_OBJ_FLAG_HIDDEN);
+            for (int i = 0; i < NEST_SEASON_TERM_COUNT; ++i) {
+                if (s_nature.term_labels[i]) {
+                    lv_obj_clear_flag(s_nature.term_labels[i], LV_OBJ_FLAG_HIDDEN);
+                }
+            }
+            /* 回到常规界面：恢复当前节气的母题素描（若有）。 */
+            motif_update_locked();
+        }
+    }
+}
+
+static bool hint_show_locked(uint32_t now_ms);  /* forward decl: defined below */
+
 static void update_term_info_locked(void)
 {
     if (!s_nature.season_valid || !s_nature.term_name) {
@@ -808,6 +1241,15 @@ static void update_term_info_locked(void)
     }
 
     const nest_season_state_t *s = &s_nature.season;
+
+    /* 节气日双模式：进入节气起始当天 -> 大号名+节气页；其余 -> 常规界面。
+     * 每 60s 季节刷新都会重判，故本地 0 点翻面最迟 60s 内生效。 */
+    bool term_day = nature_is_term_day(s, time(NULL));
+#if NATURE_TEST_TERM != 0
+    term_day = true;   /* bench：每个预览节气都按节气日呈现，验证大号名+母题+候语 */
+#endif
+    nature_apply_mode_locked(term_day);
+
     const time_t now = time(NULL);
     time_t next_start = nest_season_term_start_utc(s->year, s->next_term_index);
     /* next_term_index wraps to 0 at the end of the year, and term 0 of `year`
@@ -854,6 +1296,18 @@ static void update_term_info_locked(void)
         /* Term changed: the highlighted ring name moves, and the progress arc
          * with it. A full dial restyle, but only twice a month. */
         term_dial_refresh_locked();
+        /* And the sketch motif swaps with the term (hidden when the term has
+         * no authored sketch yet). Same rare cadence, same restyle cost class. */
+        motif_update_locked();
+        /* 换节气重播中央大号名登场（节气日页可见时才有意义）。 */
+        term_day_play_entrance_locked();
+#if NATURE_TEST_TERM != 0
+        /* Bench: a term change must also refresh the 候语 so each previewed
+         * term shows its own hou. The tap path reads the pre-override microseason
+         * and is cooldown-gated, so re-show it here where s->microseason is
+         * already the new term's first 候. */
+        hint_show_locked(lv_tick_get());
+#endif
     }
 
     if (days != s_nature.days_shown) {
@@ -872,6 +1326,19 @@ static void refresh_season(uint32_t now_ms)
     if (nest_season_update(time(NULL))) {
         s_nature.season = *nest_season_get_state();
         s_nature.season_valid = true;
+#if NATURE_TEST_TERM != 0
+        /* Bench: make the whole page render for one chosen term. Everything
+         * downstream - dial highlight, ink colour, term readout, sketch -
+         * reads s_nature.season, so this single override is enough. */
+        if (s_test_term < 0 && NATURE_TEST_TERM != 3) {
+            s_test_term = term_index_by_name(NATURE_TEST_TERM == 1 ? "夏至" : "寒露");
+        }
+        if (s_test_term >= 0) {
+            s_nature.season.term_index = s_test_term;
+            s_nature.season.next_term_index = (s_test_term + 1) % NEST_SEASON_TERM_COUNT;
+            s_nature.season.microseason = s_test_term * NEST_SEASON_MICROSEASONS_PER_TERM;
+        }
+#endif
         s_nature.last_season_ms = now_ms;
         build_response_locked();
         /* Before the term readout: it may restyle the dial, which wants the
@@ -1283,6 +1750,37 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_obj_clear_flag(s_nature.motes, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_nature.motes, field_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
 
+    /* T48 v0.5: the per-term sketch motif. All strokes live under one
+     * transparent motif_group container so a single animation can translate /
+     * rotate / fade the whole sketch (cicada jumps, geese fly, leaves fall).
+     * Bare lv_line strokes over static point arrays (no copy, no buffer);
+     * hidden until the first season read finds a term with an authored sketch.
+     * Created before the dial so the ring stays on top of it. */
+    s_nature.motif_group = lv_obj_create(parent);
+    /* Size must cover the whole sketch (and its rotation arc) or the parent
+     * will clip the strokes - the box itself is fully transparent. */
+    lv_obj_set_size(s_nature.motif_group, 80, 80);
+    lv_obj_set_pos(s_nature.motif_group, MOTIF_ORIGIN_X, MOTIF_ORIGIN_Y);
+    lv_obj_set_style_bg_opa(s_nature.motif_group, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_opa(s_nature.motif_group, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_opa(s_nature.motif_group, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_transform_pivot_x(s_nature.motif_group, MOTIF_CENTER_X, 0);
+    lv_obj_set_style_transform_pivot_y(s_nature.motif_group, MOTIF_CENTER_Y, 0);
+    lv_obj_clear_flag(s_nature.motif_group, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_nature.motif_group, LV_OBJ_FLAG_HIDDEN);
+    s_nature.motif_behavior = MOTIF_NONE;
+    s_nature.motif_anim_on  = false;
+    for (int i = 0; i < MOTIF_MAX_STROKES; ++i) {
+        lv_obj_t *line = lv_line_create(s_nature.motif_group);
+        lv_obj_set_style_line_width(line, 2, 0);
+        lv_obj_set_style_line_rounded(line, true, 0);
+        lv_obj_set_style_line_opa(line, LV_OPA_COVER, 0);
+        lv_obj_set_style_line_color(line, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_pos(line, 0, 0);
+        lv_obj_add_flag(line, LV_OBJ_FLAG_HIDDEN);
+        s_nature.motif_lines[i] = line;
+    }
+
     /* Solar-term dial + centre readout. Both live on the page rather than in
      * the field so the field's own colour cannot tint them, and they are
      * created after the motes so they stack on top. */
@@ -1340,6 +1838,7 @@ void nest_world_nature_create(lv_obj_t *parent)
     s_nature.term_shown = -1;
     s_nature.days_shown = -1;
     s_nature.lunar_day_shown = -1;
+    s_nature.term_day_shown = false;
 
     /* Layer D: a single line, hidden by default. Lives on the page (not inside
      * the field) so the field's own opacity breathing cannot tint it, and it is
@@ -1360,6 +1859,18 @@ void nest_world_nature_create(lv_obj_t *parent)
     lv_obj_align(s_nature.hint, LV_ALIGN_CENTER, 0, 60);
     s_nature.hint_day = -1;
     s_nature.hint_pending = false;
+
+    /* 节气日中央大号节气名：默认隐藏，仅节气日显示，覆盖常规读数。
+     * 用现有 nest_font_32（已含 24 节气名子集），置于最上层。 */
+    s_nature.term_big = lv_label_create(parent);
+    lv_obj_set_style_text_font(s_nature.term_big, &nest_font_32, 0);
+    lv_obj_set_style_text_color(s_nature.term_big, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_align(s_nature.term_big, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_opa(s_nature.term_big, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_opa(s_nature.term_big, LV_OPA_COVER, 0);
+    lv_label_set_text(s_nature.term_big, "--");
+    lv_obj_align(s_nature.term_big, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_flag(s_nature.term_big, LV_OBJ_FLAG_HIDDEN);
 
     s_nature.created = true;
     s_nature.last_tick_ms = lv_tick_get();
@@ -1389,6 +1900,8 @@ void nest_world_nature_enter(void)
     if (s_nature.timer) {
         lv_timer_resume(s_nature.timer);
     }
+    /* 重新进入：确保母题运动动画已启动（离开时已停，避免后台空转）。 */
+    motif_update_locked();
     if (s_nature.season_valid) {
         ESP_LOGI(TAG, "enter: %s (%d/24) hou=%d event=%s breath=%ums",
                  nest_season_term_name(s_nature.season.term_index), s_nature.season.term_index,
@@ -1418,6 +1931,7 @@ void nest_world_nature_exit(void)
     s_motes_jitter = 0.0f;
     s_motes_dispersion = 0;
     s_motes_size_scale = 1.0f;
+    motif_stop_anim_locked();   /* 离开停掉母题运动，省后台空转 */
     if (s_nature.timer) {
         lv_timer_pause(s_nature.timer);
     }
@@ -1427,6 +1941,15 @@ void nest_world_nature_disturb(uint16_t x, uint16_t y)
 {
     (void)x;
     (void)y;
+#if NATURE_TEST_TERM == 3
+    /* Bench: advance the previewed term and let the next 100 ms tick repaint.
+     * The seasonal read is throttled to SEASON_REFRESH_MS, so clear its stamp
+     * - otherwise a tap would take up to 60 s to show up. */
+    s_test_term = (s_test_term + 1) % NEST_SEASON_TERM_COUNT;
+    s_nature.last_season_ms = 0;
+    ESP_LOGW(TAG, "TEST preview term -> %s (%d/24)", nest_season_term_name(s_test_term),
+             s_test_term);
+#endif
     if (!s_nature.created) {
         return;
     }
