@@ -39,7 +39,9 @@ static const char *TAG = "nest_audio_src";
 
 static SemaphoreHandle_t s_lock;
 static QueueHandle_t s_requests;
-static nest_audio_source_t s_owner = NEST_AUDIO_SOURCE_OFF;
+/* volatile: nest_audio_source_peek() reads this without the lock, so the
+ * compiler must not hoist the read out of a caller's poll loop. */
+static volatile nest_audio_source_t s_owner = NEST_AUDIO_SOURCE_OFF;
 static bool s_stream_running;
 static bool s_ready;
 
@@ -183,6 +185,13 @@ esp_err_t nest_audio_source_init(void)
                                             NEST_AUDIO_SOURCE_TASK_CORE);
     if (ok != pdPASS) {
         ESP_LOGE(TAG, "arbiter task create failed; no source can be granted");
+        /* Nothing will ever drain s_requests or take s_lock again, so delete
+         * both rather than leaking them: s_ready stays false and every entry
+         * point in this module short-circuits on it. */
+        vQueueDelete(s_requests);
+        s_requests = NULL;
+        vSemaphoreDelete(s_lock);
+        s_lock = NULL;
         return ESP_ERR_NO_MEM;
     }
 
@@ -221,6 +230,21 @@ nest_audio_source_t nest_audio_source_current(void)
     nest_audio_source_t owner = s_owner;
     give_lock();
     return owner;
+}
+
+nest_audio_source_t nest_audio_source_peek(void)
+{
+    /* Lock-free counterpart to nest_audio_source_current(), for callers that
+     * only want to know who owns the path and can tolerate a value that is one
+     * switch stale.
+     *
+     * An LVGL timer must never call current(): s_lock is held by
+     * nest_audio_source_write() across an I2S write (200 ms per chunk, and an
+     * MP3 frame is several chunks), so a timer that takes the lock stalls
+     * touch dispatch and every redraw for that long - and on the 500 ms
+     * timeout it gets a stale answer anyway. s_owner is one aligned word, so a
+     * read cannot tear; volatile is what stops the compiler from caching it. */
+    return s_owner;
 }
 
 bool nest_audio_source_is_granted(nest_audio_source_t source)

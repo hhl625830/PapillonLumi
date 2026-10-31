@@ -25,6 +25,7 @@
 #include "nest_beat.h"
 #include "nest_device_store.h"
 #include "nest_effect.h"
+#include "nest_player.h"
 #include "nest_rhythm_layout.h"
 #include "nest_rtc.h"
 #include "nest_season.h"
@@ -1049,7 +1050,32 @@ static void poll_mic_health(void)
         return;
     }
 
-    if (nest_audio_source_current() == NEST_AUDIO_SOURCE_MIC) {
+    /* While a track is playing the path belongs to playback, and asking for
+     * the microphone here takes it away.
+     *
+     * The arbiter has exactly one owner, so a request that succeeds stops the
+     * track mid-phrase. Two seconds later this poll asks again, playback asks
+     * back, and the two worlds trade the channel for as long as the page is
+     * open: the track restarts from the top of the file every time and the
+     * microphone never holds the path long enough to produce a frame. Both
+     * halves look correct on their own, which is what made this hard to see.
+     *
+     * Playback has its own route to the butterflies - nest_music_profile feeds
+     * them from the decoded stream - so RHYTHM does not need the room's
+     * microphone to react while a track is running. It needs it when the room
+     * is the only thing making sound. So: do not ask.
+     *
+     * The health flag is deliberately left alone: it reports whether the
+     * microphone works, and "it works, we are just listening to something else
+     * right now" is a different answer from "it is down". */
+    if (nest_player_get_state() == NEST_PLAYER_STATE_PLAYING) {
+        /* Keep the retry clock moving so playback ending does not fire all the
+         * held-up attempts at once. */
+        s_mic_retry_ms = now_ms();
+        return;
+    }
+
+    if (nest_audio_source_peek() == NEST_AUDIO_SOURCE_MIC) {
         s_mic_refusals = 0u;
         s_mic_request_pending = false;
         nest_rhythm_phase_set_mic_health(NEST_RHYTHM_MIC_OK);
@@ -1081,7 +1107,7 @@ static void poll_mic_health(void)
     } else {
         s_mic_request_pending = true;
         ESP_LOGI(TAG, "microphone requested, owner now %s",
-                 nest_audio_source_name(nest_audio_source_current()));
+                 nest_audio_source_name(nest_audio_source_peek()));
     }
     if (s_mic_refusals >= MIC_REFUSE_LIMIT) {
         nest_rhythm_phase_set_mic_health(NEST_RHYTHM_MIC_UNAVAILABLE);
@@ -1121,7 +1147,7 @@ static void note_rhythm_diag(int64_t now)
              (unsigned)s_phase_out.resonance_permille,
              (unsigned)s_beat_frames_total, (double)s_frame.bpm,
              (double)s_frame.confidence, (unsigned)s_butterfly_count,
-             nest_audio_source_name(nest_audio_source_current()),
+             nest_audio_source_name(nest_audio_source_peek()),
              have_spec ? "ok" : "n/a",
              (double)(have_spec ? spec.band_low01 : -1.0f),
              (double)(have_spec ? spec.band_mid01 : -1.0f),
@@ -1300,7 +1326,7 @@ void nest_world_rhythm_enter(void)
         NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_MIC);
     ESP_LOGI(TAG, "entered (continuing): butterflies=%u mic_request=%s owner=%s",
              (unsigned)count_butterflies(), esp_err_to_name(mic_requested),
-             nest_audio_source_name(nest_audio_source_current()));
+             nest_audio_source_name(nest_audio_source_peek()));
 }
 
 void nest_world_rhythm_exit(void)

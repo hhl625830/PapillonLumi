@@ -75,8 +75,17 @@ esp_err_t nest_audio_source_request(nest_audio_source_t source);
 /*
  * Ownership queries. `current` is the source holding the path right now;
  * `is_granted` answers "may this one talk?" for the owner's own checks.
+ *
+ * `peek` is the lock-free counterpart to `current`, and the one to call from
+ * anything on a redraw deadline - an LVGL timer above all. `current` takes the
+ * arbiter lock, and the owner holds that lock across an I2S write (200 ms per
+ * chunk, several chunks per MP3 frame), so a timer calling it stalls touch
+ * dispatch and every redraw for that long - and on the 500 ms timeout it only
+ * gets a stale answer anyway. `peek` may be one switch stale; that is the
+ * right trade for never blocking the UI.
  */
 nest_audio_source_t nest_audio_source_current(void);
+nest_audio_source_t nest_audio_source_peek(void);
 bool nest_audio_source_is_granted(nest_audio_source_t source);
 
 /* Capability query for UI degradation. SD becomes available only after the
