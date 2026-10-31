@@ -1,0 +1,61 @@
+(ExpressProject ""
+  (ProjectVersion "19981106")
+  (SoftwareVersion "25.1 S050 (4459063)  [7/18/2026]-[10/28/26]")
+  (ProjectType "PCB")
+  (Folder "Design Resources"
+    (Folder "Library")
+    ("Allegro Netlist Directory" "allegro")
+    (File ".\papillon_wing_c6_fpc.dsn"
+      (Type "Schematic Design"))
+    (BuildFileAddedOrDeleted "x")
+    (CompileFileAddedOrDeleted "x")
+    (DOCKED "TRUE")
+    (DOCKING_POSITION "59420")
+    (NoModify))
+  (Folder "Layout")
+  (Folder "Outputs")
+  (Folder "Referenced Projects")
+  (Folder "PSpice Resources"
+    (Folder "Simulation Profiles")
+    (Folder "Model Libraries"
+      (Sort User))
+    (Folder "Stimulus Files"
+      (Sort User))
+    (Folder "Include Files"
+      (Sort User)))
+  (Folder "Logs")
+  (PartMRUSelector
+    (VCC_BAR
+      (LibraryName "C:\CADENCE\SPB_25.1\TOOLS\CAPTURE\LIBRARY\CAPSYM.OLB")
+      (DeviceIndex "0"))
+    (CIRDIN_3-R
+      (FullPartName "CIRDIN_3-R.Normal")
+      (LibraryName "C:\CADENCE\SPB_25.1\TOOLS\CAPTURE\LIBRARY\CONNECTOR.OLB")
+      (DeviceIndex "0")))
+  (GlobalState
+    (FileView
+      (Path "Design Resources")
+      (Path "Design Resources"
+         "c:\mac\home\documents\papillonlumi\papillon_board\wing_hardware\wing_esp32c6\sch\papillon_wing_c6_fpc.dsn")
+      (Path "Design Resources"
+         "c:\mac\home\documents\papillonlumi\papillon_board\wing_hardware\wing_esp32c6\sch\papillon_wing_c6_fpc.dsn"
+         "SCHEMATIC1"))
+    (HierarchyView)
+    (Doc
+      (Type "COrCapturePMDoc")
+      (Frame
+        (Placement "44 0 1 -1 -1 -1 -1 0 200 0 577"))
+      (Tab 0))
+    (Doc
+      (Type "COrSchematicDoc")
+      (Frame
+        (Placement "44 0 1 -1 -1 -1 -1 5 1636 28 599")
+        (Scroll "482 791")
+        (Zoom "140")
+        (Occurrence "/"))
+      (Path
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\PAPILLON_WING_C6_FPC.DSN")
+      (Schematic "SCHEMATIC1")
+      (Page "PAGE1")))
+  (LastUsedLibraryBrowseDirectory "C:\Cadence\SPB_25.1\tools\capture\library")
+  (MPSSessionName "huhonglin"))

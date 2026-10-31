@@ -1,0 +1,100 @@
+(ExpressProject "wing_esp32c6"
+  (ProjectVersion "19981106")
+  (SoftwareVersion "25.1 S050 (4459063)  [7/18/2026]-[10/26/26]")
+  (ProjectType "PCB")
+  (Folder "Design Resources"
+    (Folder "Library"
+      (File ".\lib\abs06-32768khz-9-1-t.olb"
+        (Type "Schematic Library"))
+      (File ".\lib\esp32-c6fh4.olb"
+        (Type "Schematic Library"))
+      (File ".\lib\esp32-c6-mini-1-n4.olb"
+        (Type "Schematic Library"))
+      (File ".\lib\sht4xa.olb"
+        (Type "Schematic Library"))
+      (File ".\lib\smbj50ca.olb"
+        (Type "Schematic Library"))
+      (File ".\lib\tlv75533pdbvr.olb"
+        (Type "Schematic Library"))
+      (File ".\lib\tps22917dbvr.olb"
+        (Type "Schematic Library"))
+      (File ".\lib\tx22ed-12010s-40000-x-r.olb"
+        (Type "Schematic Library")))
+    ("Allegro Netlist Directory" "allegro")
+    (DOCKED "TRUE")
+    (DOCKING_POSITION "59420")
+    (NoModify)
+    (File ".\wing_esp32c6.dsn"
+      (Type "Schematic Design"))
+    (BuildFileAddedOrDeleted "x")
+    (CompileFileAddedOrDeleted "x"))
+  (Folder "Layout")
+  (Folder "Outputs")
+  (Folder "Referenced Projects")
+  (Folder "PSpice Resources"
+    (Folder "Simulation Profiles")
+    (Folder "Model Libraries"
+      (Sort User))
+    (Folder "Stimulus Files"
+      (Sort User))
+    (Folder "Include Files"
+      (Sort User)))
+  (Folder "Logs")
+  (MPSSessionName "huhonglin")
+  (PartMRUSelector
+    (GND
+      (LibraryName "C:\CADENCE\SPB_25.1\TOOLS\CAPTURE\LIBRARY\CAPSYM.OLB")
+      (DeviceIndex "0"))
+    (TPS22917DBVR
+      (FullPartName "TPS22917DBVR.Normal")
+      (LibraryName
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\LIB\TPS22917DBVR.OLB")
+      (DeviceIndex "0"))
+    (TLV75533PDBVR
+      (FullPartName "TLV75533PDBVR.Normal")
+      (LibraryName
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\LIB\TLV75533PDBVR.OLB")
+      (DeviceIndex "0"))
+    (SMBJ50CA
+      (FullPartName "SMBJ50CA.Normal")
+      (LibraryName
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\LIB\SMBJ50CA.OLB")
+      (DeviceIndex "0"))
+    (SHT4XA
+      (FullPartName "SHT4XA.Normal")
+      (LibraryName
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\LIB\SHT4XA.OLB")
+      (DeviceIndex "0"))
+    (ESP32-C6-MINI-1-N4
+      (FullPartName "ESP32-C6-MINI-1-N4.Normal")
+      (LibraryName
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\LIB\ESP32-C6-MINI-1-N4.OLB")
+      (DeviceIndex "0"))
+    (ABS06-32768KHZ-9-1-T
+      (FullPartName "ABS06-32768KHZ-9-1-T.Normal")
+      (LibraryName
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\LIB\ABS06-32768KHZ-9-1-T.OLB")
+      (DeviceIndex "0")))
+  (GlobalState
+    (FileView
+      (Path "Design Resources")
+      (Path "Design Resources"
+         "C:\Mac\Home\Documents\PapillonLumi\papillon_board\wing_hardware\wing_esp32c6\sch\wing_esp32c6.dsn")
+      (Path "Design Resources" "Library"))
+    (HierarchyView)
+    (Doc
+      (Type "COrCapturePMDoc")
+      (Frame
+        (Placement "44 0 1 -1 -1 -1 -1 0 253 0 568"))
+      (Tab 0))
+    (Doc
+      (Type "COrSchematicDoc")
+      (Frame
+        (Placement "44 0 1 -1 -1 -1 -1 5 1335 28 614")
+        (Scroll "0 26")
+        (Zoom "114")
+        (Occurrence "/"))
+      (Path
+         "C:\MAC\HOME\DOCUMENTS\PAPILLONLUMI\PAPILLON_BOARD\WING_HARDWARE\WING_ESP32C6\SCH\WING_ESP32C6.DSN")
+      (Schematic "SCHEMATIC1")
+      (Page "PAGE1"))))

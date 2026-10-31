@@ -91,6 +91,9 @@ papillon_nest/docs/back/
 **/PCB/3d/
 **/PCB/stepFacetFiles4Map/
 **/Mechanical/
+# Allegro footprint/padstack dump produced by the PCB editor (dra/psm/pad/ssm) -
+# regenerable from the .brd, 7.5 MB of it, and it churns on every export.
+**/export_libraries/
 
 # Cadence/Allegro temporary files and logs.
 *.dwl
@@ -102,6 +105,7 @@ papillon_nest/docs/back/
 *.bak
 *.tag
 *.DBK
+*.mrk
 *.lck
 *lck
 AUTOSAVE.*
@@ -120,3 +124,12 @@ papillon_nest/release/
 # Python bytecode caches
 __pycache__/
 *.pyc
+
+# Solar-term reference stills (docs/PLAN/assets/jieqi_ref/, ~33 MB / 51 JPEGs).
+# DERIVED: 6 frames pulled from each of 7 source videos (IMG_3598..IMG_3604),
+# and the videos are not in this repo either - so committing the frames buys no
+# reproducibility, only 33 MB in every clone and in history forever. Git cannot
+# diff a JPEG. T48 records the source clip IDs and the extraction command, which
+# is what actually makes them recoverable; the frames stay on disk.
+# (Revisit with Git LFS if they ever need to travel with the repo.)
+**/jieqi_ref/
