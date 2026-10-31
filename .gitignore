@@ -109,5 +109,10 @@ signoise.run/
 
 # Local OTA test signing key — TEST KEY only; never ship / never commit the private half
 papillon_nest/scripts/ota_signing_key.pem
+# Any other private half, present or future (e.g. ota_release_key.pem). Public
+# halves (*_pub.pem, ota_signing_pub.pem) are tracked on purpose - a signature
+# cannot be verified without them. Wildcard over names so a newly generated key
+# is covered the moment it appears, not after it has been committed once.
+papillon_nest/scripts/*_key.pem
 # Local release binary archive (build artifacts, kept on disk only)
 papillon_nest/release/
