@@ -135,10 +135,24 @@ typedef struct {
     float    period_ms;
     float    phase;
 
-    /* Output queue */
+    /* Output queue.
+     *
+     * A single-producer / single-consumer ring, and the split of indices is
+     * the whole point: emit_frame() (capture task) writes q_tail and nothing
+     * else, nest_beat_pop() (LVGL task) writes q_head and nothing else, and
+     * the depth is derived as (q_tail - q_head).
+     *
+     * This used to be q_head + q_count, with both sides doing
+     * read-modify-write on q_count from two cores. A lost update there is not
+     * a benign torn read - a count that lands too high makes
+     * nest_beat_configure() refuse for good, and one that underflows past zero
+     * wraps a uint8_t to 255, which does the same thing. Keeping one writer
+     * per index removes the shared RMW entirely without needing a lock, which
+     * matters here: this module is L1 and stays free of FreeRTOS so the host
+     * tests can build it. */
     nest_beat_frame_t queue[NEST_BEAT_QUEUE_DEPTH];
-    uint8_t           q_head;
-    uint8_t           q_count;
+    volatile uint8_t  q_head;
+    volatile uint8_t  q_tail;
     nest_beat_frame_t latest;
     bool              has_latest;
     uint32_t          seq;
@@ -311,6 +325,17 @@ static void spectrum_push_sample(float x)
  */
 static void spectrum_finish_hop(uint32_t samples_in_hop)
 {
+    /* Snapshot the accumulators and clear them before any of the exits below.
+     *
+     * Only the success path used to clear band_sq[], so every early return - a
+     * hop of silence, or one that never filled the window - left the totals in
+     * place for the next hop to keep adding to. In a quiet room that lets the
+     * running sum creep back over the 1e-12 silence threshold, and the frame
+     * then reports a valid spectrum built out of the last real sound it
+     * heard: butterflies change height with nobody in the room. */
+    const double band_sq[3] = { s.band_sq[0], s.band_sq[1], s.band_sq[2] };
+    s.band_sq[0] = s.band_sq[1] = s.band_sq[2] = 0.0;
+
     if (!s.spectrum_valid_cfg || samples_in_hop == 0u) {
         s.spectrum_valid = false;
         return;
@@ -318,12 +343,12 @@ static void spectrum_finish_hop(uint32_t samples_in_hop)
 
     const double inv = 1.0 / (double)samples_in_hop;
     for (int b = 0; b < 3; ++b) {
-        s.band_rms[b] = (float)sqrt(s.band_sq[b] * inv);
+        s.band_rms[b] = (float)sqrt(band_sq[b] * inv);
     }
 
-    const double e_low  = s.band_sq[0];
-    const double e_mid  = s.band_sq[1];
-    const double e_high = s.band_sq[2];
+    const double e_low  = band_sq[0];
+    const double e_mid  = band_sq[1];
+    const double e_high = band_sq[2];
     const double e_sum  = e_low + e_mid + e_high;
 
     /* A hop of digital silence has no spectrum. Reporting shares of 1/3 would
@@ -360,8 +385,7 @@ static void spectrum_finish_hop(uint32_t samples_in_hop)
     s.centroid01       = (float)c01;
     s.spectral_balance = (float)(2.0 * c01 - 1.0);
     s.spectrum_valid   = true;
-
-    s.band_sq[0] = s.band_sq[1] = s.band_sq[2] = 0.0;
+    /* band_sq[] was cleared on the way in; nothing to do here. */
 }
 
 /* -------------------------------------------------------------------------
@@ -593,16 +617,27 @@ static void emit_frame(uint32_t now)
     s.has_latest = true;
     ++s.frames_emitted;
 
-    if (s.q_count == NEST_BEAT_QUEUE_DEPTH) {
-        /* Drop the oldest: a frame the consumer missed by a refresh cycle is
-         * stale, and stalling the capture task to keep it would cost the
-         * freshness that makes a beat visible at all. */
-        s.q_head = (uint8_t)((s.q_head + 1u) % NEST_BEAT_QUEUE_DEPTH);
-        --s.q_count;
+    /* Push, if there is room. On a full ring the new frame is dropped rather
+     * than the old one evicted: evicting means advancing q_head, which is the
+     * consumer's index, and writing it from here is exactly the shared
+     * read-modify-write this ring is shaped to avoid. One dropped hop costs
+     * 16 ms of resolution on a display that refreshes every 80 ms and drains
+     * the whole queue when it does; a corrupted count cost reconfiguration
+     * for the rest of the session. s.latest is still updated above, so the
+     * newest frame is never actually lost to a poller. */
+    /* Full is "the difference has reached DEPTH", not the more common
+     * "(tail + 1) % DEPTH == head". That idiom is the usual way to tell full
+     * from empty without a counter, but it holds one slot back, so a ring
+     * declared as DEPTH only ever holds DEPTH-1 - which the host test asserts
+     * against. Keeping the difference as the count fills all DEPTH slots and
+     * keeps the one-writer-per-index property that makes this safe at all: the
+     * indices run freely (they wrap on their own at 256) and the slot is the
+     * index modulo the depth. */
+    if ((uint8_t)(s.q_tail - s.q_head) == NEST_BEAT_QUEUE_DEPTH) {
+        return;
     }
-    const uint8_t tail = (uint8_t)((s.q_head + s.q_count) % NEST_BEAT_QUEUE_DEPTH);
-    s.queue[tail] = frame;
-    ++s.q_count;
+    s.queue[s.q_tail % NEST_BEAT_QUEUE_DEPTH] = frame;
+    s.q_tail = (uint8_t)(s.q_tail + 1u);
 }
 
 /* -------------------------------------------------------------------------
@@ -645,7 +680,7 @@ static void clear_pipeline(void)
     s.period_ms       = 0.0f;
     s.phase           = 0.0f;
     s.q_head          = 0;
-    s.q_count         = 0;
+    s.q_tail          = 0;
     s.has_latest      = false;
     s.seq             = 0;
     s.frames_emitted  = 0;
@@ -669,7 +704,7 @@ bool nest_beat_configure(uint32_t sample_rate_hz, uint16_t channels)
     /* Refuse rather than reinterpret: a sample rate change makes every queued
      * frame's timestamp_ms wrong, and a consumer holding those frames would
      * silently see a jump in the beat. */
-    if (s.configured && s.q_count > 0u) {
+    if (s.configured && nest_beat_pending() > 0u) {
         return false;
     }
 
@@ -722,12 +757,16 @@ void nest_beat_reset(void)
 
 bool nest_beat_pop(nest_beat_frame_t *out)
 {
-    if (out == NULL || s.q_count == 0u) {
+    if (out == NULL) {
         return false;
     }
-    *out = s.queue[s.q_head];
-    s.q_head = (uint8_t)((s.q_head + 1u) % NEST_BEAT_QUEUE_DEPTH);
-    --s.q_count;
+    /* Only this function advances q_head and only emit_frame() advances
+     * q_tail, so comparing them is safe from both cores. */
+    if (s.q_head == s.q_tail) {
+        return false;
+    }
+    *out = s.queue[s.q_head % NEST_BEAT_QUEUE_DEPTH];
+    s.q_head = (uint8_t)(s.q_head + 1u);
     return true;
 }
 
@@ -742,7 +781,10 @@ bool nest_beat_latest(nest_beat_frame_t *out)
 
 size_t nest_beat_pending(void)
 {
-    return s.q_count;
+    /* Derived, never stored: a stored count would be written by both sides.
+     * The indices run freely and wrap at 256, and the difference can never
+     * exceed DEPTH, so the subtraction gives the occupancy directly. */
+    return (size_t)(uint8_t)(s.q_tail - s.q_head);
 }
 
 bool nest_beat_stats(nest_beat_stats_t *out)
