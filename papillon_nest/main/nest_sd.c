@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -76,6 +77,21 @@ static bool has_audio_extension(const char *name)
     return strcmp(ext, "mp3") == 0 || strcmp(ext, "wav") == 0;
 }
 
+static bool is_appledouble_file(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return false;
+    }
+
+    uint8_t magic[4] = {0};
+    const size_t got = fread(magic, 1, sizeof(magic), file);
+    fclose(file);
+    return got == sizeof(magic) &&
+           magic[0] == 0x00 && magic[1] == 0x05 &&
+           magic[2] == 0x16 && magic[3] == 0x07;
+}
+
 /* FATFS without LFN yields 8.3 short names; with LFN enabled anything goes.
  * Keep names trimmed to NEST_SD_NAME_LEN-1 chars for the UI. */
 static void copy_trimmed(char *dst, size_t dst_len, const char *src)
@@ -122,6 +138,10 @@ static void scan_root(void)
         } else {
             continue; /* not a regular file */
         }
+        if (is_appledouble_file(full_path)) {
+            ESP_LOGW(TAG, "skipping AppleDouble sidecar: %s", full_path);
+            continue;
+        }
 
         /* Display name: strip extension, replace '_' with ' '. */
         size_t name_len = strlen(ent->d_name);
@@ -137,6 +157,25 @@ static void scan_root(void)
         track->name[base_len] = '\0';
 
         copy_trimmed(track->path, sizeof(track->path), full_path);
+
+        /* T49 diag (temporary): expose each entry's size and leading bytes.
+         * A macOS AppleDouble sidecar (magic 00 05 16 07, a few hundred bytes)
+         * and a real RIFF/WAVE whose 'data' chunk sits past the 64-byte parse
+         * window both make play_wav bail in milliseconds, but need different
+         * fixes. Seeing the raw bytes settles which one it is. */
+        {
+            FILE *df = fopen(full_path, "rb");
+            uint8_t head[8] = {0};
+            size_t hn = 0;
+            if (df) {
+                hn = fread(head, 1, sizeof(head), df);
+                fclose(df);
+            }
+            ESP_LOGI(TAG, "track[%u] size=%u head_len=%u bytes=%02x%02x%02x%02x%02x%02x%02x%02x %s",
+                     (unsigned)s_sd.count, (unsigned)track->size, (unsigned)hn,
+                     head[0], head[1], head[2], head[3],
+                     head[4], head[5], head[6], head[7], full_path);
+        }
         s_sd.count++;
     }
     closedir(dir);
