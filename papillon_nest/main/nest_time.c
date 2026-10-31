@@ -111,7 +111,13 @@ esp_err_t nest_time_init(void)
         ESP_LOGW(TAG, "register IP handler failed: %s (SNTP will not start)", esp_err_to_name(ret));
     }
 #endif
-    return rtc_ret == ESP_OK ? ESP_OK : ESP_OK;
+    /* The RTC is optional: a board without one - or one that has simply never
+     * been set - still gets network time, so a failure here is not a failure
+     * of nest_time_init(). Written as a plain ESP_OK because this line used to
+     * read `rtc_ret == ESP_OK ? ESP_OK : ESP_OK`, which returns ESP_OK either
+     * way and so hid the RTC result from every caller. Callers that need to
+     * know whether there is a usable RTC ask nest_time_has_rtc(). */
+    return ESP_OK;
 }
 
 bool nest_time_is_synced(void)

@@ -116,7 +116,18 @@ nest_device_t *nest_device_store_upsert(const nest_device_addr_t *addr, const ch
         return NULL;
     }
 
-    if (name && name[0]) {
+    /* Only rewrite the name when it actually changed.
+     *
+     * This is the one field a reader can tear on: it is up to 20-odd bytes
+     * written by the BLE host task on every scan report while the LVGL task
+     * reads the same buffer to draw it, so an unconditional snprintf here
+     * leaves a window in which a redraw can copy half of the old name and half
+     * of the new one - the "device name occasionally shows garbage" symptom.
+     * The store has no read-side lock (callers get a pointer and read fields
+     * directly), so the fix that fits the shape of this module is to stop
+     * writing when there is nothing to change: a scan that reports the name it
+     * already reported now writes nothing at all. */
+    if (name && name[0] && strncmp(device->name, name, sizeof(device->name)) != 0) {
         snprintf(device->name, sizeof(device->name), "%s", name);
     } else if (device->name[0] == '\0') {
         char suffix[sizeof(device->mac_suffix)];

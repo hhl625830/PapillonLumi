@@ -1135,8 +1135,15 @@ static void hub_tilt_timer_cb(lv_timer_t *timer)
         s_hub_tx_last = s_hub_tx;
         s_hub_ty_last = s_hub_ty;
     }
-    /* 颜色：每 ~2.2s 随机挑一色，向目标缓动 ~1/8；仅量化色变化才写样式。 */
-    if (now >= s_hub_col_next_ms) {
+    /* 颜色：每 ~2.2s 随机挑一色，向目标缓动 ~1/8；仅量化色变化才写样式。
+     *
+     * lv_tick_elaps() rather than `now >= s_hub_col_next_ms`: lv_tick_get()
+     * wraps every ~49.7 days, and an absolute comparison against a deadline
+     * that wrapped to a small value is false for the following ~49.7 days too,
+     * so on a terminal that is never switched off the hub would settle on one
+     * colour and stay there. Same pattern nest_music.c uses for its press
+     * timing. */
+    if (lv_tick_elaps(s_hub_col_next_ms) >= 2200) {
         s_hub_col_next_ms = now + 2200;
         s_hub_col_tgt = s_hub_palette[((now >> 4) ^ (now >> 9)) % 12];
     }
