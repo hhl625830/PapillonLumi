@@ -459,6 +459,10 @@ static bool play_mp3(FILE *f, size_t index)
         if (nest_audio_source_write(NEST_AUDIO_SOURCE_SD, pcm, samples / 2) != ESP_OK) {
             ESP_LOGW(TAG, "audio write failed, stopping track");
             advance = false;
+            /* Same reasoning as the WAV path: without this the loop replays the
+             * track it just failed to write. */
+            set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+            clear_music_energy();
             goto out;
         }
         set_music_energy(pcm_rms_energy_u8(pcm, samples));
@@ -777,6 +781,15 @@ static bool play_wav(FILE *f, size_t index)
         if (nest_audio_source_write(NEST_AUDIO_SOURCE_SD, pcm, samples / 2) != ESP_OK) {
             ESP_LOGE(TAG, "source_write failed - stopping track");
             advance = false;
+            /* The state has to move too. Leaving it PLAYING made player_task
+             * fall straight through to the play below and start the same track
+             * again - with the path already gone, every attempt failed the same
+             * way, so it replayed in a tight loop. That is what "leaving MUSIC
+             * does not stop the music" looked like on the bench, and it is why
+             * RHYTHM's handover window kept timing out: nothing ever reached
+             * IDLE for it to wait on. */
+            set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+            clear_music_energy();
             goto out;
         }
         set_music_energy(pcm_rms_energy_u8(pcm, samples));
@@ -874,6 +887,13 @@ static void player_task(void *arg)
         }
         s_player.want_index = index;
 
+        /* DIAG (2026-10-31, removable): reaching the play below while parked
+         * means something restarted playback that was never asked for. Print
+         * how we got here so the next capture can name it instead of guessing. */
+        ESP_LOGW(TAG, "DIAG entering play: state=%d index=%u want=%u pending=%d",
+                 (int)s_player.state, (unsigned)index, (unsigned)s_player.want_index,
+                 (int)cmd_pending());
+
         const char *path = nest_sd_track_path(index);
         ESP_LOGI(TAG, "play [%u] %s", (unsigned)index, path);
 
@@ -938,6 +958,21 @@ static void player_task(void *arg)
                 ESP_LOGI(TAG, "track %u finished (last in list); stopping", (unsigned)index);
                 set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
             }
+        } else if (s_player.want_index == index &&
+                   s_player.state == NEST_PLAYER_STATE_PLAYING) {
+            /* Safety net for every exit that is neither "roll to the next
+             * track" nor "a different track was asked for". STOP and the track
+             * switches leave want_index pointing somewhere else or the state
+             * already parked, so landing here means the track ended on its own:
+             * a write failure, a truncated file, a source that went away.
+             *
+             * Those used to leave the state PLAYING, and this loop - which only
+             * parks on IDLE - immediately started the same track again. Parking
+             * here is what makes "leaving MUSIC stops the music" hold even when
+             * the exit is one we have not enumerated yet. */
+            ESP_LOGW(TAG, "track %u ended without a request; parking", (unsigned)index);
+            set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+            clear_music_energy();
         }
         /* Command-driven exits already updated state and want_index. */
     }
