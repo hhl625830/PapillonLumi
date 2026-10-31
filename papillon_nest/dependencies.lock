@@ -1,4 +1,22 @@
 dependencies:
+  espressif/esp_audio_effects:
+    component_hash: a7f3625a9a49849afe5c98a9469da58ec3176c8901c908086cb4d8d7886e54e1
+    dependencies:
+    - name: espressif/gmf_fft
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.1
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.4.3
+  espressif/gmf_fft:
+    component_hash: de42f5953b90989ca6588bacd69b0908c7265f4f1eaea8b1d3f163e705661bd4
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.1.0
   idf:
     source:
       type: idf
@@ -11,8 +29,9 @@ dependencies:
       type: service
     version: 9.2.2
 direct_dependencies:
+- espressif/esp_audio_effects
 - idf
 - lvgl/lvgl
-manifest_hash: 3a09a185e4fe91fed36a3325e1016e6f23d7dffe4a2bbb82af541ca12480b578
+manifest_hash: 7bb7f2d7e82428e9bbd1d474ed8bed30ef18ef0696cc8d0c4819cc94e301be32
 target: esp32s3
 version: 3.0.0

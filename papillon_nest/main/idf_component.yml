@@ -3,3 +3,7 @@ dependencies:
     version: ">=5.0"
   lvgl/lvgl:
     version: "9.2.2"
+  # 播放链音效后处理（T49 评估）。锁死到已完成二进制级取证的版本，
+  # 避免"测的分支 != 上线分支"；通过门禁后再决定是否放宽。
+  espressif/esp_audio_effects:
+    version: "==1.4.3"

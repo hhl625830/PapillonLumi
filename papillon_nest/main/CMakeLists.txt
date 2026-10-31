@@ -51,6 +51,10 @@ idf_component_register(
         "nest_music_profile.c"
         "nest_papillon_protocol.c"
         "nest_player.c"
+        # T49. L2 playback-chain audio effects wrapper over espressif/
+        # esp_audio_effects. Fade-in/out only in this revision; EQ/ALC stay
+        # bypassed. In-place over the existing PCM buffer, no extra buffer.
+        "nest_playback_fx.c"
         "nest_rtc.c"
         "nest_sd.c"
         "nest_time.c"
@@ -157,6 +161,8 @@ idf_component_register(
         fatfs
         heap
         libhelix_mp3
+        # T49: playback effects (managed component, pulls gmf_fft transitively).
+        espressif__esp_audio_effects
         lvgl
         lwip
         nvs_flash

@@ -23,6 +23,7 @@
 #include "mp3dec.h"
 #include "nest_audio_source.h"
 #include "nest_music_profile.h"
+#include "nest_playback_fx.h"
 #include "nest_sd.h"
 
 static const char *TAG = "nest_player";
@@ -34,6 +35,8 @@ static const char *TAG = "nest_player";
 #define NEST_PLAYER_MUSIC_SYNC_PRIO 3
 #define NEST_PLAYER_MUSIC_SYNC_CORE 0
 #define NEST_PLAYER_MUSIC_SYNC_PERIOD_MS 80
+#define NEST_PLAYER_SOURCE_WAIT_MS 500
+#define NEST_PLAYER_SOURCE_POLL_MS 10
 
 #define NEST_PLAYER_INPUT_SIZE (16 * 1024)
 #define NEST_PLAYER_PCM_SAMPLES (MAX_NGRAN * MAX_NSAMP * MAX_NCHAN) /* 2304 */
@@ -98,10 +101,32 @@ static void set_state(nest_player_state_t state, size_t current, uint32_t pos_s,
     portEXIT_CRITICAL(&s_state_lock);
 }
 
+/* Peak-hold, not "latest sample".
+ *
+ * A decoded WAV block is only ~7 ms at 48 kHz, but the visualiser consumes the
+ * energy at 20 Hz (50 ms). Publishing the newest block therefore aliases: a
+ * kick drum that lands between two reads is simply never seen, which is most
+ * of why the ring looked dead. Hold the running maximum and release it over
+ * ~4 blocks (~30 ms) so a transient cannot slip between two UI frames.
+ *
+ * Instant attack, decaying release - the same envelope a real VU meter uses.
+ * Both consumers (MUSIC ring and the butterfly sync) benefit: neither misses
+ * a beat any more. */
 static void set_music_energy(uint8_t energy)
 {
     portENTER_CRITICAL(&s_state_lock);
-    s_music_energy = energy;
+    uint8_t hold = s_music_energy;
+    if (energy >= hold) {
+        hold = energy;
+    } else {
+        /* `hold - (hold >> 2)` stalls forever once hold drops below 4: 3 >> 2
+         * is 0, so the value sticks at 3 and silence never reaches zero - it
+         * just parks on a permanent 1 % residue. Take at least 1 per step. */
+        const uint8_t step = (hold >= 4) ? (uint8_t)(hold >> 2) : 1u;
+        const uint8_t decayed = hold - step;
+        hold = (energy > decayed) ? energy : decayed;
+    }
+    s_music_energy = hold;
     portEXIT_CRITICAL(&s_state_lock);
 }
 
@@ -155,6 +180,35 @@ static size_t track_count(void)
     return nest_sd_track_count();
 }
 
+static bool ensure_sd_source(void)
+{
+    if (nest_audio_source_is_granted(NEST_AUDIO_SOURCE_SD)) {
+        return true;
+    }
+
+    esp_err_t ret = nest_audio_source_request(NEST_AUDIO_SOURCE_SD);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "SD source request failed: %s", esp_err_to_name(ret));
+        return false;
+    }
+
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(NEST_PLAYER_SOURCE_WAIT_MS);
+    while (!nest_audio_source_is_granted(NEST_AUDIO_SOURCE_SD)) {
+        if ((int32_t)(deadline - xTaskGetTickCount()) <= 0) {
+            ESP_LOGW(TAG, "SD source grant timed out (owner=%s)",
+                     nest_audio_source_name(nest_audio_source_current()));
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(NEST_PLAYER_SOURCE_POLL_MS));
+    }
+    return true;
+}
+
+/* Exact length for a WAV, read from its own header. Defined next to the
+ * parser because it needs wav_info_t; forward-declared here so the estimate
+ * below can use it for the WAV case. */
+static uint32_t wav_duration_s(const char *path);
+
 /* Duration estimate: file size * 8 / bitrate, refined once MP3 frames parse. */
 static uint32_t estimate_duration_s(size_t index)
 {
@@ -165,8 +219,13 @@ static uint32_t estimate_duration_s(size_t index)
     const char *path = nest_sd_track_path(index);
     const char *dot = strrchr(path, '.');
     if (dot && strcasecmp(dot, ".wav") == 0) {
-        /* 16-bit stereo PCM ~ size/176400, mono ~ size/88200; unknown -> 0 */
-        return 0;
+        /* ROOT CAUSE FIX (2026-10-31): this used to `return 0` for every WAV.
+         * The UI then clamped 0 to 1 (`if (dur_s == 0) dur_s = 1;`) and showed
+         * a total of 0:01 with a progress bar pinned at full from the first
+         * second - the "duration and progress are wrong" report. WAV PCM has no
+         * bitrate field to guess from, but its header does carry everything
+         * needed to divide the data payload by the byte rate exactly. */
+        return wav_duration_s(path);
     }
     /* Assume a 192kbps average; replaced by the real frame bitrate later. */
     return size * 8 / 192000;
@@ -190,6 +249,9 @@ static bool play_mp3(FILE *f, size_t index)
     int16_t *pcm = heap_caps_malloc(NEST_PLAYER_PCM_SAMPLES * sizeof(int16_t), MALLOC_CAP_INTERNAL);
     bool advance = true;
     bool audio_on = false;
+    bool stopping = false;      /* T49: a stop/track switch is ramping out */
+    size_t fadeout_left = 0;    /* stereo frames still to write in the ramp */
+    int stopping_iters = 0;     /* bound the fade-out tail on a bad stream */
     uint32_t out_rate = 0;
     uint64_t frames_played = 0;
     uint32_t cur_rate = 0;
@@ -208,26 +270,41 @@ static bool play_mp3(FILE *f, size_t index)
     size_t bytes_left = fill;
 
     while (true) {
+        /* T49: bound the fade-out tail so a corrupt/exhausted stream cannot be
+         * scanned all the way to EOF before we close the channel. */
+        if (stopping && ++stopping_iters > 8) {
+            break;
+        }
         /* Serve pending commands between frames (~26ms cadence). */
         player_msg_t msg;
-        if (pop_cmd(&msg, 0)) {
+        if (!stopping && pop_cmd(&msg, 0)) {
             switch (msg.cmd) {
             case NEST_PLAYER_CMD_STOP:
                 set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
                 advance = false;
-                goto out;
+                /* T49: ramp the tail out on real decoded PCM before closing,
+                 * so the PA/DAC switch-off does not step on a live sample. */
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_PLAY_INDEX:
                 s_player.want_index = msg.index;
                 advance = false;
-                goto out;
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_NEXT:
                 s_player.want_index = (index + 1) % track_count();
                 advance = false;
-                goto out;
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_PREV:
                 s_player.want_index = (index == 0) ? track_count() - 1 : index - 1;
                 advance = false;
-                goto out;
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_TOGGLE: {
                 /* Pause: park the audio path and block for the next command. */
                 uint32_t pos = out_rate ? (uint32_t)(frames_played / out_rate) : 0;
@@ -285,6 +362,9 @@ static bool play_mp3(FILE *f, size_t index)
             continue; /* refill on the next pass */
         }
         if (err) {
+            if (stopping) {
+                break;
+            }
             ESP_LOGD(TAG, "MP3Decode err=%d, skipping", err);
             if (bytes_left > 0) {
                 read_ptr++;
@@ -307,6 +387,8 @@ static bool play_mp3(FILE *f, size_t index)
                 goto out;
             }
             audio_on = true;
+            /* T49: fade in from silence on every (re)open, incl. resume. */
+            nest_playback_fx_begin(out_rate);
         }
         if (info.bitrate > 0 && cur_rate != (uint32_t)info.bitrate) {
             cur_rate = (uint32_t)info.bitrate;
@@ -324,6 +406,9 @@ static bool play_mp3(FILE *f, size_t index)
             samples *= 2;
         }
 
+        /* T49: effects run in place before the ownership-checked write.
+         * Normal playback: fade-in then pass-through. Stopping: fade-out. */
+        nest_playback_fx_process(pcm, samples / 2);
         if (nest_audio_source_write(NEST_AUDIO_SOURCE_SD, pcm, samples / 2) != ESP_OK) {
             ESP_LOGW(TAG, "audio write failed, stopping track");
             advance = false;
@@ -333,9 +418,20 @@ static bool play_mp3(FILE *f, size_t index)
         frames_played += samples / 2;
         set_state(NEST_PLAYER_STATE_PLAYING, index, (uint32_t)(frames_played / out_rate),
                   s_player.dur_s);
+
+        if (stopping) {
+            /* Keep decoding/writing real PCM until the ramp budget is spent,
+             * then drop to out and close. */
+            size_t wrote = samples / 2;
+            if (wrote >= fadeout_left) {
+                goto out;
+            }
+            fadeout_left -= wrote;
+        }
     }
 
 out:
+    nest_playback_fx_end();
     if (audio_on) {
         (void)nest_audio_source_close(NEST_AUDIO_SOURCE_SD);
     }
@@ -352,105 +448,199 @@ out:
 typedef struct {
     uint32_t sample_rate;
     uint16_t channels;
+    uint16_t bits_per_sample;
+    uint16_t block_align;
+    uint32_t data_offset;
     uint32_t data_bytes;
 } wav_info_t;
 
 static bool wav_parse_header(FILE *f, wav_info_t *info)
 {
-    uint8_t hdr[64];
-    size_t got = fread(hdr, 1, sizeof(hdr), f);
-    if (got < 44) {
-        return false;
-    }
-    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+    uint8_t riff[12];
+    uint8_t header[8];
+    uint8_t fmt[16];
+    bool have_fmt = false;
+    bool have_data = false;
+
+    memset(info, 0, sizeof(*info));
+    if (fread(riff, 1, sizeof(riff), f) != sizeof(riff) ||
+        memcmp(riff, "RIFF", 4) != 0 || memcmp(riff + 8, "WAVE", 4) != 0) {
+        ESP_LOGW(TAG, "wav reject: not RIFF/WAVE");
         return false;
     }
 
-    /* Walk chunks to find fmt + data. */
-    size_t pos = 12;
-    bool have_fmt = false;
-    uint16_t audio_fmt = 0, bits = 0;
-    while (pos + 8 <= got) {
-        uint32_t chunk = hdr[pos] | (hdr[pos + 1] << 8) | ((uint32_t)hdr[pos + 2] << 16) |
-                         ((uint32_t)hdr[pos + 3] << 24);
-        uint32_t size = hdr[pos + 4] | (hdr[pos + 5] << 8) | ((uint32_t)hdr[pos + 6] << 16) |
-                        ((uint32_t)hdr[pos + 7] << 24);
-        if (chunk == 0x20746D66) { /* "fmt " */
-            if (pos + 8 + 16 > got) {
+    while (fread(header, 1, sizeof(header), f) == sizeof(header)) {
+        const uint32_t chunk =
+            (uint32_t)header[0] | ((uint32_t)header[1] << 8) |
+            ((uint32_t)header[2] << 16) | ((uint32_t)header[3] << 24);
+        const uint32_t size =
+            (uint32_t)header[4] | ((uint32_t)header[5] << 8) |
+            ((uint32_t)header[6] << 16) | ((uint32_t)header[7] << 24);
+        const long payload = ftell(f);
+        if (payload < 0) {
+            return false;
+        }
+
+        if (chunk == 0x20746D66 && size >= sizeof(fmt)) { /* "fmt " */
+            if (fread(fmt, 1, sizeof(fmt), f) != sizeof(fmt)) {
                 return false;
             }
-            const uint8_t *b = hdr + pos + 8;
-            audio_fmt = b[0] | (b[1] << 8);
-            info->channels = (uint16_t)(b[2] | (b[3] << 8));
-            info->sample_rate = b[4] | (b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
-            bits = b[14] | (b[15] << 8);
+            const uint16_t audio_fmt = (uint16_t)(fmt[0] | (fmt[1] << 8));
+            info->channels = (uint16_t)(fmt[2] | (fmt[3] << 8));
+            info->sample_rate = (uint32_t)fmt[4] | ((uint32_t)fmt[5] << 8) |
+                                ((uint32_t)fmt[6] << 16) | ((uint32_t)fmt[7] << 24);
+            info->block_align = (uint16_t)(fmt[12] | (fmt[13] << 8));
+            info->bits_per_sample = (uint16_t)(fmt[14] | (fmt[15] << 8));
+            if (audio_fmt != 1) {
+                ESP_LOGW(TAG, "unsupported WAV encoding: fmt=%u", (unsigned)audio_fmt);
+                return false;
+            }
             have_fmt = true;
-            if (chunk == 0x61746164) {
-                break;
+            if (size > sizeof(fmt) &&
+                fseek(f, (long)(size - sizeof(fmt)), SEEK_CUR) != 0) {
+                return false;
             }
         } else if (chunk == 0x61746164) { /* "data" */
+            info->data_offset = (uint32_t)payload;
             info->data_bytes = size;
+            have_data = true;
             break;
+        } else if (fseek(f, (long)size, SEEK_CUR) != 0) {
+            return false;
         }
-        pos += 8 + size + (size & 1);
+        if (size & 1U) {
+            if (fseek(f, 1, SEEK_CUR) != 0) {
+                return false;
+            }
+        }
     }
-    if (!have_fmt || info->data_bytes == 0) {
+    if (!have_fmt || !have_data || info->data_bytes == 0) {
+        ESP_LOGW(TAG, "wav reject: fmt=%d data=%d bytes=%u", (int)have_fmt, (int)have_data,
+                 (unsigned)info->data_bytes);
         return false;
     }
-    if (audio_fmt != 1 || bits != 16 || (info->channels != 1 && info->channels != 2)) {
-        ESP_LOGW(TAG, "unsupported WAV: fmt=%u bits=%u ch=%u (need PCM16 mono/stereo)", audio_fmt,
-                 bits, info->channels);
+    if ((info->bits_per_sample != 16 && info->bits_per_sample != 24) ||
+        (info->channels != 1 && info->channels != 2) ||
+        info->block_align != (uint16_t)(info->channels * info->bits_per_sample / 8)) {
+        ESP_LOGW(TAG, "unsupported WAV: bits=%u ch=%u align=%u",
+                 (unsigned)info->bits_per_sample, (unsigned)info->channels,
+                 (unsigned)info->block_align);
         return false;
     }
     if (info->sample_rate < 8000 || info->sample_rate > 96000) {
+        ESP_LOGW(TAG, "wav reject: sample_rate=%u out of [8000,96000]", (unsigned)info->sample_rate);
         return false;
     }
-    /* Seek to the start of the data payload. */
-    if (fseek(f, (long)(pos + 8), SEEK_SET) != 0) {
+    if (fseek(f, (long)info->data_offset, SEEK_SET) != 0) {
         return false;
     }
     return true;
+}
+
+/* Exact WAV length: data payload / (sample_rate * channels * bytes-per-sample).
+ * Opens the file itself so it can be called from the estimate path, where the
+ * playback handle does not exist yet; the cost is one extra fopen per track
+ * change, which is noise next to a track that runs for minutes. */
+static uint32_t wav_duration_s(const char *path)
+{
+    if (!path) {
+        return 0;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return 0;
+    }
+    wav_info_t info;
+    uint32_t seconds = 0;
+    if (wav_parse_header(f, &info)) {
+        const uint32_t bytes_per_second =
+            (uint32_t)info.sample_rate * info.channels * (info.bits_per_sample / 8U);
+        if (bytes_per_second != 0) {
+            seconds = info.data_bytes / bytes_per_second;
+        }
+    }
+    fclose(f);
+    return seconds;
 }
 
 static bool play_wav(FILE *f, size_t index)
 {
     wav_info_t info = {0};
     if (!wav_parse_header(f, &info)) {
+        long end = 0;
+        if (fseek(f, 0, SEEK_END) == 0) {
+            end = ftell(f);
+        }
+        ESP_LOGW(TAG, "wav parse failed (file %ld bytes); skipping", end);
         return true; /* skip broken file, advance */
     }
 
-    int16_t *pcm = heap_caps_malloc(NEST_PLAYER_WAV_PCM_SAMPLES * sizeof(int16_t), MALLOC_CAP_INTERNAL);
-    if (!pcm) {
+    /* ROOT CAUSE FIX (2026-10-31): these two buffers used to come from
+     * MALLOC_CAP_INTERNAL. Together they are 8192 + 2048 = 10240 B, and this
+     * board only has ~10695 B of DMA-capable internal RAM free at playback
+     * start - so after they were taken, i2s_alloc_dma_desc() could not find the
+     * 4 x 240 x 4 = 3840 B it needs, i2s_std_set_slot() failed, and playback
+     * never started: every track was skipped in milliseconds with no sound.
+     *
+     * Neither buffer is touched by DMA. i2s_channel_write() copies into the
+     * driver's own DMA descriptors, so the staging buffers only have to be
+     * readable by the CPU. PSRAM (8 MB here) is the correct home for them, and
+     * it leaves the scarce internal DMA pool for the thing that actually needs
+     * it. The MP3 path already does this for its input buffer. */
+    int16_t *pcm = heap_caps_malloc(NEST_PLAYER_WAV_PCM_SAMPLES * sizeof(int16_t),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *raw = heap_caps_malloc(NEST_PLAYER_WAV_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pcm || !raw) {
+        heap_caps_free(raw);
+        heap_caps_free(pcm);
         return true;
     }
 
     if (nest_audio_source_open(NEST_AUDIO_SOURCE_SD, info.sample_rate) != ESP_OK) {
+        ESP_LOGE(TAG, "source_open FAILED (owner=%s) - playback cannot start",
+                 nest_audio_source_name(nest_audio_source_current()));
         heap_caps_free(pcm);
         return false;
     }
+    ESP_LOGI(TAG, "PROBE: source_open OK @ %uHz, granted=%d", (unsigned)info.sample_rate,
+             (int)nest_audio_source_is_granted(NEST_AUDIO_SOURCE_SD));
+    /* T49: fade in from silence on open. */
+    nest_playback_fx_begin(info.sample_rate);
 
     uint64_t frames_played = 0;
     bool advance = true;
+    bool stopping = false;      /* T49: a stop/track switch is ramping out */
+    size_t fadeout_left = 0;    /* stereo frames still to write in the ramp */
     while (info.data_bytes > 0) {
         player_msg_t msg;
-        if (pop_cmd(&msg, 0)) {
+        if (!stopping && pop_cmd(&msg, 0)) {
             switch (msg.cmd) {
             case NEST_PLAYER_CMD_STOP:
                 set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
                 advance = false;
-                goto out;
+                /* T49: ramp the tail out on real decoded PCM before closing,
+                 * so the PA/DAC switch-off does not step on a live sample. */
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_PLAY_INDEX:
                 s_player.want_index = msg.index;
                 advance = false;
-                goto out;
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_NEXT:
                 s_player.want_index = (index + 1) % track_count();
                 advance = false;
-                goto out;
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_PREV:
                 s_player.want_index = (index == 0) ? track_count() - 1 : index - 1;
                 advance = false;
-                goto out;
+                stopping = true;
+                fadeout_left = nest_playback_fx_begin_fadeout();
+                break;
             case NEST_PLAYER_CMD_TOGGLE: {
                 set_state(NEST_PLAYER_STATE_PAUSED, index,
                           (uint32_t)(frames_played / info.sample_rate), s_player.dur_s);
@@ -465,6 +655,8 @@ static bool play_wav(FILE *f, size_t index)
                 }
                 /* Resume with the same track. */
                 (void)nest_audio_source_open(NEST_AUDIO_SOURCE_SD, info.sample_rate);
+                /* T49: re-arm fade-in after the pause/reopen. */
+                nest_playback_fx_begin(info.sample_rate);
                 set_state(NEST_PLAYER_STATE_PLAYING, index,
                           (uint32_t)(frames_played / info.sample_rate), s_player.dur_s);
                 break;
@@ -474,14 +666,33 @@ static bool play_wav(FILE *f, size_t index)
             }
         }
 
-        size_t want = info.data_bytes < NEST_PLAYER_WAV_CHUNK ? info.data_bytes : NEST_PLAYER_WAV_CHUNK;
-        size_t got = fread(pcm, 1, want, f);
+        size_t frame_bytes = info.block_align;
+        size_t max_input = (NEST_PLAYER_WAV_CHUNK / frame_bytes) * frame_bytes;
+        size_t want = info.data_bytes < max_input ? info.data_bytes : max_input;
+        size_t got = fread(raw, 1, want, f);
         if (got == 0) {
             break;
         }
+        got -= got % frame_bytes;
         info.data_bytes -= got;
 
-        size_t samples = got / sizeof(int16_t);
+        size_t frames = got / frame_bytes;
+        size_t samples = frames * info.channels;
+        if (info.bits_per_sample == 16) {
+            for (size_t i = 0; i < samples; ++i) {
+                pcm[i] = (int16_t)((uint16_t)raw[2 * i] | ((uint16_t)raw[2 * i + 1] << 8));
+            }
+        } else {
+            for (size_t i = 0; i < samples; ++i) {
+                const size_t p = i * 3;
+                int32_t sample = (int32_t)raw[p] | ((int32_t)raw[p + 1] << 8) |
+                                 ((int32_t)raw[p + 2] << 16);
+                if (sample & 0x00800000) {
+                    sample |= ~0x00FFFFFF;
+                }
+                pcm[i] = (int16_t)(sample >> 8);
+            }
+        }
         if (info.channels == 1) {
             /* Defensive guard against a heap overflow: the in-place mono
              * expansion writes 2*samples 16-bit values, so it needs at least
@@ -497,11 +708,13 @@ static bool play_wav(FILE *f, size_t index)
                 pcm[2 * i - 2] = pcm[i - 1];
             }
             samples *= 2;
-        } else {
-            samples -= samples % 2;
         }
 
+        /* T49: effects run in place before the ownership-checked write.
+         * Normal playback: fade-in then pass-through. Stopping: fade-out. */
+        nest_playback_fx_process(pcm, samples / 2);
         if (nest_audio_source_write(NEST_AUDIO_SOURCE_SD, pcm, samples / 2) != ESP_OK) {
+            ESP_LOGE(TAG, "source_write failed - stopping track");
             advance = false;
             goto out;
         }
@@ -509,10 +722,20 @@ static bool play_wav(FILE *f, size_t index)
         frames_played += samples / 2;
         set_state(NEST_PLAYER_STATE_PLAYING, index,
                   (uint32_t)(frames_played / info.sample_rate), s_player.dur_s);
+
+        if (stopping) {
+            size_t wrote = samples / 2;
+            if (wrote >= fadeout_left) {
+                goto out;
+            }
+            fadeout_left -= wrote;
+        }
     }
 
 out:
+    nest_playback_fx_end();
     (void)nest_audio_source_close(NEST_AUDIO_SOURCE_SD);
+    heap_caps_free(raw);
     heap_caps_free(pcm);
     return advance;
 }
@@ -573,6 +796,11 @@ static void player_task(void *arg)
         const uint8_t dead_limit = track_count() < (size_t)NEST_PLAYER_DEAD_TRACK_MAX
                                        ? (uint8_t)track_count()
                                        : (uint8_t)NEST_PLAYER_DEAD_TRACK_MAX;
+
+        if (!ensure_sd_source()) {
+            set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+            continue;
+        }
 
         FILE *f = fopen(path, "rb");
         if (!f) {
