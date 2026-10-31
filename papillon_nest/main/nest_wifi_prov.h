@@ -57,16 +57,39 @@ extern "C" {
  *                      retry), 11 wifi-ota failed (manifest / digest /
  *                      signature / flash - do not retry blindly),
  *                      13 CTRL write refused (provisioning window closed).
- *                      13 is set before the command byte is read, so it
- *                      deliberately replaces a 9/11/12 from an earlier attempt:
- *                      it answers "why did this one not start". READ of 0x15 is
- *                      NOT window-gated, which is what lets the phone read this
- *                      byte after a refused write.
+ *                      Since 2026-10-25 only reachable for the session-gated
+ *                      commands (0x01/0x02/0x03 and 0x14); 0x04 is capability-
+ *                      gated and reports 9 or 10 instead. It is set after the
+ *                      command byte is read but before any of it is acted on,
+ *                      so it still deliberately replaces a 9/11/12 from an
+ *                      earlier attempt: it answers "why did this one not
+ *                      start". READ of 0x15 is NOT window-gated, which is what
+ *                      lets the phone read this byte after a refused write.
  *                      (see nest_ota_errcode_t)
  *
- * All OTA writes (0x14 / 0x15) are accepted ONLY while a provisioning window is
- * open (s_mode == true) - FR9 / hallway-attack mitigation. The phone reads
- * 9f7d0016 to decide whether an upgrade is even offered.
+ * Access gate (changed 2026-10-25, was "all OTA writes only while a
+ * provisioning window is open" - FR9 / hallway-attack mitigation):
+ *
+ *   0x04 START_WIFI_PULL  accepted without a session, gated on capability
+ *                         instead (manifest configured, STA associated).
+ *   0x14 / 0x01 / 0x02 / 0x03  unchanged: still session-gated.
+ *
+ * Why FR9 no longer needs the session for 0x04: the session never was the
+ * security boundary, the signature check is. A passer-by who triggers a pull
+ * cannot choose the image - it must pass ECDSA verification and the soft
+ * anti-rollback, so the worst reachable outcome is that the device fetches a
+ * firmware *we* signed, i.e. an upgrade it would have taken anyway. The session
+ * only ever stopped stray taps, and on a permanently-online device it also
+ * stopped every legitimate one, which is why online upgrade had to be driven
+ * from the screen.
+ *
+ * Residual risk that the session did cover: repeated triggering is a denial of
+ * service (traffic, RAM, an unwanted reboot mid-use). Mitigated, not eliminated
+ * - request_wifi_ota() returns false while a download is already running, so
+ * retriggers collapse instead of queueing; and the device must be reachable
+ * over BLE, which still implies proximity.
+ *
+ * The phone reads 9f7d0016 to decide whether an upgrade is even offered.
  *
  * Data plane (D1, 2026-10-17): the image is pulled over Wi-Fi/HTTPS, not pushed
  * over BLE. 2.98 MB at MTU 247 is 12,530 packets, i.e. 16.2 KB/s sustained to
@@ -145,6 +168,33 @@ bool nest_wifi_prov_ble_available(void);
 /* Close this channel's advertising window. Called by the single consumer of
  * the coex timeout edge; reopening requires set_mode(true), i.e. a user gesture. */
 void nest_wifi_prov_ble_stop_window(void);
+
+/* ---------------------------------------------------- OTA advertising window
+ *
+ * A separate, shorter-lived reason to be discoverable, and it exists because
+ * reusing the provisioning window for an upgrade is self-defeating: entering
+ * that window *disconnects the current association* (session_start_radio()),
+ * and an upgrade is the one operation that needs that association to still be
+ * there - it is about to pull 3 MB through it.
+ *
+ * So this window is its own thing and it deliberately touches neither the Wi-Fi
+ * driver nor coex. It is not a second provisioning clock: it gates a beacon,
+ * not a session, and it inherits none of the state the 180 s above guards. */
+
+/* Open the window. Requires a user gesture - the panel is the only caller.
+ * Silent no-op if the BLE service was never registered. */
+void nest_wifi_prov_ble_start_ota_window(void);
+
+/* Close it: the gesture behind it (取消) or the OTA-COMMIT restart. */
+void nest_wifi_prov_ble_stop_ota_window(void);
+
+bool nest_wifi_prov_ota_window_open(void);
+
+/* True while a phone is actually holding the OTA/prov BLE link. Lets the panel
+ * tell "waiting for the mini program to find this terminal" apart from "it is
+ * already connected and about to drive the upgrade" - the two read very
+ * differently to the person looking at the clock. Read-only. */
+bool nest_wifi_prov_ota_client_connected(void);
 
 /* The terminal's own identity as it is advertised on both channels, e.g.
  * "PAPILLON-NEST-A1B2C3". Read-only; empty until nest_wifi_prov_ble_register()

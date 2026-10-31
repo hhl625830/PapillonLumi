@@ -72,12 +72,19 @@ typedef enum {
     NEST_OTA_ERRCODE_HTTP_UNAVAILABLE = 10, /* not associated to Wi-Fi         */
     NEST_OTA_ERRCODE_HTTP_FAILED = 11,      /* fetch / verify / flash failed   */
     NEST_OTA_ERRCODE_HTTP_NO_MEM = 12,      /* internal RAM too fragmented     */
-    /* A 0x15 write was refused because the provisioning window is closed. The
-     * rejection happens before the command byte is even read, so this answers
-     * "why did THIS one not start" - which is exactly why it overwrites a
-     * 9/11/12 left by an earlier attempt. That is deliberate: the phone cannot
-     * see ATT error codes (WeChat only surfaces its own), so without this byte
-     * it cannot tell "window closed" from "the last run failed". */
+    /* A 0x15 write was refused because the provisioning window is closed.
+     *
+     * Since 2026-10-25 the gate is per-command: 0x04 (START_WIFI_PULL) is
+     * capability-gated and never produces this code, so this now only reports
+     * the session-gated commands (0x01/0x02/0x03 and 0x14 writes), i.e. the BLE
+     * direct-push debug port. See nest_wifi_prov.h for why 0x04 was let out.
+     *
+     * The rejection happens once the command byte is known but before any of it
+     * is acted on, so this answers "why did THIS one not start" - which is
+     * exactly why it overwrites a 9/11/12 left by an earlier attempt. That is
+     * deliberate: the phone cannot see ATT error codes (WeChat only surfaces its
+     * own), so without this byte it cannot tell "window closed" from "the last
+     * run failed". */
     NEST_OTA_ERRCODE_WRITE_REJECTED = 13,
     /* Refused before flashing a single byte because internal DMA headroom was
      * already below what one LCD flush needs (see nest_dma_budget.h). Starting

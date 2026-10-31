@@ -7,9 +7,11 @@
 #include "lvgl.h"
 #include "nest_lcd.h"
 #include "nest_radio_coex.h"
+#include "esp_app_desc.h"
 #include "nest_ui.h"
 #include "nest_wifi.h"
 #include "nest_wifi_prov.h"
+#include "nest_ota.h"
 
 static const char *TAG = "nest_wifi_ui";
 
@@ -46,6 +48,17 @@ static const char *TAG = "nest_wifi_ui";
 #define WF_BTN_B_X 182
 #define WF_BTN_SINGLE_W 236
 
+/* Three-across, used by exactly one view (WF_VIEW_MANAGE, which offers 固件升级
+ * alongside the two it already had). 74 px is the widest three buttons fit in
+ * the panel's 236 px of usable width with 7 px gaps (62+74=136, 143+74=217,
+ * 224+74=298 - the last one lands on the panel's 6 px right inset). It is also
+ * the narrowest that still holds a four-character nest_font_16 label without
+ * wrapping: 4 x 16 px = 64 px. Do not widen the labels. */
+#define WF_BTN3_W 74
+#define WF_BTN3_A_X 62
+#define WF_BTN3_B_X 143
+#define WF_BTN3_C_X 224
+
 /* The numbers above are SCREEN coordinates (that is what a touch event carries
  * and what §1.3 of the requirements document quotes). Widgets are children of
  * the panel, so children need panel-relative positions; going through these two
@@ -75,12 +88,19 @@ typedef enum {
     WF_VIEW_TIMEOUT,     /* the 180 s edge: stays open, offers one more try   */
     WF_VIEW_UNAVAILABLE, /* the channel refused to come up                    */
     WF_VIEW_FORGET,      /* nest_wifi_forget() cannot be undone -> one layer  */
+    /* Reached from MANAGE and from nowhere else. It is the OTA advertising
+     * window made visible: the terminal is discoverable so the mini program can
+     * connect and push an image, and unlike the views above it has NO coex
+     * session behind it - no radio token, and the current association is left
+     * up because the image is fetched over it. */
+    WF_VIEW_OTA,
 } wf_view_t;
 
 typedef enum {
     WF_HIT_NONE = 0,
     WF_HIT_A,
     WF_HIT_B,
+    WF_HIT_C,   /* the three-across layout's third button - see WF_BTN3_*  */
 } wf_hit_t;
 
 /* The mini program over BLE is the ONLY provisioning channel (product ruling
@@ -102,6 +122,15 @@ typedef struct {
     lv_obj_t *label_a;
     lv_obj_t *btn_b;
     lv_obj_t *label_b;
+    /* Button C exists for one view only (WF_VIEW_MANAGE, the three-across
+     * layout - see WF_BTN3_*). Views that do not use it must hide it explicitly,
+     * which is what the default at the top of render_view() is for. */
+    lv_obj_t *btn_c;
+    lv_obj_t *label_c;
+    /* Live OTA progress bar, shown only in WF_VIEW_OTA during DOWNLOAD. The
+     * panel has an 8 px gap between the two-line status (ends rel y=40) and the
+     * buttons (start rel y=48); the bar lives in that gap. */
+    lv_obj_t *ota_bar;
     lv_timer_t *poll_timer;
     wf_view_t view;
     bool open;
@@ -174,6 +203,97 @@ static void status_with_mini_program(void)
     status_set(buf);
 }
 
+/* Map an OTA error byte to the one-line cause the user can act on. Mirrors the
+ * phone's describeOtaCtrlError wording where it differs by remedy, so the two
+ * surfaces do not disagree about what went wrong. */
+static const char *ota_err_text(uint8_t code)
+{
+    switch (code) {
+    case NEST_OTA_ERRCODE_HTTP_DISABLED:
+        return "此版本不支持在线升级";
+    case NEST_OTA_ERRCODE_HTTP_UNAVAILABLE:
+        return "未连接 Wi-Fi，请先配网";
+    case NEST_OTA_ERRCODE_HTTP_FAILED:
+        return "下载或校验失败";
+    case NEST_OTA_ERRCODE_HTTP_NO_MEM:
+        return "内存不足，请重启后重试";
+    case NEST_OTA_ERRCODE_WRITE_REJECTED:
+        return "升级通道未开启";
+    case NEST_OTA_ERRCODE_LCD_DMA:
+        return "屏幕资源不足，请重试";
+    case NEST_OTA_ERRCODE_TIMEOUT:
+        return "升级超时，请重试";
+    case NEST_OTA_ERRCODE_NONE:
+        return "";
+    default:
+        return "固件校验失败";
+    }
+}
+
+/* The OTA view mirrors the device's own upgrade lifecycle instead of a static
+ * "go to your phone" line. It reads nest_ota_phase() / nest_ota_get_progress()
+ * / nest_ota_last_errcode() - the same three the phone gets on the 0x15 notify
+ * - so the screen and the phone never disagree about where the upgrade is.
+ *
+ * Called on entry (render_view) and every poll tick while the view is up. */
+static void update_ota_status(void)
+{
+    static char buf[WF_STATUS_MAX];
+    const uint8_t phase = nest_ota_phase();
+    const uint8_t err = nest_ota_last_errcode();
+    uint8_t pct = 0;
+    nest_ota_get_progress(NULL, &pct, NULL, NULL);
+
+    if (err != NEST_OTA_ERRCODE_NONE) {
+        snprintf(buf, sizeof(buf), "升级失败：%s", ota_err_text(err));
+        lv_label_set_text(s_ui.status, buf);
+        lv_obj_add_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    switch (phase) {
+    case NEST_OTA_PHASE_DOWNLOAD:
+        snprintf(buf, sizeof(buf), "正在下载固件 %u%%", (unsigned)pct);
+        lv_label_set_text(s_ui.status, buf);
+        lv_obj_clear_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_bar_set_value(s_ui.ota_bar, pct, LV_ANIM_OFF);
+        return;
+    case NEST_OTA_PHASE_VERIFY:
+        lv_label_set_text(s_ui.status, "校验固件中…");
+        lv_obj_clear_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_bar_set_value(s_ui.ota_bar, 100, LV_ANIM_OFF);
+        return;
+    case NEST_OTA_PHASE_COMMIT:
+        lv_label_set_text(s_ui.status, "正在写入…");
+        lv_obj_clear_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_bar_set_value(s_ui.ota_bar, 100, LV_ANIM_OFF);
+        return;
+    case NEST_OTA_PHASE_REBOOT:
+        lv_label_set_text(s_ui.status, "升级完成，即将重启");
+        lv_obj_add_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
+        return;
+    case NEST_OTA_PHASE_IDLE:
+    default:
+        break;
+    }
+
+    /* IDLE: the window is open but nothing has been fetched yet. Say which
+     * terminal this is (the phone lists rows by name) and whether a phone is
+     * already holding the link - "waiting" vs "connected, about to go" read
+     * very differently to the person standing at the clock. */
+    const char *name = nest_wifi_prov_device_name();
+    const char *version = esp_app_get_description()->version;
+    if (nest_wifi_prov_ota_client_connected()) {
+        snprintf(buf, sizeof(buf), "已连接，准备升级\n%s · %s", name, version);
+    } else if (name != NULL && name[0] != '\0') {
+        snprintf(buf, sizeof(buf), "等待小程序连接\n%s · %s", name, version);
+    } else {
+        snprintf(buf, sizeof(buf), "等待小程序连接\n版本 %s", version);
+    }
+    lv_label_set_text(s_ui.status, buf);
+    lv_obj_add_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
+}
+
 /* `x` and `width` are the SCREEN-space values from the geometry block, so every
  * caller can quote the same numbers a touch event is tested against. */
 static void show_button(lv_obj_t *btn, const char *text, int32_t x, int32_t width, bool visible)
@@ -190,8 +310,10 @@ static void show_button(lv_obj_t *btn, const char *text, int32_t x, int32_t widt
     lv_obj_set_size(btn, width, WF_BTN_H);
     if (btn == s_ui.btn_a) {
         lv_label_set_text(s_ui.label_a, text);
-    } else {
+    } else if (btn == s_ui.btn_b) {
         lv_label_set_text(s_ui.label_b, text);
+    } else {
+        lv_label_set_text(s_ui.label_c, text);
     }
 }
 
@@ -204,6 +326,15 @@ static void render_view(void)
         return;
     }
 
+    /* Button C is the third button of the three-across layout and nothing else,
+     * so it is hidden here rather than in the eight cases that do not use it.
+     * A view added later then loses nothing by omitting it, instead of
+     * inheriting a button placed - and labelled - for a different view. */
+    show_button(s_ui.btn_c, NULL, 0, 0, false);
+    /* OTA progress bar is only ever shown by update_ota_status(); hide it on
+     * every view change so a non-OTA view never inherits a stale fill. */
+    lv_obj_add_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
+
     switch (s_ui.view) {
     case WF_VIEW_ENTRY:
         status_set("把家里的 Wi-Fi 交给它");
@@ -212,16 +343,23 @@ static void render_view(void)
         return;
 
     case WF_VIEW_MANAGE:
-        /* Button A is 重新配网, not 关闭: with credentials stored this panel is
-         * the only place a network can be changed, and before this it meant
-         * "forget first, then provision" - two gestures and an irreversible one
-         * in the middle for what is one intent. Closing is still one tap on any
-         * empty spot of the panel (handle_hit's WF_HIT_NONE branch), so nothing
-         * is lost by spending the button on the thing the user actually came
-         * for. matches state table #13's "忘记网络 / 重新配网" wording. */
+        /* Three across, in the order a user is most likely to want them:
+         * 固件升级 (it needs no other step and it is why anyone opens this
+         * panel on a working network), 重新配网, then 忘记网络 last because it
+         * is the one that cannot be undone.
+         *
+         * 重新配网 keeps its old meaning and its old consequence - entering it
+         * drops the current association, because a session that exists to be
+         * handed a new network has to. 固件升级 deliberately does not: it opens
+         * the OTA window instead, and that window's whole reason for existing is
+         * to be discoverable *without* giving up the network the image arrives
+         * over. None of these is 关闭: a tap on any empty spot of the panel
+         * still dismisses (handle_hit's WF_HIT_NONE branch), so no button has to
+         * be spent on a way out. */
         status_with_network(nest_wifi_is_connected() ? "家里的网络已连上" : "上次连的是");
-        show_button(s_ui.btn_a, "重新配网", WF_BTN_A_X, WF_BTN_W, true);
-        show_button(s_ui.btn_b, "忘记网络", WF_BTN_B_X, WF_BTN_W, true);
+        show_button(s_ui.btn_a, "固件升级", WF_BTN3_A_X, WF_BTN3_W, true);
+        show_button(s_ui.btn_b, "重新配网", WF_BTN3_B_X, WF_BTN3_W, true);
+        show_button(s_ui.btn_c, "忘记网络", WF_BTN3_C_X, WF_BTN3_W, true);
         return;
 
     case WF_VIEW_WAITING:
@@ -261,6 +399,19 @@ static void render_view(void)
         status_set("确定要忘记这个网络吗？");
         show_button(s_ui.btn_a, "忘记", WF_BTN_A_X, WF_BTN_W, true);
         show_button(s_ui.btn_b, "取消", WF_BTN_B_X, WF_BTN_W, true);
+        return;
+
+    case WF_VIEW_OTA:
+        /* One button, and it is 取消. There is nothing else to offer: the
+         * terminal's job during this view is to stay discoverable while the mini
+         * program drives the upgrade, and every control over the upgrade itself
+         * lives on the phone. What the screen DOES owe the user is a mirror of
+         * the upgrade it is watching - update_ota_status() reads the device's own
+         * OTA phase / progress and shows it, so the thirty-odd seconds of a
+         * download are not a blank "go look at your phone" panel. */
+        update_ota_status();
+        show_button(s_ui.btn_a, "取消", WF_BTN_A_X, WF_BTN_SINGLE_W, true);
+        show_button(s_ui.btn_b, NULL, 0, 0, false);
         return;
     }
 }
@@ -343,6 +494,18 @@ static void build_panel(void)
     s_ui.label_a = lv_obj_get_child(s_ui.btn_a, 0);
     s_ui.btn_b = make_button();
     s_ui.label_b = lv_obj_get_child(s_ui.btn_b, 0);
+    s_ui.btn_c = make_button();
+    s_ui.label_c = lv_obj_get_child(s_ui.btn_c, 0);
+
+    s_ui.ota_bar = lv_bar_create(s_ui.panel);
+    lv_obj_remove_style_all(s_ui.ota_bar);
+    lv_obj_set_pos(s_ui.ota_bar, 14, 42);
+    lv_obj_set_size(s_ui.ota_bar, 220, 5);
+    lv_obj_set_style_radius(s_ui.ota_bar, 3, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_ui.ota_bar, 3, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_ui.ota_bar, lv_color_hex(0x1A2330), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ui.ota_bar, lv_color_hex(0x4DA3FF), LV_PART_INDICATOR);
+    lv_obj_add_flag(s_ui.ota_bar, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* -------------------------------------------------------------- session flow */
@@ -473,6 +636,27 @@ static void poll_timer_cb(lv_timer_t *timer)
         return;
     }
 
+    /* The OTA view makes a promise that expires on its own: it tells the user
+     * to go and find this terminal in the mini program, and the window it
+     * describes closes after 180 s with nothing connected. A panel still
+     * pointing at a terminal that has stopped advertising is worse than one
+     * that admits the attempt is over - and backing out here lands the user on
+     * the panel they came from, which is exactly what 取消 would have done.
+     *
+     * It also must not fall through: the coex guard below is about
+     * provisioning, and an OTA view is never in that state. */
+    if (s_ui.view == WF_VIEW_OTA) {
+        /* Mirror the upgrade as it actually progresses (see update_ota_status).
+         * This is the only view whose words are driven by the OTA module rather
+         * than by the provisioning driver, so it is painted every tick instead
+         * of on driver edges. */
+        update_ota_status();
+        if (!nest_wifi_prov_ota_window_open()) {
+            set_view(nest_wifi_has_saved_credentials() ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
+        }
+        return;
+    }
+
     if (nest_radio_coex_state() != NEST_COEX_PROVISIONING) {
         return;
     }
@@ -518,17 +702,43 @@ static bool point_in_rect(int32_t x, int32_t y, int32_t rx, int32_t ry, int32_t 
     return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
 }
 
+/* A tap lands on a button where that button IS, not where the geometry
+ * constants put it.
+ *
+ * WF_BTN_A_X / WF_BTN_B_X describe the two-across layout; the three-across one
+ * (WF_BTN3_*) puts button B at 143 and button C at 224, so a test that kept
+ * quoting the constants would miss every tap on B and find a button C that
+ * isn't there. Reading the widgets also makes the single-wide buttons (236 px)
+ * work without a third set of X constants to keep in step.
+ *
+ * Hidden buttons are skipped, and a hidden button keeps stale coordinates -
+ * which is exactly why the visibility check has to come first. */
+static bool hit_button(lv_obj_t *btn, uint16_t x, uint16_t y, int32_t height)
+{
+    if (btn == NULL || lv_obj_has_flag(btn, LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    /* Widgets are children of the panel, so their coordinates are
+     * panel-relative; a touch event carries screen coordinates. This is
+     * WF_REL_X / WF_REL_Y run backwards, at the one place that has to. */
+    return point_in_rect((int32_t)x, (int32_t)y,
+                         lv_obj_get_x(btn) + WF_PANEL_X,
+                         lv_obj_get_y(btn) + WF_PANEL_Y,
+                         lv_obj_get_width(btn), height);
+}
+
 static wf_hit_t hit_test(uint16_t x, uint16_t y)
 {
-    const bool b_visible = s_ui.btn_b && !lv_obj_has_flag(s_ui.btn_b, LV_OBJ_FLAG_HIDDEN);
-    const int32_t width_b = lv_obj_get_width(s_ui.btn_b);
-    const int32_t height = lv_obj_get_height(s_ui.btn_b);
+    const int32_t height = lv_obj_get_height(s_ui.btn_a);
 
-    if (point_in_rect(x, y, WF_BTN_A_X, WF_BTN_Y, lv_obj_get_width(s_ui.btn_a), height)) {
+    if (hit_button(s_ui.btn_a, x, y, height)) {
         return WF_HIT_A;
     }
-    if (b_visible && point_in_rect(x, y, WF_BTN_B_X, WF_BTN_Y, width_b, height)) {
+    if (hit_button(s_ui.btn_b, x, y, height)) {
         return WF_HIT_B;
+    }
+    if (hit_button(s_ui.btn_c, x, y, height)) {
+        return WF_HIT_C;
     }
     return WF_HIT_NONE;
 }
@@ -558,7 +768,14 @@ typedef enum {
     WF_ACT_CANCEL_AND_CLOSE,
     WF_ACT_FORGET,              /* erase the stored credential (NVS)           */
     WF_ACT_VIEW_FORGET,         /* pure UI: go to the confirm step             */
-    WF_ACT_VIEW_MANAGE_OR_ENTRY /* pure UI: back out of the confirm step       */
+    WF_ACT_VIEW_MANAGE_OR_ENTRY,/* pure UI: back out of the confirm step       */
+    /* The OTA trio. These are NOT pure UI and they are deliberately not the
+     * WF_ACT_CANCEL machinery either: that path ends a coex session (and its
+     * exit_provisioning() call), and an OTA window has no coex session to end -
+     * borrowing it would be borrowing its side effects too. */
+    WF_ACT_VIEW_OTA,            /* open the advertising window, go to its view */
+    WF_ACT_OTA_CANCEL,          /* close the window, keep the panel            */
+    WF_ACT_OTA_CANCEL_AND_CLOSE /* close the window and the panel              */
 } wf_action_t;
 
 /* What the unlocked half learned that the locked half needs. */
@@ -579,6 +796,12 @@ static wf_action_t decide_action(wf_hit_t hit)
          * else on this product. */
         if (s_ui.view == WF_VIEW_FORGET) {
             return WF_ACT_VIEW_MANAGE_OR_ENTRY;
+        }
+        /* Dismissing the OTA view has to close the advertising window with it.
+         * A beacon left on air with nobody looking at the panel that opened it
+         * is exactly the always-on advertisement this panel exists to avoid. */
+        if (s_ui.view == WF_VIEW_OTA) {
+            return WF_ACT_OTA_CANCEL_AND_CLOSE;
         }
         const bool in_session = s_ui.view == WF_VIEW_WAITING || s_ui.view == WF_VIEW_CONNECTING ||
                                 s_ui.view == WF_VIEW_FAILED || s_ui.view == WF_VIEW_TIMEOUT ||
@@ -607,13 +830,24 @@ static wf_action_t decide_action(wf_hit_t hit)
         return primary ? WF_ACT_START : WF_ACT_CANCEL_AND_CLOSE;
 
     case WF_VIEW_MANAGE:
-        /* 重新配网: same session start as the entry view, credentials and all.
-         * The only difference is that here an association may have to be dropped
-         * first - session_start_radio() owns that. */
-        return primary ? WF_ACT_START : WF_ACT_VIEW_FORGET;
+        /* Three buttons, three different verbs, and the labels are the only map
+         * the user has - so each hit is named rather than collapsed into
+         * primary/secondary.
+         *
+         * 固件升级 opens the OTA advertising window: a beacon, nothing else.
+         * 重新配网 is the ordinary session start (same as the entry view), whose
+         * one difference is that an association may have to be dropped first -
+         * session_start_radio() owns that. */
+        if (hit == WF_HIT_A) {
+            return WF_ACT_VIEW_OTA;
+        }
+        return (hit == WF_HIT_B) ? WF_ACT_START : WF_ACT_VIEW_FORGET;
 
     case WF_VIEW_FORGET:
         return primary ? WF_ACT_FORGET : WF_ACT_VIEW_MANAGE_OR_ENTRY;
+
+    case WF_VIEW_OTA:
+        return primary ? WF_ACT_OTA_CANCEL : WF_ACT_NONE;
     }
     return WF_ACT_NONE;
 }
@@ -631,6 +865,17 @@ static void perform_action(wf_action_t action, bool was_dropped, wf_side_effect_
     case WF_ACT_FORGET:
         se->forgot = network_forget_radio();
         se->has_credentials = nest_wifi_has_saved_credentials();
+        break;
+    case WF_ACT_VIEW_OTA:
+        /* Opening the OTA window is a real radio change, so it happens here and
+         * not under the LVGL lock: it takes the same mutex the NimBLE host and
+         * the poll do. It is a flag and a timestamp, but a lock held across a
+         * screen update is a lock held too long regardless of its contents. */
+        nest_wifi_prov_ble_start_ota_window();
+        break;
+    case WF_ACT_OTA_CANCEL:
+    case WF_ACT_OTA_CANCEL_AND_CLOSE:
+        nest_wifi_prov_ble_stop_ota_window();
         break;
     default:
         break;
@@ -672,6 +917,18 @@ static void apply_action(wf_action_t action, const wf_side_effect_t *se)
         break;
     case WF_ACT_VIEW_MANAGE_OR_ENTRY:
         set_view(nest_wifi_has_saved_credentials() ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
+        break;
+    case WF_ACT_VIEW_OTA:
+        /* Only if there is a service to advertise. A device whose GATT server
+         * never came up cannot be upgraded over BLE either, and UNAVAILABLE is
+         * already the view this panel uses to say "the channel is gone". */
+        set_view(nest_wifi_prov_ble_available() ? WF_VIEW_OTA : WF_VIEW_UNAVAILABLE);
+        break;
+    case WF_ACT_OTA_CANCEL:
+        set_view(nest_wifi_has_saved_credentials() ? WF_VIEW_MANAGE : WF_VIEW_ENTRY);
+        break;
+    case WF_ACT_OTA_CANCEL_AND_CLOSE:
+        sheet_closed();
         break;
     case WF_ACT_CLOSE:
         sheet_closed();

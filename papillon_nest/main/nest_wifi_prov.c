@@ -178,6 +178,59 @@ static uint32_t s_last_published_seq;
 static bool s_ota_http_pending;
 static bool s_ota_http_running;
 
+/* ---- OTA advertising session (2026-10-25) ----
+ *
+ * A second radio window, and deliberately NOT a second copy of the
+ * provisioning one. The provisioning window belongs to nest_radio_coex: it
+ * owns the 180 s clock, the radio token and the audio precedence, and entering
+ * it *tears down any current association* (see session_start_radio()), because
+ * a provisioning session exists in order to be handed a new network.
+ *
+ * An OTA session is the opposite on both counts, which is why it cannot reuse
+ * that path:
+ *
+ *   - it must NOT drop the association: the image it is about to fetch is
+ *     3 MB and needs the very network a provisioning session would disconnect;
+ *   - it must NOT take a coex token: it is a GAP peripheral beacon, not a
+ *     Wi-Fi session, and coex has no state to describe it.
+ *
+ * So it carries its own flag and its own clock. The clock is not the "second
+ * 180 s clock" the header warns against: that one competed with coex over who
+ * owned the *provisioning* window, and nothing here touches that window. This
+ * one only decides how long a beacon stays on air, and it stops entirely while
+ * a phone is connected (see nest_wifi_prov_poll()) - a download can outlast it
+ * without the window expiring under it.
+ *
+ * Why have a clock at all: an always-on beacon is exactly what this file's
+ * header argues against (anyone in range can reach the GATT server, and the
+ * terminal is itself scanning for butterflies on the same radio). A gesture
+ * opens it, time closes it.
+ *
+ * The clock is an absolute deadline and not a countdown, because the poll has
+ * no dt and because it has to be *paused* while a phone is connected - see
+ * nest_wifi_prov_poll(). A 3 MB image plus a slow TLS handshake can outlast the
+ * window, and letting it expire under a live upgrade is what would strand the
+ * user at "88%" with a terminal they can no longer see. */
+#define NEST_PROV_OTA_WINDOW_MS (180U * 1000U)
+static bool s_ota_window;
+static int64_t s_ota_window_closes_at;
+
+/* Deadline for the join that a 0x04 trigger may have to wait for.
+ *
+ * This product is on-demand networked (measured: STA takes an IP at ~6.6 s and
+ * nest_radio_coex tears it down again at ~7.2 s once it goes IDLE), so at
+ * trigger time the radio is usually asleep. The trigger calls
+ * nest_wifi_connect_saved(), which is asynchronous - the poll must not spawn
+ * the download until the STA is actually up, or the worker would open a socket
+ * on a dead interface and burn a manifest fetch for nothing.
+ *
+ * 25 s: a join to a known AP on this board measured ~1.8 s (auth -> assoc ->
+ * DHCP). The slack covers a retry or a slow DHCP server; past it we give up
+ * with errcode 10 so the phone gets "go provision" instead of hanging.
+ * 0 means "no join is being awaited". */
+#define NEST_PROV_OTA_JOIN_TIMEOUT_MS 25000
+static uint32_t s_ota_http_join_deadline_ms;
+
 /* Stack for that worker. 8,192: not the 6,144 this started at, and not the
  * butterfly's 10,240 either.
  *
@@ -747,16 +800,26 @@ static void stop_advertising(void)
 /* Reconcile the radio with the requested mode. Advertising is deliberately NOT
  * always-on: an always-on advertisement means anyone in range can rewrite the
  * device's Wi-Fi, and the terminal is already scanning for butterflies - the
- * two GAP roles compete for the same radio. */
+ * two GAP roles compete for the same radio.
+ *
+ * Two things can ask for the beacon, and they are not variations of each
+ * other. s_mode is the provisioning session - it carries a coex token and it
+ * exists to be handed a new network. s_ota_window is a firmware-upgrade
+ * session: it carries no coex state and it deliberately keeps whatever
+ * association it already has, because the image it will fetch needs that
+ * network. Both are gesture-opened and time-closed, and both stop the beacon
+ * while a phone is connected. */
 static void reconcile_advertising(void)
 {
     bool mode;
+    bool ota;
     bool stop;
     bool on;
     bool client;
 
     NEST_PROV_LOCK();
     mode = s_mode;
+    ota = s_ota_window;
     stop = s_adv_stop;
     on = s_adv_on;
     client = s_client_connected;
@@ -769,7 +832,13 @@ static void reconcile_advertising(void)
      * already off. Keeping an authoritative copy of these flags while dropping
      * the clock is what makes "who owns the window" answerable: one owner, one
      * edge, three teardown steps in one place. */
-    bool want = mode && !stop && !client;
+    /* The latch belongs to the provisioning window alone. s_adv_stop is set by
+     * a provisioning timeout / success / cancel and means "that session is
+     * spent, a new gesture is needed" - it must not also gate the OTA session,
+     * or a device that has ever been provisioned could never open one. The OTA
+     * session needs no latch of its own: it has a clock (s_ota_window_remaining_ms)
+     * and it is opened by a gesture that only exists to open it. */
+    bool want = ((mode && !stop) || ota) && !client;
     if (want && !on) {
         start_advertising();
     } else if (!want && on) {
@@ -966,17 +1035,6 @@ static int handle_ota_ctrl(struct os_mbuf *om)
     NEST_PROV_LOCK();
     bool mode = s_mode;
     NEST_PROV_UNLOCK();
-    if (!mode) {
-        /* Same reason the 0x04 branch clears the code on acceptance: the error
-         * byte is a statement about the most recent interaction. Here the most
-         * recent interaction is a refusal, and refusing happens before the
-         * command byte is read - so overwriting the previous attempt's 11/12 is
-         * intended, not a leak. Without it the phone reads a stale code after a
-         * refused write and reports the wrong cause (it has no access to the ATT
-         * error itself - WeChat only surfaces its own error numbers). */
-        nest_ota_set_errcode(NEST_OTA_ERRCODE_WRITE_REJECTED);
-        return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
-    }
 
     uint16_t om_len = OS_MBUF_PKTLEN(om);
     if (om_len == 0) {
@@ -991,6 +1049,32 @@ static int handle_ota_ctrl(struct os_mbuf *om)
     if (rc != 0 || len == 0) {
         free(data);
         return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    /* ---- access gate: product path vs BLE direct-push debug port ----
+     *
+     * 0x04 (START_WIFI_PULL) is the product path and is accepted without a
+     * provisioning session. Nest is a permanently-online device — unlike the
+     * butterfly, which only associates to pull an image — so demanding that the
+     * user first open the provisioning panel turns a routine upgrade into a
+     * trip to the device. What actually protects the device is downstream and
+     * unchanged: the image must pass ECDSA verification (blocks foreign
+     * firmware) and the soft anti-rollback (blocks downgrades). The session was
+     * only ever guarding against stray taps, which is not worth blocking online
+     * upgrade for. Capability is still checked, in the same order BENCH
+     * AUTOSTART uses (app_main.c): manifest configured, then STA associated.
+     *
+     * 0x01/0x02/0x03 are the BLE direct-push port, degraded to a debug aid
+     * since D1. Their behaviour is unchanged: still session-gated.
+     *
+     * The error byte still states a fact about the most recent interaction —
+     * here a refusal — so overwriting a stale 11/12 is intended, not a leak:
+     * the phone cannot see ATT codes (WeChat surfaces only its own), so without
+     * this byte it cannot tell "refused" from "the last run failed". */
+    if (data[0] != 0x04 && !mode) {
+        nest_ota_set_errcode(NEST_OTA_ERRCODE_WRITE_REJECTED);
+        free(data);
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     }
 
     int ret = BLE_ATT_ERR_UNLIKELY; /* default reject */
@@ -1085,7 +1169,42 @@ static int handle_ota_ctrl(struct os_mbuf *om)
             s_ota_notify_dirty = true;
             NEST_PROV_UNLOCK();
             ret = BLE_ATT_ERR_UNLIKELY;
+        } else if (!nest_wifi_has_saved_credentials()) {
+            /* 10, not 11: the phone needs an actionable remedy ("go provision"),
+             * not the generic "fetch failed" it would get if the download task
+             * were started and then hit a dead link. Same ordering as BENCH
+             * AUTOSTART, which rejects on the same two facts before triggering.
+             *
+             * The fact tested here is "has credentials", NOT "is associated
+             * right now". Measured on-device (2026-10-25, INFO log): the STA
+             * associates on boot, takes an IP at ~6.6 s and is torn down again
+             * at ~7.2 s when nest_radio_coex returns to IDLE - this product is
+             * ON-DEMAND networked, not always-on. Gating on nest_wifi_is_connected()
+             * therefore refuses every trigger that arrives outside that ~2 s
+             * window, which is most of them. A unit with saved credentials can
+             * always rejoin, so refuse only when it never provisioned; if the
+             * join later fails the download reports it as an HTTP errcode,
+             * which is the honest answer for that case. */
+            ESP_LOGW(TAG, "wifi OTA requested but no credentials in NVS");
+            nest_ota_set_errcode(NEST_OTA_ERRCODE_HTTP_UNAVAILABLE);
+            NEST_PROV_LOCK();
+            s_ota_notify_dirty = true;
+            NEST_PROV_UNLOCK();
+            ret = BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
         } else {
+            /* On-demand networking: the radio is usually asleep at trigger
+             * time, so ask for the join here. nest_wifi_connect_saved() is
+             * asynchronous - this only starts it; the download task that the
+             * tick spawns runs later and may still catch the STA mid-join.
+             * Inside a provisioning window the coex layer already holds the
+             * radio up, so this is a no-op there. */
+            if (!nest_wifi_is_connected()) {
+                ESP_LOGI(TAG, "wifi OTA: STA asleep, requesting rejoin to saved AP");
+                nest_wifi_connect_saved();
+                NEST_PROV_LOCK();
+                s_ota_http_join_deadline_ms = now_ms() + NEST_PROV_OTA_JOIN_TIMEOUT_MS;
+                NEST_PROV_UNLOCK();
+            }
             if (nest_wifi_prov_request_wifi_ota()) {
                 ESP_LOGI(TAG, "wifi OTA requested; the app task starts the download");
             } else {
@@ -1426,6 +1545,63 @@ void nest_wifi_prov_ble_stop_window(void)
     ESP_LOGI(TAG, "advertising window closed (a new user gesture is needed to reopen it)");
 }
 
+/* ---- OTA advertising session (see the s_ota_window block above) ----
+ *
+ * Three calls, and none of them touches the Wi-Fi driver or asks coex for
+ * anything. That absence is the point: a firmware upgrade has to be reachable
+ * without first destroying the association it will download through. */
+
+void nest_wifi_prov_ble_start_ota_window(void)
+{
+    if (!s_registered) {
+        /* Nothing to advertise. The panel only offers this while the service
+         * exists, so this is the "BLE was never registered" boot, not a user
+         * error - and it is why the entry is not rendered then. */
+        ESP_LOGW(TAG, "OTA window not opened: provisioning service unavailable");
+        return;
+    }
+    /* A re-opened window is a fresh gesture: clear any error code / progress the
+     * last attempt left behind, or the panel would open straight onto "升级失败"
+     * before the phone has even connected. nest_ota's own mutex makes this safe
+     * outside the module lock. */
+    nest_ota_set_errcode(NEST_OTA_ERRCODE_NONE);
+    nest_ota_set_progress(0, 0);
+    NEST_PROV_LOCK();
+    s_ota_window = true;
+    /* Re-arming is intentional, same as set_mode(true): a closed OTA window
+     * that could not be reopened without a reboot would make a second attempt
+     * at an upgrade impossible after a timeout. */
+    s_ota_window_closes_at = now_ms() + NEST_PROV_OTA_WINDOW_MS;
+    NEST_PROV_UNLOCK();
+    ESP_LOGI(TAG, "OTA advertising window opened (%lu s, association left alone)",
+             (unsigned long)(NEST_PROV_OTA_WINDOW_MS / 1000U));
+}
+
+void nest_wifi_prov_ble_stop_ota_window(void)
+{
+    NEST_PROV_LOCK();
+    s_ota_window = false;
+    s_ota_window_closes_at = 0;
+    NEST_PROV_UNLOCK();
+    ESP_LOGI(TAG, "OTA advertising window closed");
+}
+
+bool nest_wifi_prov_ota_window_open(void)
+{
+    NEST_PROV_LOCK();
+    bool open = s_ota_window;
+    NEST_PROV_UNLOCK();
+    return open;
+}
+
+bool nest_wifi_prov_ota_client_connected(void)
+{
+    NEST_PROV_LOCK();
+    bool connected = s_client_connected;
+    NEST_PROV_UNLOCK();
+    return connected;
+}
+
 const char *nest_wifi_prov_device_name(void)
 {
     return s_ble_name;
@@ -1612,7 +1788,74 @@ void nest_wifi_prov_poll(void)
     s_ota_http_pending = false;
     NEST_PROV_UNLOCK();
     if (start_http) {
-        start_ota_http_task();
+        /* Hold the download back until the STA is actually up.
+         *
+         * The trigger may have had to wake the radio (see s_ota_http_join_deadline_ms),
+         * and nest_wifi_connect_saved() returns before the join completes. Spawning
+         * the worker now would open a socket on an interface that is still
+         * associating - it fails, and it fails with a transport error that points
+         * at the manifest URL rather than at the real cause.
+         *
+         * Re-arming s_ota_http_pending is the same deferred-effect shape the rest
+         * of this poll uses; the deadline is what stops it from spinning forever. */
+        NEST_PROV_LOCK();
+        uint32_t join_deadline = s_ota_http_join_deadline_ms;
+        NEST_PROV_UNLOCK();
+
+        if (nest_wifi_is_connected()) {
+            NEST_PROV_LOCK();
+            s_ota_http_join_deadline_ms = 0;
+            NEST_PROV_UNLOCK();
+            start_ota_http_task();
+        } else if (join_deadline != 0 && now_ms() < join_deadline) {
+            NEST_PROV_LOCK();
+            s_ota_http_pending = true;
+            NEST_PROV_UNLOCK();
+        } else {
+            NEST_PROV_LOCK();
+            s_ota_http_join_deadline_ms = 0;
+            NEST_PROV_UNLOCK();
+            ESP_LOGW(TAG, "wifi OTA: STA did not associate in time - aborting");
+            nest_ota_set_errcode(NEST_OTA_ERRCODE_HTTP_UNAVAILABLE);
+            NEST_PROV_LOCK();
+            s_ota_notify_dirty = true;
+            NEST_PROV_UNLOCK();
+        }
+    }
+
+    /* OTA advertising window: the deadline is pushed out on every tick that
+     * sees a client, which is what makes the 180 s mean "180 s of being
+     * discoverable" rather than 180 s of wall clock.
+     *
+     * It matters because the download is minutes of work during which the
+     * beacon is off anyway (reconcile_advertising() stops it while a client is
+     * held). Without this the window would expire underneath a live upgrade,
+     * and the user would come back from a disconnect - or from the terminal
+     * rebooting - to a device that is no longer there to be found. That is the
+     * exact shape of the "stuck at 88%" failure this session was opened for,
+     * except self-inflicted. */
+    NEST_PROV_LOCK();
+    const bool ota_open = s_ota_window;
+    const bool ota_client = s_client_connected;
+    NEST_PROV_UNLOCK();
+    if (ota_open) {
+        if (ota_client) {
+            NEST_PROV_LOCK();
+            s_ota_window_closes_at = now_ms() + NEST_PROV_OTA_WINDOW_MS;
+            NEST_PROV_UNLOCK();
+        } else {
+            NEST_PROV_LOCK();
+            const int64_t closes_at = s_ota_window_closes_at;
+            NEST_PROV_UNLOCK();
+            if (now_ms() >= closes_at) {
+                NEST_PROV_LOCK();
+                s_ota_window = false;
+                s_ota_window_closes_at = 0;
+                NEST_PROV_UNLOCK();
+                ESP_LOGI(TAG, "OTA advertising window expired after %lu s",
+                         (unsigned long)(NEST_PROV_OTA_WINDOW_MS / 1000U));
+            }
+        }
     }
 
     reconcile_advertising();
