@@ -7,6 +7,14 @@
     <text class="lede-desc">把家里的 Wi-Fi 通过蓝牙交给 PAPILLON NEST。终端会记住它并长期在线 —— 校时与日出日落都依赖联网；电子蝴蝶不需要常驻联网，它的 Wi-Fi 只在升级时临时使用。</text>
   </view>
 
+  <!-- 有新版本时置顶横幅：把"升级入口"直接怼到用户眼前，而不是埋在长页面底部。
+       hasUpdate 由设备版本与云端版本比较得出；capable 没置位时不显示（说明连的是
+       老固件，根本没有升级通道）。 -->
+  <view wx:if="{{ota.capable && ota.hasUpdate}}" class="nest-ota-banner">
+    <view class="nest-ota-banner-dot"></view>
+    <text class="nest-ota-banner-text">发现新版本 {{ota.latestVersion}} · 点下方「升级固件」</text>
+  </view>
+
   <view class="wifi-config-status wifi-config-status-{{statusTone}}">
     <view class="wifi-config-head">
       <view class="wifi-config-label">
@@ -57,6 +65,55 @@
         <view wx:else class="scan-empty">{{emptyHint}}</view>
       </view>
     </block>
+  </view>
+
+  <!-- 终端固件升级（2026-10-25）。
+       整块只在 ota.capable 时渲染：capable 由读到 0x16 版本号后置位，读不到就说明
+       这版固件没有 OTA 通道 —— 给一个点了必然失败的按钮，不如不给。
+       升级机制：小程序只写一条 0x04 指令，终端自己去连 Wi-Fi 从 HTTPS 拉镜像，
+       镜像必须过 ECDSA 验签才会被装。小程序全程不发镜像数据。
+       位置：紧跟在「终端设备」之后，连接上就能立刻看到，不再埋在页面底部。 -->
+  <view wx:if="{{ota.capable}}" class="nest-block {{ota.hasUpdate ? 'nest-block-update' : ''}}">
+    <view class="nest-block-head">
+      <text class="nest-block-title">固件升级</text>
+      <text wx:if="{{ota.hasUpdate}}" class="nest-block-flag">有新版本</text>
+    </view>
+
+    <view class="nest-ota-versions">
+      <view class="nest-ota-version">
+        <text class="nest-ota-version-label">当前版本</text>
+        <text class="nest-ota-version-value">{{ota.deviceVersion || '—'}}</text>
+      </view>
+      <view class="nest-ota-version">
+        <text class="nest-ota-version-label">最新版本</text>
+        <text class="nest-ota-version-value">{{ota.latestVersion || '—'}}</text>
+      </view>
+    </view>
+
+    <!-- 查不到云端版本时可见的重试提示：区分「无更新」与「没查到」。
+         只在 capable && 无更新 && 查取出错时出现，正常「无更新」时干净不显示。 -->
+    <view wx:if="{{ota.capable && !ota.hasUpdate && ota.checkFailed}}" class="nest-ota-checkfail" bindtap="retryNestVersionCheck">
+      <text class="nest-ota-checkfail-text">无法获取最新版本</text>
+      <text class="nest-ota-checkfail-retry">重试</text>
+    </view>
+
+    <button class="primary-btn nest-ota-btn" bindtap="startNestOta" loading="{{ota.busy}}" disabled="{{!ready || ota.busy}}">{{ota.busy ? '升级中…' : '升级固件'}}</button>
+
+    <!-- 进度只在非 idle 相位出现。失败时 detail 是归因后的那句话
+         （"未连 Wi-Fi，请先配网" / "这版固件不支持在线升级" 等），不是笼统的"失败"。 -->
+    <view wx:if="{{ota.phase !== 'idle'}}" class="nest-ota-progress">
+      <view class="nest-ota-progress-line">
+        <text class="nest-ota-progress-title">{{ota.title}}</text>
+        <text class="nest-ota-progress-pct">{{ota.progress}}%</text>
+      </view>
+      <view class="nest-ota-progress-bar">
+        <view class="nest-ota-progress-fill" style="width: {{ota.progress}}%;"></view>
+      </view>
+      <text class="nest-ota-progress-detail">{{ota.detail}}</text>
+      <button wx:if="{{ota.canRetry && !ota.busy && ota.phase === 'failed'}}" class="secondary-btn nest-ota-retry" bindtap="startNestOta">重试</button>
+    </view>
+
+    <view class="wifi-note">升级时终端自行联网下载固件，完成后自动重启。过程中蓝牙会断开 —— 那是正常现象，重新连接即可看到新版本号。</view>
   </view>
 
   <!-- Wi-Fi 凭据。字段名与 08 章那套保持一致（页面级样式不跨页共享，类名沿用全站统一的

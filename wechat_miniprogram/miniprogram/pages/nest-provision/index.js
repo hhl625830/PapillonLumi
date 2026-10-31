@@ -1,9 +1,15 @@
 // ============================================================================
 // 终端配网页 —— papillon_nest（ESP32-S3 控制终端）
 //
-// 产品口径：小程序与终端的**唯一交集**就是这一页 —— 通过蓝牙把家里的 Wi-Fi 交给它。
+// 产品口径：小程序与终端的交集是**两件事** —— 通过蓝牙把家里的 Wi-Fi 交给它，
+// 以及触发终端自身的固件升级（OTA, 2026-10-25 加入）。
 // 灯效 / 音乐 / 温湿度全是电子蝴蝶（papillon_wing）的事，这里一概不做，所以
-// 不读 20 字节蝴蝶状态包、不显示仪表、不触发 OTA、不比固件版本。
+// 不读 20 字节蝴蝶状态包、不显示仪表。
+//
+// ⚠️ 终端 OTA 与蝴蝶 OTA 是两套协议，别合并：
+//     终端 = 0x04 START_WIFI_PULL + semver 版本号（mixins/page-nest-ota.js）
+//     蝴蝶 = 0x19 START_OTA + 单调递增 version_code（mixins/page-ota.js）
+//   两者共用 utils/ 下的解析，但触发帧、判新口径、状态包语义都不同。
 //
 // 与 08 章那套蝴蝶配网的关键区别（**别把两套逻辑合并**）：
 //   蝴蝶 = 投递：凭据交给固件存着，等 OTA 时自取 —— 永远没有「已联网」这个稳态；
@@ -25,6 +31,8 @@ const {
 const {
   privacyErrorText
 } = require('../../utils/privacy')
+// 终端 OTA（0x15/0x16）。协议解析全在 utils/nest-ota.js，这里只有连接层。
+const nestOtaMixin = require('../../mixins/page-nest-ota')
 
 // 终端服务（9f7d0010 段）与蝴蝶服务（9f7d0001 段）同家族、不重叠。
 const NEST_PROV_SERVICE_UUID = '9f7d0010-3d5a-4f6b-9f8d-8b6f3a2c0001'
@@ -32,6 +40,11 @@ const NEST_PROV_SERVICE_UUID = '9f7d0010-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const NEST_PROV_CRED_UUID = '9f7d0011-3d5a-4f6b-9f8d-8b6f3a2c0001'
 // 配网状态（notify + read）：[state][flags][rssi][reserved]
 const NEST_PROV_STATUS_UUID = '9f7d0012-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 固件控制（write + read + notify）：OTA 触发与状态包。**可选** —— 没有也能配网，
+// 只是不提供升级入口（见 mixins/page-nest-ota.js）。
+const NEST_PROV_FW_CTRL_UUID = '9f7d0015-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 固件信息（read）：version|build_date|sha256。同样可选。
+const NEST_PROV_FW_INFO_UUID = '9f7d0016-3d5a-4f6b-9f8d-8b6f3a2c0001'
 
 const STATUS_LEN = 4
 const BLE_TARGET_MTU = 247
@@ -233,7 +246,7 @@ function isNestDevice(device) {
   return name.indexOf(NEST_NAME_PREFIX) === 0
 }
 
-Page({
+Page(Object.assign({
   data: {
     // 扫描 / 连接
     scanning: false,
@@ -260,7 +273,22 @@ Page({
     // 隐私协议未授权 → 换成「同意协议并扫描」按钮（弹窗必须在手势里申请）
     needPrivacyTap: false,
     // 扫描列表为空时的引导
-    emptyHint: ''
+    emptyHint: '',
+    // 终端固件升级。capable 由读到 0x16 的版本号后置位 —— 没读到就不给升级入口，
+    // 而不是摆一个点了必然失败的按钮。
+    ota: {
+      phase: 'idle',
+      progress: 0,
+      title: '',
+      detail: '',
+      deviceVersion: '',
+      latestVersion: '',
+      hasUpdate: false,
+      checkFailed: false,
+      busy: false,
+      capable: false,
+      canRetry: false
+    }
   },
 
   onLoad() {
@@ -280,6 +308,8 @@ Page({
 
   onUnload() {
     this._unloaded = true
+    // OTA 的超时/进度定时器持有 deviceId 闭包，必须随页面一起收掉
+    this.stopNestOtaTimers()
     this.teardownConnection()
     this.stopScanTimers()
     // ⚠️ 不调 wx.closeBluetoothAdapter()：适配器是应用级的，index 页可能正连着
@@ -712,6 +742,12 @@ Page({
         }
         this._credCharId = credChar.uuid
         this._statusCharId = statusChar.uuid
+        // OTA 特征是可选的：老固件没有照样能配网，只是不显示升级块。
+        // 所以这里不 failConnection —— 缺 OTA 不是配网失败。
+        const fwCtrlChar = list.find(item => normalizeUuid(item.uuid) === NEST_PROV_FW_CTRL_UUID)
+        const fwInfoChar = list.find(item => normalizeUuid(item.uuid) === NEST_PROV_FW_INFO_UUID)
+        this._fwCtrlCharId = fwCtrlChar ? fwCtrlChar.uuid : ''
+        this._fwInfoCharId = fwInfoChar ? fwInfoChar.uuid : ''
         // 优先带响应写：凭据只有 1~3 片，性能差异可忽略，但逐片确认能精确定位失败片。
         const props = credChar.properties || {}
         this._credWriteType = props.writeNoResponse && !props.write ? 'writeNoResponse' : 'write'
@@ -750,6 +786,8 @@ Page({
         // notify 通道可能静默失效），也顺手拿到第一份状态。
         this.readStatus()
         this.startStatusPoll(deviceId, serviceId, characteristicId)
+        // OTA 特征是可选的，存在才订阅（内部会读一次 0x16 版本 + 拉云端版本）
+        this.enableNestOtaNotify()
       },
       fail: err => {
         this.failConnection(`状态通知订阅失败：${(err && err.errMsg) || (err && err.errCode) || '未知错误'}`)
@@ -764,6 +802,9 @@ Page({
     if (res.connected) {
       return
     }
+    // 升级过程中断开是**预期**（设备写完镜像会重启），不是失败。先让 OTA 状态机
+    // 切到「等待重连」，再拆连接 —— 否则一次成功的升级会被记成失败。
+    this.onNestOtaDisconnected()
     // 被动断开：只提示，不弹窗打断（用户可能只是走远了 / 终端休眠了）
     this.teardownConnection()
     this._deviceId = ''
@@ -879,6 +920,12 @@ Page({
   handleBleValueChange(res) {
     if (this._unloaded || !res || res.deviceId !== this._deviceId) {
       // 只认自己那台：index 页可能同时连着一只蝴蝶，它的状态包会走同一个全局回调
+      return
+    }
+    // OTA 状态包（0x15）与配网状态包（0x12）走同一个全局回调，按特征 UUID 分流。
+    if (this._fwCtrlCharId &&
+        normalizeUuid(res.characteristicId) === normalizeUuid(this._fwCtrlCharId)) {
+      this.handleNestOtaNotify(res.value)
       return
     }
     if (normalizeUuid(res.characteristicId) !== normalizeUuid(this._statusCharId)) {
@@ -1040,4 +1087,4 @@ Page({
       }
     })
   }
-})
+}, nestOtaMixin))
