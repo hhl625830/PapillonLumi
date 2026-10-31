@@ -594,6 +594,26 @@ esp_err_t nest_ble_central_init(void)
     return ESP_OK;
 }
 
+/* Scan duty (W2, 2026-10-31).
+ *
+ * The scan existed as itvl == window == 0x0010, i.e. the receiver is on 100 %
+ * of the time, forever (ble_gap_disc is started with BLE_HS_FOREVER). That is
+ * the most expensive legal setting: on ESP32-S3 the BLE RX is one of the
+ * largest single current draws on the board, and it was being paid even with no
+ * butterfly within range.
+ *
+ * With nothing connected the scan is only hunting for a butterfly that may not
+ * exist, so full duty buys discovery latency nobody asked for. Drop to ~20 %
+ * duty until something is actually online, then restore full duty so
+ * re-discovery after a dropout stays fast.
+ *
+ * Units are 0.625 ms slots: itvl 0x0050 = 50 ms period, window 0x0010 = 10 ms
+ * on-time -> 10/50 = 20 % duty (a 5x cut in receiver on-time). */
+#define NEST_BLE_SCAN_ITVL_IDLE    0x0050
+#define NEST_BLE_SCAN_WINDOW_IDLE  0x0010
+#define NEST_BLE_SCAN_ITVL_ACTIVE  0x0010
+#define NEST_BLE_SCAN_WINDOW_ACTIVE 0x0010
+
 esp_err_t nest_ble_central_start_scan(void)
 {
     /* Atomic test-and-set: claim the scanning slot under the lock so a
@@ -619,11 +639,16 @@ esp_err_t nest_ble_central_start_scan(void)
         return ESP_OK;
     }
 
+    /* W2: full duty only while a butterfly is actually online; idle duty
+     * otherwise (see the NEST_BLE_SCAN_* macros above). Window must stay
+     * <= itvl or the controller rejects the parameters. */
+    const bool any_online = nest_device_store_connection_count() > 0;
+
     struct ble_gap_disc_params disc_params = {
         .filter_duplicates = 1,
         .passive = 0,
-        .itvl = 0x0010,
-        .window = 0x0010,
+        .itvl = any_online ? NEST_BLE_SCAN_ITVL_ACTIVE : NEST_BLE_SCAN_ITVL_IDLE,
+        .window = any_online ? NEST_BLE_SCAN_WINDOW_ACTIVE : NEST_BLE_SCAN_WINDOW_IDLE,
         .limited = 0,
         .filter_policy = 0,
     };
@@ -637,7 +662,15 @@ esp_err_t nest_ble_central_start_scan(void)
         return ESP_FAIL;
     }
 
-    ESP_LOGI(TAG, "scanning for %s", CONFIG_PAPILLON_NEST_DEVICE_PREFIX);
+    /* W2 observable criterion: the duty actually requested is logged, so the
+     * idle/active switch can be confirmed from the serial log without a
+     * current probe (duty % = window / itvl). */
+    ESP_LOGI(TAG, "scanning for %s (%s duty: itvl=0x%04x window=0x%04x, %u%%), %u online",
+             CONFIG_PAPILLON_NEST_DEVICE_PREFIX,
+             any_online ? "active" : "idle",
+             (unsigned)disc_params.itvl, (unsigned)disc_params.window,
+             (unsigned)((disc_params.window * 100u) / disc_params.itvl),
+             (unsigned)nest_device_store_connection_count());
     return ESP_OK;
 }
 
