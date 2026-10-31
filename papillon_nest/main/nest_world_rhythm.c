@@ -1032,6 +1032,11 @@ static void pull_beat(void)
  * microphone unavailable. */
 #define MIC_RETRY_MS 2000
 #define MIC_REFUSE_LIMIT 5
+/* Time to let a stopping track finish its fade-out ramp before RHYTHM asks the
+ * arbiter for the microphone. The ramp is 30 ms (nest_playback_fx) and the
+ * decode loop services its command queue about every 26 ms, so 120 ms covers a
+ * normal handover with room for one slow tick. */
+#define MIC_HANDOVER_MS 120
 
 static uint8_t s_mic_refusals;
 /* A request that was accepted is not a request that was granted: it only posts
@@ -1050,28 +1055,28 @@ static void poll_mic_health(void)
         return;
     }
 
-    /* While a track is playing the path belongs to playback, and asking for
-     * the microphone here takes it away.
+    /* Entering RHYTHM hands the output path over from playback to capture, and
+     * the handover takes a moment: hiding MUSIC posts a stop (nest_ui.c), and
+     * the decode task still has to ramp the tail out and close the stream
+     * before the grant means anything.
      *
-     * The arbiter has exactly one owner, so a request that succeeds stops the
-     * track mid-phrase. Two seconds later this poll asks again, playback asks
-     * back, and the two worlds trade the channel for as long as the page is
-     * open: the track restarts from the top of the file every time and the
-     * microphone never holds the path long enough to produce a frame. Both
-     * halves look correct on their own, which is what made this hard to see.
+     * Asking the arbiter before that lands revokes the SD grant mid-ramp and
+     * cuts a live sample, which is audible as a click on the way into RHYTHM.
+     * So this defers - it does not give up.
      *
-     * Playback has its own route to the butterflies - nest_music_profile feeds
-     * them from the decoded stream - so RHYTHM does not need the room's
-     * microphone to react while a track is running. It needs it when the room
-     * is the only thing making sound. So: do not ask.
+     * The previous form returned here for as long as a track was playing,
+     * which is what made the world look dead when you swiped in from a
+     * playing MUSIC page: the microphone was never requested at all, and
+     * nothing on screen said why. Now the poll comes back after
+     * MIC_HANDOVER_MS, by which point the player has parked on IDLE and the
+     * path is clean. A track that is somehow still going only costs a few
+     * more polls, and the 2 s retry cadence is unchanged.
      *
-     * The health flag is deliberately left alone: it reports whether the
-     * microphone works, and "it works, we are just listening to something else
-     * right now" is a different answer from "it is down". */
-    if (nest_player_get_state() == NEST_PLAYER_STATE_PLAYING) {
-        /* Keep the retry clock moving so playback ending does not fire all the
-         * held-up attempts at once. */
-        s_mic_retry_ms = now_ms();
+     * The health flag is deliberately left alone either way: it answers
+     * "does the microphone work", and "waiting for playback to let go of the
+     * path" is not the same answer as "it is down". */
+    if (nest_player_get_state() != NEST_PLAYER_STATE_IDLE) {
+        s_mic_retry_ms = now_ms() + MIC_HANDOVER_MS - MIC_RETRY_MS;
         return;
     }
 

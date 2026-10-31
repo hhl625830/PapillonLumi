@@ -18,6 +18,7 @@
 #include "nest_world_nature.h"
 #include "nest_world_rhythm.h"
 #include "nest_motion.h"
+#include "nest_player.h"
 
 #include "assets/butterfly_color.c"
 #include "assets/butterfly_white.c"
@@ -2016,6 +2017,30 @@ void nest_ui_set_page(nest_page_t page)
     s_ui.page = page;
     set_page_visible_locked(page);
     nest_lcd_unlock();
+
+    /* Leaving MUSIC stops the track (裁定 2026-10-31, T53).
+     *
+     * Manual §7.11 used to let SD playback survive a move to TIME / COSMOS /
+     * NATURE - "a song becomes a habitat" read as the song outliving the page
+     * it started on. In use that rule only produced music with no visible
+     * state and no way to stop it: §7.11 also collapses the MUSIC sound field
+     * and hands butterfly response to the world you moved to, so the only
+     * trace left was the sound itself, and reaching it again meant swiping
+     * back. Superseded - see T53.
+     *
+     * It sits here and not in app_main's page-change block because the stop is
+     * a *queued* command: what decides the outcome is the order the two
+     * requests reach the arbiter, not the order they are issued. This runs
+     * before the world enter hooks below, so "release SD" is always queued
+     * ahead of "grant MIC". app_main only notices the page moved on its next
+     * 5 ms pass, by which point RHYTHM would already own the path and the
+     * decode task's fade-out ramp would be cut short mid-sample.
+     *
+     * Screensavers overlay rather than change page, so they never reach this
+     * call and §10.7 S6 still holds: a MUSIC screensaver keeps playing. */
+    if (page != NEST_PAGE_MUSIC) {
+        nest_player_stop();
+    }
 
     if (page == NEST_PAGE_NATURE) {
         nest_world_nature_enter();
