@@ -56,6 +56,11 @@ static const char *TAG = "nest_mic";
  * flag; the stop timeout is how long stop() waits for the pump to notice. */
 #define NEST_MIC_READ_TIMEOUT_MS 100
 #define NEST_MIC_STOP_TIMEOUT_MS 1000
+/* Extra wait granted after stop() disables the channel, before it gives up and
+ * deletes the pump. Short on purpose: a read that was waiting on the driver
+ * returns as soon as the channel stops, so this is tens of milliseconds of
+ * slack, not a second one. */
+#define NEST_MIC_STOP_GRACE_MS 200
 
 #define NEST_MIC_TASK_STACK  2560
 #define NEST_MIC_TASK_PRIO   5
@@ -66,8 +71,14 @@ static const char *TAG = "nest_mic";
  * -------------------------------------------------------------------------- */
 static i2s_chan_handle_t s_rx;
 static uint32_t          s_rate;
-static bool              s_running;
-static TaskHandle_t      s_task;
+/* volatile: both are written by nest_mic_stop() on the arbiter task and read
+ * by the pump task (s_running gates its read loop, s_task tells stop() whether
+ * it has exited). Without it the compiler is free to hoist the load out of the
+ * pump's loop - it can prove that neither i2s_channel_read() nor the sink
+ * callback touches these - and then the stop signal is never observed and
+ * stop() always falls through to its timeout. */
+static volatile bool         s_running;
+static volatile TaskHandle_t s_task;
 static nest_mic_sink_fn  s_sink;
 static void             *s_sink_ctx;
 
@@ -308,8 +319,13 @@ esp_err_t nest_mic_start(uint32_t sample_rate_hz, nest_mic_sink_fn sink, void *c
     s_running = true;
 
     if (sink != NULL) {
+        /* Through a plain local: s_task is volatile so the stop path cannot
+         * have its read hoisted out of the wait loop, and xTaskCreate() wants
+         * a non-volatile TaskHandle_t *. */
+        TaskHandle_t created = NULL;
         BaseType_t ok = xTaskCreate(mic_task, "nest_mic", NEST_MIC_TASK_STACK, NULL,
-                                    NEST_MIC_TASK_PRIO, &s_task);
+                                    NEST_MIC_TASK_PRIO, &created);
+        s_task = created;
         if (ok != pdPASS) {
             ESP_LOGE(TAG, "cannot create the capture task");
             s_running = false;
@@ -353,13 +369,30 @@ void nest_mic_stop(void)
             waited += 10;
         }
         if (s_task != NULL) {
-            /* The pump missed the deadline - most likely blocked in a read.
-             * Deleting it is the only way to reclaim the stack; the I2S channel
-             * is released right after, so it cannot touch a freed handle. */
-            ESP_LOGW(TAG, "capture task did not exit within %u ms - deleting it",
-                     (unsigned)NEST_MIC_STOP_TIMEOUT_MS);
-            vTaskDelete(s_task);
-            s_task = NULL;
+            /* The pump missed the deadline - most likely blocked in
+             * i2s_channel_read(), which takes the driver's own semaphore for
+             * the whole call. Deleting a task that holds it leaks that
+             * semaphore: the driver never gives it back, so rx_close() and
+             * every read after the next nest_mic_start() fail and capture
+             * silently produces nothing. Disabling the channel makes the
+             * pending read return, so try that before reaching for the
+             * delete - the delete is still the last resort, not the plan. */
+            if (s_rx != NULL) {
+                ESP_LOGW(TAG, "capture task stuck for %u ms; disabling the channel "
+                              "to unblock its read",
+                         (unsigned)NEST_MIC_STOP_TIMEOUT_MS);
+                (void)i2s_channel_disable(s_rx);
+            }
+            uint32_t grace = 0;
+            while (s_task != NULL && grace < NEST_MIC_STOP_GRACE_MS) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+                grace += 10;
+            }
+            if (s_task != NULL) {
+                ESP_LOGW(TAG, "capture task still alive after disabling - deleting it");
+                vTaskDelete(s_task);
+                s_task = NULL;
+            }
         }
     }
 
