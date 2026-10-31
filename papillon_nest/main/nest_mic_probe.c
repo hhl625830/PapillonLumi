@@ -310,7 +310,7 @@ static esp_err_t rx_open(uint32_t rate, gpio_num_t din, probe_fmt_t fmt,
     *out_rx = NULL;
 
     const i2s_chan_config_t chan_cfg = {
-        .id = I2S_NUM_AUTO,
+        .id = I2S_NUM_1,
         .role = I2S_ROLE_MASTER,
         .dma_desc_num = NEST_MIC_PROBE_DMA_DESC_NUM,
         .dma_frame_num = NEST_MIC_PROBE_DMA_FRAME_NUM,

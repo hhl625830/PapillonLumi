@@ -33,8 +33,12 @@
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "esp_check.h"
+#include "esp_pm.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -75,6 +79,18 @@ static const char *TAG = "nest_audio";
 
 #define NEST_AUDIO_DEFAULT_VOLUME 70
 
+/* Volume persistence.
+ *
+ * The volume slider is dragged from the LVGL touch-dispatch path, and an NVS
+ * write is a hardware side effect - AGENTS.md R6 forbids those inside the LVGL
+ * lock. So nest_audio_set_volume() only marks the value dirty, and the app task
+ * calls nest_audio_volume_commit() outside the lock. The commit additionally
+ * waits for the slider to be still, so one drag is one flash write rather than
+ * one per polled position. */
+#define NEST_AUDIO_NVS_NS          "nest_audio"
+#define NEST_AUDIO_NVS_KEY_VOLUME  "volume"
+#define NEST_AUDIO_VOLUME_SETTLE_MS 400
+
 /* Software volume chunk: 128 stereo frames = 512 B on the stack. Kept small so
  * the write path never becomes a KB-scale static buffer. */
 #define NEST_AUDIO_GAIN_CHUNK_FRAMES 128
@@ -101,6 +117,18 @@ typedef struct {
 } nest_audio_state_t;
 
 static nest_audio_state_t s_audio;
+
+/* Volume-persistence bookkeeping - see the NEST_AUDIO_NVS_* block above for why
+ * the write is deferred out of the LVGL path. */
+static bool    s_volume_dirty = false;
+static int64_t s_volume_change_ms = 0;
+
+/* PM lock held while the I2S TX stream is running. With DFS on (min=80 MHz) the
+ * decode/feed loop yields inside each i2s_channel_write (<=200 ms), and DFS can
+ * drop APB/CPU to 80 MHz in that window - slowing the feed and starving the I2S
+ * DMA, which reads as underrun / "plays for a bit then goes silent". Holding
+ * CPU_FREQ_MAX keeps the clock and throughput steady for the whole track. */
+static esp_pm_lock_handle_t s_pm_lock = NULL;
 
 /* ------------------------------------------------------------------ */
 /* Diagnostics                                                         */
@@ -190,6 +218,27 @@ esp_err_t nest_audio_init(void)
     memset(&s_audio, 0, sizeof(s_audio));
     s_audio.volume = NEST_AUDIO_DEFAULT_VOLUME;
 
+    /* Restore the last volume the user picked. An unset key simply leaves the
+     * default, so a first boot and a wiped NVS behave the same. */
+    nvs_handle_t vol_h = 0;
+    if (nvs_open(NEST_AUDIO_NVS_NS, NVS_READONLY, &vol_h) == ESP_OK) {
+        uint8_t saved = 0;
+        if (nvs_get_u8(vol_h, NEST_AUDIO_NVS_KEY_VOLUME, &saved) == ESP_OK && saved <= 100) {
+            s_audio.volume = saved;
+            ESP_LOGI(TAG, "restored volume %u%%", (unsigned)saved);
+        }
+        nvs_close(vol_h);
+    }
+
+#if defined(CONFIG_PM_ENABLE)
+    /* Created once so it can be acquired/released per playback. A failure here is
+     * non-fatal: playback still works, it just forgoes the DFS guard. */
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "nest_audio", &s_pm_lock) != ESP_OK) {
+        ESP_LOGW(TAG, "PM lock create failed; playback runs without CPU-freq guard");
+        s_pm_lock = NULL;
+    }
+#endif
+
 #if NEST_AUDIO_PA_PIN >= 0
     gpio_config_t pa_cfg = {
         .pin_bit_mask = 1ULL << NEST_AUDIO_PA_PIN,
@@ -215,7 +264,12 @@ esp_err_t nest_audio_init(void)
 
 esp_err_t nest_audio_start(uint32_t sample_rate)
 {
-    if (s_audio.running && s_audio.sample_rate == sample_rate) {
+    /* was_running tells the two transition paths apart: the rate-change branch
+     * below already holds the PM lock (acquired on the first start), so it must
+     * NOT acquire again. */
+    const bool was_running = s_audio.running;
+
+    if (was_running && s_audio.sample_rate == sample_rate) {
         return ESP_OK;
     }
 
@@ -224,7 +278,11 @@ esp_err_t nest_audio_start(uint32_t sample_rate)
 
     if (!s_audio.tx_chan) {
         i2s_chan_config_t chan_cfg = {
-            .id = I2S_NUM_AUTO,
+            /* Pinned to I2S0 (TX). The microphone (RX) is pinned to I2S1, so the
+             * two never contend for a peripheral, and AUTO can no longer pick a
+             * port whose GPIO matrix cannot route BCK/WS/DOUT to IO48/38/47 -
+             * the usual cause of a silent PCM5101A. */
+            .id = I2S_NUM_0,
             .role = I2S_ROLE_MASTER,
             .dma_desc_num = NEST_AUDIO_DMA_DESC_NUM,
             .dma_frame_num = NEST_AUDIO_DMA_FRAME_NUM,
@@ -281,6 +339,11 @@ esp_err_t nest_audio_start(uint32_t sample_rate)
     vTaskDelay(pdMS_TO_TICKS(NEST_AUDIO_PA_ON_DELAY_MS));
     pa_set(true);
     s_audio.running = true;
+    if (!was_running && s_pm_lock) {
+        /* First transition into the running state: take the CPU-freq lock so DFS
+         * cannot starve the I2S feed (see s_pm_lock). */
+        esp_pm_lock_acquire(s_pm_lock);
+    }
     ESP_LOGI(TAG, "audio stream started @ %" PRIu32 "Hz", sample_rate);
     return ESP_OK;
 }
@@ -314,6 +377,10 @@ esp_err_t nest_audio_stop(void)
         (void)i2s_channel_disable(s_audio.tx_chan);
     }
     s_audio.running = false;
+    /* Release the CPU-freq lock so DFS can idle the chip again. */
+    if (s_pm_lock) {
+        esp_pm_lock_release(s_pm_lock);
+    }
     ESP_LOGI(TAG, "audio stream stopped");
     return ESP_OK;
 }
@@ -323,8 +390,13 @@ esp_err_t nest_audio_set_volume(uint8_t percent)
     if (percent > 100) {
         percent = 100;
     }
+    if (percent == s_audio.volume) {
+        return ESP_OK;
+    }
     s_audio.volume = percent;
     /* Applied on the next write - the DAC has no volume register. */
+    s_volume_dirty = true;
+    s_volume_change_ms = esp_timer_get_time() / 1000;
     return ESP_OK;
 }
 
@@ -332,3 +404,87 @@ uint8_t nest_audio_get_volume(void)
 {
     return s_audio.volume;
 }
+
+esp_err_t nest_audio_volume_commit(void)
+{
+    if (!s_volume_dirty) {
+        return ESP_OK;
+    }
+    /* Let the slider settle first: a drag calls the setter on every polled
+     * position, and each call would otherwise be its own flash write. */
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (now_ms - s_volume_change_ms < NEST_AUDIO_VOLUME_SETTLE_MS) {
+        return ESP_OK;
+    }
+
+    nvs_handle_t handle = 0;
+    if (nvs_open(NEST_AUDIO_NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    esp_err_t err = nvs_set_u8(handle, NEST_AUDIO_NVS_KEY_VOLUME, s_audio.volume);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+
+    if (err == ESP_OK) {
+        s_volume_dirty = false;
+        ESP_LOGI(TAG, "volume %u%% saved", (unsigned)s_audio.volume);
+    } else {
+        ESP_LOGW(TAG, "volume save failed: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+/* ------------------------------------------------------------------ */
+/* Diagnostic: on-board "no audio" probe                               */
+/* ------------------------------------------------------------------ */
+
+#ifndef NEST_AUDIO_SELFTEST_AT_BOOT
+#define NEST_AUDIO_SELFTEST_AT_BOOT 0
+#endif
+
+#if NEST_AUDIO_SELFTEST_AT_BOOT
+#include <math.h>
+
+/*
+ * Emits a short, fixed 1 kHz tone at 8 kHz (slow, easy-to-scope BCK) straight
+ * down the I2S0 -> PCM5101A path, then reports how many frames the DMA
+ * accepted. Purpose: when the user reports "no sound", this isolates the fault
+ * to the I2S/DAC hardware (no data on IO47, or DAC not locking BCK) versus the
+ * SD/decoder/UI stack (which this path bypasses entirely).
+ *
+ * Disabled by default - enable only on the bench, otherwise every boot chirps.
+ */
+esp_err_t nest_audio_selftest(void)
+{
+    const uint32_t rate = 8000;
+    const uint32_t tone_hz = 1000;
+    const size_t frames = rate / 10; /* ~100 ms */
+    const float pi = 3.14159265f;
+    int16_t *buf = heap_caps_malloc(frames * 2 * sizeof(int16_t), MALLOC_CAP_INTERNAL);
+    if (!buf) {
+        ESP_LOGE(TAG, "selftest: no memory for %u frames", (unsigned)frames);
+        return ESP_ERR_NO_MEM;
+    }
+    for (size_t i = 0; i < frames; ++i) {
+        const int16_t s = (int16_t)(9000.0f * sinf(2.0f * pi * (float)tone_hz * (float)i / (float)rate));
+        buf[2 * i] = s;
+        buf[2 * i + 1] = s;
+    }
+
+    esp_err_t ret = nest_audio_start(rate);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "selftest: nest_audio_start failed: %s", esp_err_to_name(ret));
+        heap_caps_free(buf);
+        return ret;
+    }
+    ret = nest_audio_write(buf, frames);
+    ESP_LOGI(TAG, "selftest: wrote %u stereo frames @ %uHz -> %s "
+                  "(scope IO48=BCK IO38=WS IO47=DOUT; DAC must lock BCK)",
+             (unsigned)frames, (unsigned)rate, esp_err_to_name(ret));
+    nest_audio_stop();
+    heap_caps_free(buf);
+    return ret;
+}
+#endif /* NEST_AUDIO_SELFTEST_AT_BOOT */

@@ -61,6 +61,40 @@ esp_err_t nest_audio_set_volume(uint8_t percent);
 
 uint8_t nest_audio_get_volume(void);
 
+/*
+ * Persist the current volume to NVS.
+ *
+ * Call this from a task context and never from inside the LVGL lock - AGENTS.md
+ * R6 lists NVS writes as a hardware side effect, and the volume slider is
+ * dragged from the touch-dispatch path. nest_audio_set_volume() only marks the
+ * value dirty; this performs the deferred write, and only once the value has
+ * been stable for NEST_AUDIO_VOLUME_SETTLE_MS so one drag is one flash write.
+ */
+esp_err_t nest_audio_volume_commit(void);
+
+/*
+ * Bench-only probe switch.
+ *
+ * This lives in the HEADER on purpose. The call site is in app_main.c, and a
+ * macro defined only inside nest_audio.c is invisible there - so
+ * `#if NEST_AUDIO_SELFTEST_AT_BOOT` in app_main.c silently evaluated to 0 and
+ * the probe never ran while the switch looked like it was on. Both translation
+ * units have to see the same value, so the switch belongs here.
+ *
+ * Default 0 (production). Set to 1 on the bench to chirp at boot, then revert.
+ */
+#ifndef NEST_AUDIO_SELFTEST_AT_BOOT
+#define NEST_AUDIO_SELFTEST_AT_BOOT 0
+#endif
+
+/*
+ * Diagnostic only. Emits a short 1 kHz tone at 8 kHz down the I2S0 -> PCM5101A
+ * path so a "no audio" report can be isolated to the DAC/I2S hardware versus the
+ * SD/decoder/UI stack. Gated by NEST_AUDIO_SELFTEST_AT_BOOT (default off) - see
+ * nest_audio.c; do not call in production builds.
+ */
+esp_err_t nest_audio_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -93,7 +93,11 @@ static int16_t *s_mono;
 static esp_err_t rx_open(uint32_t rate)
 {
     const i2s_chan_config_t chan_cfg = {
-        .id = I2S_NUM_AUTO,
+        /* Pinned to I2S1 (RX). The playback path is pinned to I2S0 (TX); keeping
+         * the two on separate, explicit peripherals removes any chance of the
+         * AUTO allocator handing both the same port or one whose GPIO matrix
+         * cannot route the mic's IO2/IO15/IO39. */
+        .id = I2S_NUM_1,
         .role = I2S_ROLE_MASTER,
         .dma_desc_num = NEST_MIC_DMA_DESC_NUM,
         .dma_frame_num = NEST_MIC_DMA_FRAME_NUM,
