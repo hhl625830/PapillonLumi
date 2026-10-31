@@ -2028,13 +2028,23 @@ void nest_ui_set_page(nest_page_t page)
      * trace left was the sound itself, and reaching it again meant swiping
      * back. Superseded - see T53.
      *
-     * It sits here and not in app_main's page-change block because the stop is
-     * a *queued* command: what decides the outcome is the order the two
-     * requests reach the arbiter, not the order they are issued. This runs
-     * before the world enter hooks below, so "release SD" is always queued
-     * ahead of "grant MIC". app_main only notices the page moved on its next
-     * 5 ms pass, by which point RHYTHM would already own the path and the
-     * decode task's fade-out ramp would be cut short mid-sample.
+     * It sits here and not in app_main's page-change block so the stop is
+     * queued before the world enter hooks below run.
+     *
+     * That ordering is necessary but NOT sufficient, and the distinction bit
+     * us: the stop goes to the decode task's command queue while a microphone
+     * request goes to the arbiter's request queue, and two different consumers
+     * means enqueue order guarantees nothing about execution order. Measured
+     * on hardware, the arbiter won every time - it granted MIC mid-ramp, the
+     * player lost the path and stopped with "source_write failed" instead of
+     * stopping on purpose. What actually makes the handover safe is the wait
+     * on the other side: RHYTHM does not request the microphone on entry, it
+     * opens a handover window and lets its 80 ms poll ask once the player has
+     * really returned to IDLE (nest_world_rhythm.c). Wait on state, not on
+     * elapsed time.
+     *
+     * app_main is still the wrong place: it only notices the page moved on its
+     * next 5 ms pass, by which point RHYTHM has already had a turn.
      *
      * Screensavers overlay rather than change page, so they never reach this
      * call and §10.7 S6 still holds: a MUSIC screensaver keeps playing. */

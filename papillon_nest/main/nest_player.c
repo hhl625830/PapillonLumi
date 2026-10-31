@@ -130,6 +130,23 @@ static void set_music_energy(uint8_t energy)
     portEXIT_CRITICAL(&s_state_lock);
 }
 
+/* Stop is the one transition that may not leave a residue.
+ *
+ * The envelope above only ever decays while the decode loop is feeding it, so a
+ * track that stops mid-phrase parks the last peak forever: nothing calls
+ * set_music_energy() again, and the held value is what both the MUSIC ring and
+ * the butterfly sync would publish next time. A frozen bar on a stopped player
+ * reads as a stuck UI, and a non-zero energy on a release frame contradicts the
+ * stillness MUSIC asks for. Track-to-track changes deliberately do *not* clear
+ * it - there the envelope carries across, which is what keeps the ring alive
+ * between songs. */
+static void clear_music_energy(void)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    s_music_energy = 0;
+    portEXIT_CRITICAL(&s_state_lock);
+}
+
 /* Integer square root (Newton's method; converges in a few iterations for
  * 32-bit inputs, no FPU needed). */
 static uint32_t isqrt_u32(uint32_t n)
@@ -289,6 +306,7 @@ static bool play_mp3(FILE *f, size_t index)
             switch (msg.cmd) {
             case NEST_PLAYER_CMD_STOP:
                 set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+                clear_music_energy();
                 advance = false;
                 /* T49: ramp the tail out on real decoded PCM before closing,
                  * so the PA/DAC switch-off does not step on a live sample. */
@@ -659,6 +677,7 @@ static bool play_wav(FILE *f, size_t index)
             switch (msg.cmd) {
             case NEST_PLAYER_CMD_STOP:
                 set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+                clear_music_energy();
                 advance = false;
                 /* T49: ramp the tail out on real decoded PCM before closing,
                  * so the PA/DAC switch-off does not step on a live sample. */
@@ -919,10 +938,13 @@ uint8_t nest_player_get_music_energy(void)
  * layer translates that into protocol commands. The player therefore never
  * speaks in command ids - or to the effect layer - any more.
  *
- * This stays a resident task rather than something the MUSIC world drives: the
- * manual requires playback - and the butterflies reacting to it - to continue
- * while the user is on TIME / COSMOS / NATURE. Pinned to core 0 so it never
- * contends with the decode task on core 1. */
+ * This stays a resident task rather than something the MUSIC world drives,
+ * even though playback now stops on leaving MUSIC (T53 superseded §7.11's
+ * first rule). Being resident is still what makes the tail end correct: the
+ * task is what notices the state left PLAYING and emits the release frame, so
+ * the butterflies stop reacting on their own rather than needing the page to
+ * clean up after itself. Pinned to core 0 so it never contends with the decode
+ * task on core 1. */
 static void music_sync_task(void *arg)
 {
     (void)arg;
