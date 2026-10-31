@@ -298,9 +298,9 @@ typedef struct {
  *
  * Rendering: plain lv_line strokes over static point arrays - no copy, no
  * buffer, no per-frame copy. The 6 strokes live under one transparent
- * motif_group container so a single LVGL animation can translate/rotate/fade
- * the whole sketch. Each motif declares a motion archetype - cicada JUMPs in
- * from below, geese FLY up, leaves FALL with a sway+tumble - so the seasonal
+ * motif_group container so a single LVGL animation can translate/fade the whole
+ * sketch. Each motif declares a motion archetype - cicada JUMPs in from below,
+ * geese FLY up, leaves FALL with a sway - so the seasonal
  * material "comes alive" instead of sitting static. Only the motif's small
  * dirty region repaints per frame (same order as the existing particle field),
  * so the T47 full-frame DMA bounce path is untouched.
@@ -823,8 +823,19 @@ static void motif_anim_cb(void *var, int32_t v)
     const int32_t el     = (int32_t)(lv_tick_get() - s_nature.motif_start_ms);
     const int32_t ENTER  = 1100;
     const float   p      = mtf_clamp01((float)el / (float)ENTER);
-    float dx = 0.0f, dy = 0.0f, rot = 0.0f, opa = 0.0f;
+    float dx = 0.0f, dy = 0.0f, opa = 0.0f;
 
+    /* 持续动画：入场 jump/fly/fall，落定后缓慢摆动，素材始终"活着"。
+     *
+     * 只用平移 + 淡入驱动，严禁 transform_rotation/zoom：变换绘制会让 LVGL
+     * 额外申请一块变换缓冲(内部 DMA)。本页每次刷屏本身就要从 internal DMA
+     * 借用一块连续 bounce 缓冲(nest_lcd.c: 帧缓冲在 PSRAM，SPI 不能直发)，
+     * 再叠变换缓冲会把余量压得更薄。平移走普通重绘路径，与既有粒子场同量级。
+     *
+     * 2026-10-24 实测：真正把屏幕打死的不是这里的重绘频率，而是单次 bounce
+     * 请求(5760 B)超过 internal DMA 的 largest 连续块(5632 B)。那次已通过把
+     * NEST_LVGL_DRAW_BUF_LINES 降到 4 修复，largest 回到 10752 B、余量 3.7 倍，
+     * 所以持续动画是安全的。 */
     switch (s_nature.motif_behavior) {
     case MOTIF_JUMP: {              /* 蝉：从下方弹入，落定后轻浮 */
         float pe = mtf_ease_out_back(p);
@@ -833,26 +844,20 @@ static void motif_anim_cb(void *var, int32_t v)
         if (el > ENTER) dy += sinf((float)(el - ENTER) * 0.004f) * 3.0f;
         break;
     }
-    case MOTIF_FLY: {                /* 雁：从下方缓升"飞起来"，落定后飘移 + 微振翅 */
+    case MOTIF_FLY: {                /* 雁：从下方缓升"飞起来"，落定后飘移 */
         float pe = mtf_ease_out(p);
-        dy  =  (1.0f - pe) * 55.0f;   /* 起始在下方，上升归位 */
+        dy  =  (1.0f - pe) * 55.0f;
         dx  = -(1.0f - pe) * 12.0f;
         opa = p;
-        if (el > ENTER) {
-            dx  += sinf((float)(el - ENTER) * 0.0016f) * 7.0f;
-            rot  = sinf((float)(el - ENTER) * 0.004f) * 3.0f;
-        }
+        if (el > ENTER) dx += sinf((float)(el - ENTER) * 0.0016f) * 7.0f;
         break;
     }
-    case MOTIF_FALL: {               /* 落叶：从上方带摇摆飘落 + 翻滚 */
+    case MOTIF_FALL: {               /* 落叶：从上方带摇摆飘落 */
         float pe = mtf_ease_in_out(p);
         dy  = -(1.0f - pe) * 130.0f;
         dx  = sinf(p * (float)M_PI) * 26.0f;
         opa = p;
-        if (el > ENTER) {
-            dx  += sinf((float)(el - ENTER) * 0.002f) * 12.0f;
-            rot  = sinf((float)(el - ENTER) * 0.0015f) * 10.0f;
-        }
+        if (el > ENTER) dx += sinf((float)(el - ENTER) * 0.002f) * 12.0f;
         break;
     }
     default:
@@ -862,7 +867,6 @@ static void motif_anim_cb(void *var, int32_t v)
 
     lv_obj_set_x(s_nature.motif_group, MOTIF_ORIGIN_X + (int32_t)dx);
     lv_obj_set_y(s_nature.motif_group, MOTIF_ORIGIN_Y + (int32_t)dy);
-    lv_obj_set_style_transform_rotation(s_nature.motif_group, (int32_t)(rot * 10.0f), 0); /* 0.1° units */
     lv_obj_set_style_opa(s_nature.motif_group, (lv_opa_t)(mtf_clamp01(opa) * LV_OPA_60), 0);
 }
 
