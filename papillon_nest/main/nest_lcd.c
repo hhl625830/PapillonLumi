@@ -58,7 +58,7 @@
 #define NEST_LCD_BACKLIGHT_MAX_DUTY ((1 << NEST_LCD_BACKLIGHT_RES) - 1)
 #define NEST_LCD_BACKLIGHT_DEFAULT 70
 
-/* 8 lines. The LVGL draw buffers themselves live in PSRAM (see nest_lcd_init),
+/* 4 lines. The LVGL draw buffers themselves live in PSRAM (see nest_lcd_init),
  * which keeps the scarce internal DRAM free for BLE/Wi-Fi. But the SPI master
  * driver cannot DMA straight out of PSRAM here (see psram_dma_direct below), so
  * for EVERY queued transaction it does
@@ -78,6 +78,26 @@
  * 8 lines -> 5.76 KB requests, roughly a third of the internal DRAM pressure
  * per flush and far more likely to be satisfiable in a fragmented heap.
  *
+ * 2026-10-24: 8 lines turned out to be STILL too big, and the earlier "8 lines
+ * is fine" reading was wrong because it compared against a 11-12 KB largest
+ * block measured during INIT, not at runtime. Long-run serial capture on the
+ * real device shows the steady-state picture:
+ *     W (23960) heap low-water: intDMA 9199 B free / 5632 B largest
+ *     W (28960) heap low-water: intDMA 9135 B free / 5632 B largest
+ *     E (34679) Failed to allocate priv TX buffer   <- entering audio + Wi-Fi off
+ * i.e. ~9 KB is FREE the whole time and the allocation still fails, because
+ * the request needs 5760 B CONTIGUOUS and the largest block is 5632 B - short
+ * by 128 bytes. It is pure fragmentation, not exhaustion, and the device sits
+ * ON the edge from the moment it is idle, so any transient (entering
+ * MUSIC/RHYTHM and tearing down the Wi-Fi association) pushes it over and the
+ * screen freezes for good (every later flush fails the same way).
+ *
+ * 4 lines -> 2.88 KB requests, 78% headroom against the lowest largest block
+ * ever observed at runtime (5120 B at t=159 s). The draw buffer row count and
+ * max_transfer_sz are derived from this same macro, so one flush is still ONE
+ * transaction - lowering it does NOT split flushes - and the extra transactions
+ * cost nothing on the wire because the SPI clock is nowhere near saturated.
+ *
  * psram_dma_direct (= SPI_TRANS_DMA_USE_PSRAM) is deliberately left OFF here.
  * It was historically avoided because on an earlier IDF it yielded a BLACK
  * SCREEN (GPDMA read PSRAM directly, saw not-yet-written-back cache lines).
@@ -86,9 +106,18 @@
  * died at boot (DMA TX underflow / recycle spi transactions failed / reboot
  * loop), so the historical conclusion stands and the flag stays 0. The T47
  * root-cause fix therefore goes through M1 (draw buffer in internal
- * DMA-capable RAM, single buffer), not through eliminating the bounce. 8 lines
- * keeps the per-flush internal bounce request at 5.76 KB. */
-#define NEST_LVGL_DRAW_BUF_LINES 8
+ * DMA-capable RAM, single buffer), not through eliminating the bounce. Until
+ * M1 lands, NEST_LVGL_DRAW_BUF_LINES is what keeps the per-flush internal
+ * bounce request inside the largest block runtime actually offers.
+ *
+ * 2026-10-24 (follow-up): that per-flush request is gone entirely. lvgl_flush_cb
+ * now copies into s_flush_bounce, one buffer allocated once in internal DMA RAM,
+ * so the pointer handed to the driver is esp_ptr_dma_capable() and
+ * spicommon_dma_setup_priv_buffer() never allocates. NEST_LVGL_DRAW_BUF_LINES
+ * now only sizes that resident bounce; it no longer has to fit inside whatever
+ * largest block a fragmented heap happens to offer, and shrinking it further is
+ * no longer a fix for anything. */
+#define NEST_LVGL_DRAW_BUF_LINES 4
 
 /* nest_dma_budget.h is what the OTA modules read (they are L0 and must not pull
  * in LVGL, so they cannot use this file's constants). This assert is what keeps
@@ -164,6 +193,26 @@ static esp_timer_handle_t s_flush_wdt = NULL;
  * completion ISR is unsafe). */
 static int64_t  s_flush_start_us;
 static uint32_t s_flush_px;
+
+/* 常驻 internal-DMA bounce 缓冲（2026-10-24：切页死屏的根治）。
+ *
+ * 帧缓冲在 PSRAM，SPI 不能直发，于是 spi_common.c 每次事务都要临时申请一块
+ * 连续的 internal DMA 缓冲再释放（spicommon_dma_setup_priv_buffer）。稳态下
+ * intDMA 只剩 ~9 KB 空闲、最大连续块 5120 B，而 8 行时每次要 5760 B —— 申请
+ * 必然失败，事务根本没进队列，完成中断永不来，屏幕就此冻住（日志里
+ * "Failed to allocate priv TX buffer" 和 "flush stuck" 一一对应）。
+ * 缩小行数只是把申请压进最大块以内，仍在反复申请/释放、仍在碎片化。
+ *
+ * 根治办法是自己持有一块 internal DMA 缓冲：刷屏前把 PSRAM 里的渲染结果拷
+ * 进来，交给驱动的指针本身就是 internal DMA，esp_ptr_dma_capable() 为真，
+ * need_malloc 为假，驱动一次都不再申请。代价是一次 memcpy，与它原本要做的
+ * bounce 拷贝同量级，且拷到 internal 之后再做字节交换比在 PSRAM 上快。
+ *
+ * 独占性成立：LVGL 在 draw_buf_flush()/refr_area_part() 里都会先
+ * wait_for_flushing()，任一时刻只有一笔事务在飞，所以复用同一块缓冲安全。
+ * 大小取 NEST_LCD_SPI_MAX_TRANSFER_SIZE（= 一次刷屏的最大字节数），越界时
+ * 退回原来的直传路径，绝不越界写。 */
+static uint8_t *s_flush_bounce = NULL;
 static uint32_t s_flush_count, s_flush_full_count;
 static uint64_t s_flush_sum_us, s_flush_full_sum_us;
 static uint32_t s_flush_max_us, s_flush_full_max_us;
@@ -447,6 +496,40 @@ static esp_err_t init_backlight(void)
 void nest_lcd_set_backlight(uint8_t percent)
 {
     set_backlight(percent);
+}
+
+/* Deep-idle power lever: when the screensaver engages we put the ST77916 into
+ * sleep (SLPIN) and switch the backlight fully off. The panel retains its GRAM,
+ * so on wake (SLPOUT + the 120 ms the controller needs before commands, then
+ * DISPON) the last frame is still there. The 120 ms is taken from the vendor
+ * init table's {0x11, ..., 120} entry - the controller ignores traffic sent
+ * before it.
+ *
+ * Re-entry is guarded so a steady-state screensaver tick never re-pokes the
+ * controller. set_backlight() still ramps independently, so the two move
+ * together on the saver edge without fighting. */
+static bool s_display_sleeping = false;
+
+esp_err_t nest_lcd_display_sleep(bool sleep)
+{
+    if (!s_panel || !s_panel_io || !s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sleep == s_display_sleeping) {
+        return ESP_OK;
+    }
+    if (sleep) {
+        esp_lcd_panel_io_tx_param(s_panel_io, 0x10, NULL, 0); /* SLPIN */
+        vTaskDelay(pdMS_TO_TICKS(5));
+        esp_lcd_panel_disp_on_off(s_panel, false);            /* DISPOFF */
+    } else {
+        esp_lcd_panel_io_tx_param(s_panel_io, 0x11, NULL, 0); /* SLPOUT */
+        vTaskDelay(pdMS_TO_TICKS(120));                       /* tSLPOUT */
+        esp_lcd_panel_disp_on_off(s_panel, true);             /* DISPON */
+    }
+    s_display_sleeping = sleep;
+    ESP_LOGI(TAG, "display %s", sleep ? "sleep" : "wake");
+    return ESP_OK;
 }
 
 static esp_err_t install_lcd_io(uint32_t pclk_hz, esp_lcd_panel_io_handle_t *io_handle)
@@ -734,7 +817,18 @@ static void lvgl_flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t 
      *     emit the swapped byte order directly either.
      * The scan is therefore unavoidable, and it is part of what the Step 0
      * flush probe below measures. */
-    lv_draw_sw_rgb565_swap(px_map, px_cnt);
+    /* 拷进常驻 internal DMA bounce 再做交换（有 bounce 时）：交给驱动的指针
+     * 必须是 internal DMA，否则驱动每次都要自己申请/释放一块临时缓冲。
+     * 字节交换放在 internal 上做，比在 PSRAM 上原地扫一遍更快。 */
+    uint8_t *tx_buf = px_map;
+    const size_t tx_bytes = (size_t)px_cnt * 2u;   /* RGB565 */
+    if (s_flush_bounce != NULL && tx_bytes <= NEST_LCD_SPI_MAX_TRANSFER_SIZE) {
+        memcpy(s_flush_bounce, px_map, tx_bytes);
+        lv_draw_sw_rgb565_swap(s_flush_bounce, px_cnt);
+        tx_buf = s_flush_bounce;
+    } else {
+        lv_draw_sw_rgb565_swap(px_map, px_cnt);
+    }
 
     /* Step 0 probe: sample the dirty rect every 32 flushes (~once a second at
      * idle). Pixel counts alone say HOW MUCH is redrawn; the coordinates say
@@ -785,7 +879,7 @@ static void lvgl_flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t 
     esp_err_t ret = ESP_FAIL;
     for (int attempt = 0; attempt < 3; ++attempt) {
         ret = esp_lcd_panel_draw_bitmap(s_panel, offsetx1, offsety1,
-                                        offsetx2 + 1, offsety2 + 1, px_map);
+                                        offsetx2 + 1, offsety2 + 1, tx_buf);
         if (ret == ESP_OK) {
             break;
         }
@@ -905,7 +999,7 @@ static esp_err_t init_lvgl(void)
          * here is what used to starve every later flush (see the note above
          * NEST_LVGL_DRAW_BUF_LINES). */
         const uint8_t lines = use_psram ? NEST_LVGL_DRAW_BUF_LINES
-                                        : (attempt == 1 ? 8 : 4);
+                                        : (attempt == 1 ? 4 : 2);
         const uint32_t caps = use_psram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA)
                                         : (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
         const size_t sz = NEST_LCD_H_RES * lines * sizeof(lv_color16_t);
@@ -936,6 +1030,21 @@ static esp_err_t init_lvgl(void)
     lv_display_set_buffers(s_display, buf1, buf2, draw_buffer_sz, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_color_format(s_display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_flush_cb(s_display, lvgl_flush_cb);
+
+    /* 常驻 bounce：此刻（BLE/Wi-Fi 起来之前）internal DRAM 还有 ~227 KB，
+     * 一次性拿走 NEST_LCD_SPI_MAX_TRANSFER_SIZE 换掉之后每一次刷屏的临时申请。
+     * 拿不到就照旧走驱动自己的分配路径并告警，而不是起不来。 */
+    s_flush_bounce = heap_caps_aligned_alloc(NEST_LCD_DMA_ALIGN,
+                                             NEST_LCD_SPI_MAX_TRANSFER_SIZE,
+                                             MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (s_flush_bounce != NULL) {
+        ESP_LOGI(TAG, "flush bounce %u B resident in internal DRAM (no per-flush alloc)",
+                 (unsigned)NEST_LCD_SPI_MAX_TRANSFER_SIZE);
+    } else {
+        ESP_LOGW(TAG, "flush bounce alloc failed (%u B internal DMA) - falling back to "
+                      "per-flush priv TX allocation",
+                 (unsigned)NEST_LCD_SPI_MAX_TRANSFER_SIZE);
+    }
 
     const esp_timer_create_args_t tick_timer_args = {
         .callback = increase_lvgl_tick,
