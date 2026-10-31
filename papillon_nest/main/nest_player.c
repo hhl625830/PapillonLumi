@@ -196,7 +196,7 @@ static bool ensure_sd_source(void)
     while (!nest_audio_source_is_granted(NEST_AUDIO_SOURCE_SD)) {
         if ((int32_t)(deadline - xTaskGetTickCount()) <= 0) {
             ESP_LOGW(TAG, "SD source grant timed out (owner=%s)",
-                     nest_audio_source_name(nest_audio_source_current()));
+                     nest_audio_source_name(nest_audio_source_peek()));
             return false;
         }
         vTaskDelay(pdMS_TO_TICKS(NEST_PLAYER_SOURCE_POLL_MS));
@@ -227,8 +227,11 @@ static uint32_t estimate_duration_s(size_t index)
          * needed to divide the data payload by the byte rate exactly. */
         return wav_duration_s(path);
     }
-    /* Assume a 192kbps average; replaced by the real frame bitrate later. */
-    return size * 8 / 192000;
+    /* Assume a 192kbps average; replaced by the real frame bitrate later.
+     * Widen before the multiply: size is 32-bit and `size * 8` wraps for any
+     * file past 512 MB, which the 4 GB FAT32 cap makes reachable, and a
+     * wrapped duration silently corrupts the whole progress bar. */
+    return (uint32_t)(((uint64_t)size * 8u) / 192000u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -246,7 +249,12 @@ static bool play_mp3(FILE *f, size_t index)
     }
 
     uint8_t *input = heap_caps_malloc(NEST_PLAYER_INPUT_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int16_t *pcm = heap_caps_malloc(NEST_PLAYER_PCM_SAMPLES * sizeof(int16_t), MALLOC_CAP_INTERNAL);
+    /* PSRAM for the same reason the WAV path moved (see play_wav): the decoder
+     * output is only read by the CPU - i2s_channel_write() copies it into the
+     * driver's own DMA descriptors - and 4608 B of internal RAM is most of the
+     * largest free block this board has left at playback start. */
+    int16_t *pcm = heap_caps_malloc(NEST_PLAYER_PCM_SAMPLES * sizeof(int16_t),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bool advance = true;
     bool audio_on = false;
     bool stopping = false;      /* T49: a stop/track switch is ramping out */
@@ -332,11 +340,25 @@ static bool play_mp3(FILE *f, size_t index)
         }
 
         /* Refill when the tail gets short. */
-        if (bytes_left < MAINBUF_SIZE && !feof(f)) {
+        if (bytes_left < MAINBUF_SIZE && !feof(f) && !ferror(f)) {
             memmove(input, read_ptr, bytes_left);
             read_ptr = input;
             size_t got = fread(input + bytes_left, 1, NEST_PLAYER_INPUT_SIZE - bytes_left, f);
             bytes_left += got;
+        }
+
+        /* A read that fails without reaching EOF - the card pulled mid-track
+         * is the everyday case - sets the *error* flag, not EOF. Every gate in
+         * this loop is feof(), so without this check the loop spins at 100%
+         * CPU on a dead stream: no refill ever succeeds, no feof() ever fires,
+         * and the idle task on this core starves into a task-WDT reset.
+         * Park on IDLE so player_task blocks on its command queue instead of
+         * retrying the same index with no delay. */
+        if (ferror(f)) {
+            ESP_LOGW(TAG, "read error on track %u; ending playback", (unsigned)index);
+            set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
+            advance = false;
+            break;
         }
 
         if (bytes_left == 0 && feof(f)) {
@@ -382,7 +404,13 @@ static bool play_mp3(FILE *f, size_t index)
         if (info.samprate != (int)out_rate || !audio_on) {
             out_rate = (uint32_t)info.samprate;
             if (nest_audio_source_open(NEST_AUDIO_SOURCE_SD, out_rate) != ESP_OK) {
-                ESP_LOGE(TAG, "audio start @ %uHz failed", (unsigned)out_rate);
+                ESP_LOGE(TAG, "audio start @ %uHz failed (owner=%s)", (unsigned)out_rate,
+                         nest_audio_source_name(nest_audio_source_peek()));
+                /* Same parking rule as play_wav: player_task only blocks on its
+                 * command queue while the state is IDLE, so leaving it PLAYING
+                 * here turns a refused grant into a retry loop that re-asks the
+                 * arbiter for the path on every pass. */
+                set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
                 advance = false;
                 goto out;
             }
@@ -392,7 +420,8 @@ static bool play_mp3(FILE *f, size_t index)
         }
         if (info.bitrate > 0 && cur_rate != (uint32_t)info.bitrate) {
             cur_rate = (uint32_t)info.bitrate;
-            uint32_t dur = nest_sd_track_size(index) * 8 / cur_rate;
+            /* Widen before the multiply - same 512 MB wrap as estimate_duration_s. */
+            uint32_t dur = (uint32_t)(((uint64_t)nest_sd_track_size(index) * 8u) / cur_rate);
             set_state(NEST_PLAYER_STATE_PLAYING, index, (uint32_t)(frames_played / out_rate), dur);
         }
 
@@ -598,12 +627,22 @@ static bool play_wav(FILE *f, size_t index)
 
     if (nest_audio_source_open(NEST_AUDIO_SOURCE_SD, info.sample_rate) != ESP_OK) {
         ESP_LOGE(TAG, "source_open FAILED (owner=%s) - playback cannot start",
-                 nest_audio_source_name(nest_audio_source_current()));
+                 nest_audio_source_name(nest_audio_source_peek()));
+        heap_caps_free(raw);
         heap_caps_free(pcm);
+        /* Park instead of returning a bare false: player_task only blocks on
+         * its command queue while the state is IDLE, so without this it
+         * re-enters play_wav on the same index with no delay - a tight loop
+         * that re-runs the arbiter request every pass and, when the other
+         * world owns the path, ping-pongs the I2S channel forever. IDLE is
+         * the parked state, so the next play command is the way back in. */
+        set_state(NEST_PLAYER_STATE_IDLE, index, 0, 0);
         return false;
     }
-    ESP_LOGI(TAG, "PROBE: source_open OK @ %uHz, granted=%d", (unsigned)info.sample_rate,
-             (int)nest_audio_source_is_granted(NEST_AUDIO_SOURCE_SD));
+    /* Diagnostics only. Deliberately no is_granted() check: that takes the
+     * arbiter lock, which the owner holds across an I2S write, and this runs
+     * at the start of every track. */
+    ESP_LOGI(TAG, "source_open OK @ %uHz", (unsigned)info.sample_rate);
     /* T49: fade in from silence on open. */
     nest_playback_fx_begin(info.sample_rate);
 
@@ -612,7 +651,10 @@ static bool play_wav(FILE *f, size_t index)
     bool stopping = false;      /* T49: a stop/track switch is ramping out */
     size_t fadeout_left = 0;    /* stereo frames still to write in the ramp */
     while (info.data_bytes > 0) {
-        player_msg_t msg;
+        /* Initialised: the pause branch below reads msg.cmd after a
+         * `!pop_cmd(...) || ...` short-circuit, so an uninitialised msg would
+         * be read whenever the queue read itself fails. */
+        player_msg_t msg = {0};
         if (!stopping && pop_cmd(&msg, 0)) {
             switch (msg.cmd) {
             case NEST_PLAYER_CMD_STOP:
