@@ -229,7 +229,14 @@ static int64_t s_ota_window_closes_at;
  * with errcode 10 so the phone gets "go provision" instead of hanging.
  * 0 means "no join is being awaited". */
 #define NEST_PROV_OTA_JOIN_TIMEOUT_MS 25000
-static uint32_t s_ota_http_join_deadline_ms;
+/* int64_t, not uint32_t: the deadline is computed as now_ms() + timeout and
+ * now_ms() is an int64 esp_timer reading, so a uint32 truncated it to the low
+ * 32 bits. That is invisible for the first ~49.7 days of uptime, after which
+ * the stored deadline is a small number and every comparison says the window
+ * already expired - every later OTA attempt fails at the join with "did not
+ * associate in time" and stays broken until a reboot. Matches the type of
+ * s_ota_restart_at / s_ota_window_closes_at. */
+static int64_t s_ota_http_join_deadline_ms;
 
 /* Stack for that worker. 8,192: not the 6,144 this started at, and not the
  * butterfly's 10,240 either.
@@ -1198,9 +1205,18 @@ static int handle_ota_ctrl(struct os_mbuf *om)
              * tick spawns runs later and may still catch the STA mid-join.
              * Inside a provisioning window the coex layer already holds the
              * radio up, so this is a no-op there. */
-            if (!nest_wifi_is_connected()) {
-                ESP_LOGI(TAG, "wifi OTA: STA asleep, requesting rejoin to saved AP");
-                nest_wifi_connect_saved();
+                if (!nest_wifi_is_connected()) {
+                    ESP_LOGI(TAG, "wifi OTA: STA asleep, requesting rejoin to saved AP");
+                    const esp_err_t join_err = nest_wifi_connect_saved();
+                    if (join_err != ESP_OK) {
+                        /* Not fatal on its own - the deadline below still
+                         * bounds the wait and the poll reports code 10 when it
+                         * expires - but without the reason in the log a
+                         * suspended driver that refuses to resume looks
+                         * exactly like an AP that will not answer. */
+                        ESP_LOGW(TAG, "wifi OTA: rejoin request failed: %s",
+                                 esp_err_to_name(join_err));
+                    }
                 NEST_PROV_LOCK();
                 s_ota_http_join_deadline_ms = now_ms() + NEST_PROV_OTA_JOIN_TIMEOUT_MS;
                 NEST_PROV_UNLOCK();
@@ -1637,6 +1653,18 @@ static void ota_http_task(void *arg)
                                                    : NEST_OTA_ERRCODE_HTTP_FAILED);
     }
 
+    /* Every path that reaches here failed - a verified image ends in
+     * esp_restart() and never returns - so the phase has to go back to IDLE.
+     *
+     * nest_ota_http_start() publishes VERIFY before it checks the digest, and
+     * its failure returns leave the phase standing at VERIFY. The upgrade panel
+     * stays up while the phase is anything but IDLE, so one failed download
+     * pinned an "updating / download failed" card over the clock face
+     * permanently, and every status push to the phone kept reporting
+     * "verifying" with no terminal state. Only a reboot cleared it, which is
+     * not a recovery a user can be expected to find. */
+    nest_ota_set_phase(NEST_OTA_PHASE_IDLE);
+
     NEST_PROV_LOCK();
     s_ota_http_running = false;
     s_ota_notify_dirty = true;
@@ -1799,7 +1827,7 @@ void nest_wifi_prov_poll(void)
          * Re-arming s_ota_http_pending is the same deferred-effect shape the rest
          * of this poll uses; the deadline is what stops it from spinning forever. */
         NEST_PROV_LOCK();
-        uint32_t join_deadline = s_ota_http_join_deadline_ms;
+        int64_t join_deadline = s_ota_http_join_deadline_ms;
         NEST_PROV_UNLOCK();
 
         if (nest_wifi_is_connected()) {

@@ -582,8 +582,12 @@ esp_err_t nest_ota_commit(void)
         return NEST_OTA_ERR_OTA;
     }
 
-    s_handle = 0;
     lock();
+    /* Inside the lock with the rest of the state: s_handle is the one field
+     * nest_ota_begin() reads before deciding to esp_ota_abort() a stale
+     * transfer, so clearing it outside lets a begin() that already loaded the
+     * old value abort a handle this commit just closed. */
+    s_handle = 0;
     s_state = NEST_OTA_COMMITTED;
     s_phase = NEST_OTA_PHASE_COMMIT;
     s_progress_seq++;
