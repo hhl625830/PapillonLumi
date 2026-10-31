@@ -595,10 +595,14 @@ if (!fs.existsSync(NEST_FW)) {
 
   /* 0x15 status 包的进度偏移：小程序按 [2..5]=received / [6..9]=total 解析，固件若换序
    * 就会静默显示错进度。锚点用「pkt[N] = ...received/total」里各自**最小**的索引，
-   * 不要求具体字节表达式（右移写法、循环写、helper 都能容忍）；两侧都抽不到就只播报，
-   * 避免把排版当协议。 */
+   * 不要求具体字节表达式（右移写法、循环写、helper 都能容忍）。
+   *
+   * 锚点是 build_ota_status 而不是 append_ota_status：后者在 2026-10-25 被拆薄，
+   * 字节填充全搬进了前者，于是按旧锚点抽不到任何 pkt[N]，这条校验被静默跳过
+   * （只打一行 NOTE）——协议其实没漂移，但检查已经瞎了。抽不到必须 FAIL，
+   * 不能只播报：静默跳过正是这类漂移能溜进发布版的原因。 */
   const otaStatusBody = (() => {
-    const start = fwProvC.indexOf('static int append_ota_status')
+    const start = fwProvC.indexOf('static size_t build_ota_status')
     if (start < 0) return ''
     const body = fwProvC.slice(start)
     return body.slice(0, body.indexOf('\n}'))
@@ -610,7 +614,7 @@ if (!fs.existsSync(NEST_FW)) {
   const fwReceivedOff = indexOfFirst(/pkt\[(\d+)\]\s*=\s*[^;]*?received/)
   const fwTotalOff = indexOfFirst(/pkt\[(\d+)\]\s*=\s*[^;]*?total/)
   if (fwReceivedOff === undefined || fwTotalOff === undefined) {
-    console.log('  NOTE 固件 append_ota_status 的写法已变，进度偏移未抽到（小程序侧仍按 received=[2..5] / total=[6..9]）')
+    chk('status 进度偏移可抽取（build_ota_status）', false, true)
   } else {
     chk('status received 起始偏移', fwReceivedOff, mpNestOta.OTA_STATUS_RECEIVED_OFFSET)
     chk('status total 起始偏移', fwTotalOff, mpNestOta.OTA_STATUS_TOTAL_OFFSET)
