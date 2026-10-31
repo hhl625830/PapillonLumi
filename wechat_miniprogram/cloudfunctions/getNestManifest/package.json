@@ -1,0 +1,9 @@
+{
+  "name": "getNestManifest",
+  "version": "1.0.0",
+  "description": "PAPILLON NEST 终端 OTA manifest 分发: 返回云存储里的镜像临时 HTTPS 直链 + 版本/签名校验信息",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}

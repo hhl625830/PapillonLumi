@@ -65,8 +65,30 @@ t('缺分隔符（只有 version）返回 null', () => {
 t('少一段（只有两段）返回 null', () => {
   assert.strictEqual(ota.parseFirmwareInfo('1.0.0|Oct 17 2026 17:00:59'), null)
 })
-t('多一段（四个字段）返回 null —— 格式漂移就当读不到', () => {
-  assert.strictEqual(ota.parseFirmwareInfo('1.0.0|d|90e19c9a5f3b2c81|extra'), null)
+/* 第四段不再是漂移：固件会追加 target（正在下载的镜像版本，
+ * nest_ota.c:736 nest_ota_target_version()），空闲时它是空串。前三个字段位置
+ * 从未变过，所以 4 段必须能解析 —— 曾经这里断言 4 段返回 null，而固件已经
+ * 在发 4 段了，结果是真机上永远读不到版本（不报错、只是没有升级入口）。
+ * 真正的漂移是 5 段以上或不足 3 段。 */
+t('四段（含 target）正常解析，target 单独返回', () => {
+  const info = ota.parseFirmwareInfo('1.0.0|d|90e19c9a5f3b2c81|1.1.0')
+  assert.ok(info, '四段应当解析成功')
+  assert.strictEqual(info.version, '1.0.0')
+  assert.strictEqual(info.sha, '90e19c9a5f3b2c81')
+  assert.strictEqual(info.target, '1.1.0')
+})
+t('四段但 target 为空串（空闲时的真实形态）也能解析', () => {
+  const info = ota.parseFirmwareInfo('1.0.0|d|90e19c9a5f3b2c81|')
+  assert.ok(info, '空闲形态应当解析成功')
+  assert.strictEqual(info.target, '')
+})
+t('三段（老固件）不带 target 字段', () => {
+  const info = ota.parseFirmwareInfo('1.0.0|d|90e19c9a5f3b2c81')
+  assert.ok(info)
+  assert.strictEqual(info.target, undefined)
+})
+t('多两段（五个字段）返回 null —— 真漂移了', () => {
+  assert.strictEqual(ota.parseFirmwareInfo('1.0.0|d|90e19c9a5f3b2c81|a|b'), null)
 })
 t('空串返回 null', () => {
   assert.strictEqual(ota.parseFirmwareInfo(''), null)

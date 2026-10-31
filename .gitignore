@@ -116,3 +116,7 @@ papillon_nest/scripts/ota_signing_key.pem
 papillon_nest/scripts/*_key.pem
 # Local release binary archive (build artifacts, kept on disk only)
 papillon_nest/release/
+
+# Python bytecode caches
+__pycache__/
+*.pyc

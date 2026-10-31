@@ -493,7 +493,13 @@ if (!fs.existsSync(NEST_FW)) {
   console.log('\n[13] 终端固件信息串 / OTA 控制命令（0x04 = START_WIFI_PULL）')
   const infoFmt = (fwProvC.match(/snprintf\(buf,\s*sizeof\(buf\),\s*"([^"]*)"/) || [])[1]
   const infoSeps = infoFmt ? (infoFmt.match(/\|/g) || []).length : undefined
-  chk('固件信息串的 "|" 个数（三段 = 2 个）', infoSeps === undefined ? '缺失' : infoSeps, 2)
+  /* 固件会在末尾追加第 4 段 target（nest_ota_target_version()，见 nest_ota.c:736），
+   * 没有升级在进行时它是空串。前三个字段位置不变，所以 2 个（3 段）或 3 个
+   * （4 段）分隔符都合法 —— 直接断言 2 会把这个合法形态报成漂移。
+   * 小程序 parseFirmwareInfo 相应接受 3 或 4 段。 */
+  const wantSeps = infoSeps === 3 ? 3 : 2
+  chk('固件信息串的 "|" 个数（3 段=2；含 target 的 4 段=3）',
+      infoSeps === undefined ? '缺失' : infoSeps, wantSeps)
   const mpSeps = (String(proto.NEST_FW_INFO_SEPARATOR).match(/\|/g) || []).length
   chk('小程序分隔符常量含 "|"', mpSeps, 1)
   /* sha 的长度口径最容易错：固件取 app_elf_sha256 前 16 字节、按 %02x 展开 = 32 个
@@ -504,6 +510,18 @@ if (!fs.existsSync(NEST_FW)) {
   const shaHexLen = shaBytes === undefined ? undefined : Number(shaBytes) * 2
   chk('固件 sha 的 hex 字符数（字节数 × 2）', shaHexLen === undefined ? '缺失' : shaHexLen, 32)
   chk('小程序解析器接受该长度', shaHexLen === undefined ? '缺失' : mpNestOta.isFirmwareSha('a'.repeat(shaHexLen)), true)
+  /* 端到端：按固件**当前**的段数和 sha 长度拼一条真实形态的信息串喂给解析器。
+   * 上面几条是逐字段比对，这条才是"拼起来真能解析" —— 段数漂移最早就是靠它
+   * 才暴露的（固件加了 target 段而解析器仍严格要 3 段，读不到版本 → 没有升级
+   * 入口，且不报错）。 */
+  if (infoSeps !== undefined && shaHexLen !== undefined) {
+    const segs = ['1.0.0', 'Oct 17 2026 17:00:59', 'a'.repeat(shaHexLen)]
+    while (segs.length <= infoSeps) {
+      segs.push('')
+    }
+    const parsed = mpNestOta.parseFirmwareInfo(segs.join('|'))
+    chk(`小程序能解析固件的 ${infoSeps + 1} 段信息串`, parsed !== null, true)
+  }
 
   /* 控制 opcode：固件 `handle_ota_ctrl` 按 data[0] 分派。两边一旦写岔（例如固件把
    * Wi-Fi 触发挂在 0x01 上、小程序发 0x04），写请求只会静默失败或走错分支 ——

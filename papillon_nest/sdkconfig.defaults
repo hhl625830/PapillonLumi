@@ -175,3 +175,32 @@ CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
 # 真实 OTA 走小程序 BLE 0x04 命令,不需要这个台架钩子。台架要复测时再临时
 # 用 menuconfig 打开,出厂固件必须是 n。
 CONFIG_PAPILLON_NEST_OTA_BENCH_AUTOSTART=n
+
+# OTA 清单地址（2026-10-25）：指向云函数 getNestManifest 的 HTTP 触发地址。
+#
+# 之前的 https://192.168.1.32:18443/papillon_nest.json 是局域网自签证书地址，
+# 而 nest_ota_http.c 用 crt_bundle_attach 做证书包校验 —— 自签证书在 TLS 握手
+# 阶段就失败，设备根本拿不到清单。云开发自带域名已备案、证书由腾讯云签发，
+# crt_bundle 能过，且不需要自己准备域名与服务器。
+#
+# 云函数返回的是设备直接解析的 5 字段 JSON（version/image/size/sha256/sig），
+# 不是 302 —— 跨站重定向要重新做 TLS 握手，没必要去碰。
+#
+# ⚠️ 同步规则（见本文件顶部注释）：改这一项必须同时改工作树里的 sdkconfig，
+#    否则旧值会静默赢过 defaults。
+# ⚠️ 生效前置：云端必须已上传 manifest、部署 getNestManifest 云函数，
+#    并在云开发控制台开启「HTTP 访问服务」。
+CONFIG_PAPILLON_NEST_OTA_MANIFEST_URL="https://cloud1-d1g96ux6d1f8ebd63-1481101232.ap-shanghai.app.tcloudbase.com/getNestManifest"
+
+# OTA 传输安全：生产必须校验服务器证书（BUNDLE）。
+# TLS_INSECURE 仅供台架用自签证书临时跑通链路，生产禁用 —— 开了它，ECDSA 验签
+# 仍在（装不进坏镜像），但 manifest 本身可被中间人替换，足以把设备钉死在旧
+# 版本上、阻断后续安全更新。
+# 2026-10-25 从 INSECURE 切到 BUNDLE：manifest 已迁到腾讯云有效证书
+# (*.app.tcloudbase.com / *.tcb.qcloud.la，DigiCert 链，esp_crt_bundle 已在
+#  本地按设备实际 CA 包验证过 Verify return code: 0)，校验可以真正生效。
+CONFIG_PAPILLON_NEST_OTA_TLS_BUNDLE=y
+# CONFIG_PAPILLON_NEST_OTA_TLS_INSECURE is not set
+
+# 日志级别：这里是生产基线（WARN —— 见上方关于阻塞 UART 写的注释）。
+# 联调 OTA 相位时可在工作树 sdkconfig 里临时提到 INFO，验证完务必改回。

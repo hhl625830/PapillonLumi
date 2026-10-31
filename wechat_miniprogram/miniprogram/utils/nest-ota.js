@@ -68,8 +68,10 @@ function isOtaTimedOut(startedAtMs, nowMs) {
 
 /* 固件信息串解析 ------------------------------------------------ */
 
-/* 固件 9f7d0016 的读取结果：UTF-8 的 "version|build_date|sha256(16B)"。
+/* 固件 9f7d0016 的读取结果：UTF-8 的 "version|build_date|sha256(16B)[|target]"。
  *   v1.0.0|Oct 17 2026 17:00:59|90e19c9a5f3b2c8190e19c9a5f3b2c81
+ *   v1.0.0|Oct 17 2026 17:00:59|90e19c9a5f3b2c8190e19c9a5f3b2c81|1.1.0   <- 升级进行中
+ * 第四段 target 是**可选的**（空闲时为空串），见下方 parseFirmwareInfo。
  *
  * ⚠️ 口径陷阱：固件 append_info 取 app_elf_sha256 的**前 16 字节**，按 %02x 展开
  * 是 **32 个十六进制字符**（方案文档里的 "sha256(16)"、任务描述里的示例 16 位都是
@@ -93,9 +95,17 @@ function parseFirmwareInfo(raw) {
     return null
   }
   const parts = text.split(NEST_FW_INFO_SEPARATOR)
-  // 严格按三段：version / build_date / sha。多一段少一段都说明格式漂移，
-  // 宁可当作读不到，也不要拿错位字段去判新。
-  if (parts.length !== 3) {
+  /* 三段是基线：version / build_date / sha。
+   *
+   * 第四段是固件后来追加的 **target** —— 正在下载的镜像版本
+   * （nest_ota.c:736 nest_ota_target_version()，同时喂给屏幕标签和这个特征），
+   * 没有升级在进行时它是空串，所以线上会看到 "v1.0.0|Oct 17 2026 17:00:59|<sha>|"
+   * 这种末尾空串的形态。
+   *
+   * 前三个字段的位置从未变过，所以接受 3 或 4 段是安全的。少于 3 段或多于 4 段
+   * 才说明真漂移了 —— 那种情况仍返回 null：宁可当作读不到（降级为不提供升级
+   * 入口），也不要拿错位字段去判新。 */
+  if (parts.length < 3 || parts.length > 4) {
     return null
   }
   const version = parts[0].trim()
@@ -104,7 +114,11 @@ function parseFirmwareInfo(raw) {
   if (!version || !isFirmwareSha(sha)) {
     return null
   }
-  return { version, buildDate, sha }
+  const info = { version, buildDate, sha }
+  if (parts.length === 4) {
+    info.target = parts[3].trim()
+  }
+  return info
 }
 
 function isFirmwareSha(sha) {
