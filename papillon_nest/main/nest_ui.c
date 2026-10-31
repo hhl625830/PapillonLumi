@@ -2337,9 +2337,10 @@ void nest_ui_handle_music_control(nest_ui_control_t control)
     default:
         return;
     }
-    if (!nest_lcd_lock(1000)) {
-        return;
-    }
     nest_music_handle_control(music_control);
-    nest_lcd_unlock();
+}
+
+bool nest_ui_handle_music_touch(uint16_t x, uint16_t y, bool pressed)
+{
+    return nest_music_handle_touch(x, y, pressed);
 }

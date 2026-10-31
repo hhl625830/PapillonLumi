@@ -98,7 +98,9 @@ void nest_ui_update_wifi_state(nest_ui_wifi_state_t state);
  * only knows how to render asleep vs awake. */
 void nest_ui_set_screensaver(bool on);
 bool nest_ui_screensaver_active(void);
+/* Called from the LVGL task's touch dispatch. */
 void nest_ui_handle_music_control(nest_ui_control_t control);
+bool nest_ui_handle_music_touch(uint16_t x, uint16_t y, bool pressed);
 const nest_ui_light_effect_t *nest_ui_select_light_effect(uint8_t index);
 const nest_ui_light_effect_t *nest_ui_select_next_light_effect(int8_t direction);
 

@@ -40,6 +40,7 @@
 #include "esp_log.h"
 #include "lvgl.h"
 #include "nest_audio_source.h"
+#include "nest_audio.h"
 #include "nest_lcd.h"
 #include "nest_player.h"
 
@@ -129,6 +130,83 @@ LV_IMAGE_DECLARE(img_lv_demo_music_slider_knob);
 #define NEST_MUSIC_TIME_INSET 110
 #define NEST_MUSIC_SLIDER_Y 332
 #define NEST_MUSIC_SLIDER_W 60
+#define NEST_MUSIC_VOLUME_X 320
+#define NEST_MUSIC_VOLUME_Y 120
+#define NEST_MUSIC_VOLUME_H 120
+
+/* Grab sector: the right-hand crescent of the dial, several times the area of
+ * the 44 px strip, so the control no longer has to be aimed at. Bounded in y
+ * to stay clear of the LIST button above and the control-row hit boxes below.
+ *
+ * ROOT CAUSE FIX (2026-10-31): this used to be bounded to the DIAL (distance
+ * from the centre <= 172 px), which silently excluded the band of panel running
+ * along the right-hand rim - exactly where a thumb lands. A captured tap at
+ * x=359, y=223 sits 184 px from the centre, so it failed the test on every
+ * single attempt: the reported "volume cannot be moved at all". The round bezel
+ * already bounds what a finger can physically reach; a second, tighter bound of
+ * our own only deletes the strip users aim at. So the test is now a rectangle.
+ *
+ * That is safe with respect to page swipes: the sector only ARMS - it returns
+ * false and consumes nothing - and the value changes only once the gesture has
+ * committed to vertical travel. A horizontal swipe still turns the page. */
+#define NEST_MUSIC_VOLUME_SECTOR_X0 250  /* 70 px right of the dial centre */
+#define NEST_MUSIC_VOLUME_SECTOR_TOP 104
+#define NEST_MUSIC_VOLUME_SECTOR_BOT 272
+#define NEST_MUSIC_VOLUME_LOCK_DY 8      /* px of travel before claiming */
+#define NEST_MUSIC_VOLUME_DRAG_SPAN 170  /* px for the full 0..100 sweep */
+/* Playlist panel (2026-10-31): opened by tapping the song title, closed by
+ * tapping anywhere else, dismissed by picking a row. Its height follows the
+ * number of tracks - see playlist_refresh() - so with three files on the card
+ * it is a short list instead of a mostly empty 6-row box.
+ *
+ * Farthest corner of the widest panel, (305, 75 + 6*30 + 20 = 275), sits
+ * sqrt(125^2 + 95^2) = 157 px from the dial centre: inside the 180 px dial. */
+#define NEST_MUSIC_LIST_X 55
+#define NEST_MUSIC_LIST_Y 75
+#define NEST_MUSIC_LIST_W 250
+#define NEST_MUSIC_LIST_PAD 10
+#define NEST_MUSIC_LIST_ROW_H 30
+#define NEST_MUSIC_LIST_ROWS 6
+#define NEST_MUSIC_LIST_TEXT_H 19 /* line height of the 14 px font */
+
+/* Drag inside the list scrolls it; how far before a press turns into a
+ * scroll instead of a pick. Below this the release is still a selection. */
+#define NEST_MUSIC_LIST_SCROLL_SLOP 12
+
+/* Scroll indicator: a 3 px bar on the panel's right edge, shown only when the
+ * list is longer than the window. Without it there is no way to tell that
+ * more tracks exist below the sixth row. */
+#define NEST_MUSIC_LIST_BAR_W 3
+#define NEST_MUSIC_LIST_BAR_X (NEST_MUSIC_LIST_W - 10)
+
+/* The title / artist block IS the playlist button now.
+ *
+ * WHY: it used to be a 52x36 "LIST" chip at x 236..288, y 64..100. Two things
+ * were wrong with it. It was a second, small target to aim at on a round panel
+ * whose rim is the least precise place to press; and the song name right above
+ * it is the thing users actually look at and prod when they want a different
+ * track. Folding the trigger into the name removes a control rather than
+ * adding one, which is what this page needs.
+ *
+ * The box covers both text lines (title top at y=20, artist at y=38, 14 px
+ * font) and is deliberately wider than the text so it does not have to be
+ * aimed at. Nothing else claims this band: the volume sector starts at y=104
+ * and the album hit circle at y=124.
+ *
+ * Panel half-width over the box: y=20 -> 82 px, y=64 -> 137 px, so the lower
+ * two thirds of the box is inside the visible dial; the top corners fall in
+ * the cut-off area, which is unreachable-and-invisible rather than harmful. */
+#define NEST_MUSIC_TITLE_HIT_X0 96
+#define NEST_MUSIC_TITLE_HIT_X1 264
+#define NEST_MUSIC_TITLE_HIT_Y0 4
+#define NEST_MUSIC_TITLE_HIT_Y1 64
+
+/* A press in that box opens the list only if the finger stayed put. The top of
+ * the page is where a horizontal page swipe naturally starts, so the trigger
+ * cannot consume the press - it arms, and the release opens the list only when
+ * it lands within this radius of the press. Beyond it the gesture stays a
+ * swipe and the page turns as before. */
+#define NEST_MUSIC_TITLE_TAP_SLOP 14
 
 /* Control row: three white shape objects, no demo artwork. Sized at 0.5x the
  * 72/56 px the 1.5x pass used, so the play button is now 36x36 and the track
@@ -141,13 +219,22 @@ LV_IMAGE_DECLARE(img_lv_demo_music_slider_knob);
 #define NEST_MUSIC_PREV_X 108
 #define NEST_MUSIC_NEXT_X 252
 
-/* Hit radii, grown with the buttons. Play is tested first. Page-dot clearance
- * grows after the shrink: prev (108,290) to dot0 (126,347) is 59.8 px apart
- * against 15 + 13 = 28 required; play (180,290) to dot2 (180,356) is 66 px
- * against 30. */
-#define NEST_MUSIC_PLAY_HIT_R 17
-#define NEST_MUSIC_SIDE_HIT_R 15
+/* Tapping the cover art also toggles playback. */
 #define NEST_MUSIC_ALBUM_HIT_R 56
+
+/* Rectangular hit boxes for the control row (2026-10-31).
+ *
+ * Circles were the reason "prev/next almost never respond": a 22 px circle
+ * covers 1521 px² of a 28 px button, so the outer ring of the glyph - where a
+ * fingertip actually lands - fell through to the gesture layer. These boxes
+ * cover 72 x 52 = 3744 px² each and keep everyone's privacy:
+ *   prev x 72..144        play x 150..210        next x 216..288
+ *   row y 274..326, clear of the volume sector (ends 272) above and the
+ *   page-dot band (starts 341) below. */
+#define NEST_MUSIC_SIDE_HALF_W 36
+#define NEST_MUSIC_SIDE_HALF_H 26
+#define NEST_MUSIC_PLAY_HALF_W 30
+#define NEST_MUSIC_PLAY_HALF_H 28
 
 /* ---- colours ---------------------------------------------------------- */
 
@@ -176,6 +263,12 @@ typedef struct {
     lv_obj_t *slider;
     lv_obj_t *time_elapsed;
     lv_obj_t *time_total;
+    lv_obj_t *playlist;
+    lv_obj_t *playlist_rows[NEST_MUSIC_LIST_ROWS];
+    lv_obj_t *playlist_bar; /* scroll indicator; hidden when the list fits */
+    int16_t playlist_h;     /* current panel height, follows the track count */
+    lv_obj_t *volume;
+    lv_obj_t *volume_value; /* transient % readout, shown only while dragging */
     lv_timer_t *ui_timer;   /* 1 s: state / title / slider sync */
     lv_timer_t *viz_timer;  /* ~30 fps: real-energy bars */
     uint16_t bar_level[NEST_MUSIC_BAR_CNT];
@@ -187,6 +280,25 @@ typedef struct {
     bool visible;
     bool bars_at_rest; /* last rendered frame was a fully decayed ring */
     bool ready;
+    bool playlist_open;
+    bool title_candidate;  /* press seen on the title, not yet a tap */
+
+    /* List scrolling. A press is a candidate pick; once the finger travels
+     * past the slop the gesture becomes a scroll and the release no longer
+     * selects - otherwise every attempt to scroll would also change track. */
+    bool list_grab_active;
+    bool list_dragging;
+    uint16_t list_grab_y;
+    size_t list_grab_offset;
+    bool volume_dragging;
+    bool volume_candidate; /* sector press seen, not yet claimed as vertical */
+    bool volume_relative;  /* sector drag claimed; track from the grab point */
+    uint16_t volume_grab_x;
+    uint16_t volume_grab_y;
+    uint16_t title_grab_x;
+    uint16_t title_grab_y;
+    uint8_t volume_grab_vol;
+    size_t playlist_offset;
 } nest_music_state_t;
 
 static nest_music_state_t s_music;
@@ -194,6 +306,137 @@ static nest_music_state_t s_music;
 /* Defined further down; ui_timer_cb needs them early. */
 static void set_playing(bool playing);
 static void set_player_available(bool available);
+
+/* Rows are laid out on ONE geometry that both the drawing and the hit test
+ * use:
+ *     text_top(row) = PAD + row * ROW_H          (relative to the panel)
+ *     hit band(row) = the same rectangle, ROW_H tall, text centred in it
+ *
+ * WHY (2026-10-31): they used to disagree. The labels were drawn at
+ * PAD + row*ROW_H but the hit test divided by ROW_H from the panel's top with
+ * no PAD, so every row's text sat 10 px lower than its own hit band and its
+ * bottom edge fell INSIDE the next row's band. Captured taps confirmed it:
+ * row 0 and row 2 were picked, row 1 - the one whose text straddled the worst
+ * boundary - never was, in eight attempts. Alignment, not size, was the bug.
+ *
+ * The label objects are therefore given the full ROW_H height with the text
+ * centred in it (see nest_music_create), so what the eye sees and what the
+ * finger hits are the same rectangle. */
+static void playlist_refresh(void)
+{
+    const size_t count = nest_player_get_track_count();
+    const size_t current = nest_player_get_current_index();
+
+    /* Clamp only. Re-centring on the current track happens when the list is
+     * opened (playlist_recenter); doing it here would yank the list back on
+     * every refresh and make scrolling impossible. */
+    if (count > NEST_MUSIC_LIST_ROWS) {
+        const size_t max_offset = count - NEST_MUSIC_LIST_ROWS;
+        if (s_music.playlist_offset > max_offset) {
+            s_music.playlist_offset = max_offset;
+        }
+    } else {
+        s_music.playlist_offset = 0;
+    }
+
+    size_t visible = count - s_music.playlist_offset;
+    if (visible > NEST_MUSIC_LIST_ROWS) {
+        visible = NEST_MUSIC_LIST_ROWS;
+    }
+
+    for (size_t row = 0; row < NEST_MUSIC_LIST_ROWS; ++row) {
+        const size_t index = s_music.playlist_offset + row;
+        if (row < visible) {
+            lv_label_set_text(s_music.playlist_rows[row], nest_player_track_name(index));
+            lv_obj_clear_flag(s_music.playlist_rows[row], LV_OBJ_FLAG_HIDDEN);
+            if (index == current) {
+                lv_obj_set_style_text_color(s_music.playlist_rows[row],
+                                            lv_color_hex(NEST_MUSIC_BAR_COLOR3), 0);
+            } else {
+                lv_obj_set_style_text_color(s_music.playlist_rows[row],
+                                            lv_color_hex(NEST_MUSIC_ARTIST_COLOR), 0);
+            }
+        } else {
+            lv_obj_add_flag(s_music.playlist_rows[row], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    /* Panel height follows the content: rows + padding, never a fixed 6-row
+     * box with empty lines in it. Also the bound the hit test uses, so
+     * tapping below the last row is "outside" and closes the list instead of
+     * silently doing nothing. */
+    if (s_music.playlist) {
+        const int32_t h = (int32_t)visible * NEST_MUSIC_LIST_ROW_H + 2 * NEST_MUSIC_LIST_PAD;
+        if (h > 0 && h != s_music.playlist_h) {
+            s_music.playlist_h = (int16_t)h;
+            lv_obj_set_height(s_music.playlist, h);
+        }
+    }
+
+    /* Scroll indicator: only meaningful when the list is longer than the
+     * window. Thumb size and position are the window/list ratio and the
+     * scrolled fraction of the remaining travel, both in integer maths. */
+    if (s_music.playlist_bar) {
+        const bool needed = count > NEST_MUSIC_LIST_ROWS;
+        if (needed != !lv_obj_has_flag(s_music.playlist_bar, LV_OBJ_FLAG_HIDDEN)) {
+            if (needed) {
+                lv_obj_clear_flag(s_music.playlist_bar, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_music.playlist_bar, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (needed && visible > 0) {
+            const int32_t track_h = (int32_t)visible * NEST_MUSIC_LIST_ROW_H;
+            int32_t thumb_h = (track_h * NEST_MUSIC_LIST_ROWS) / (int32_t)count;
+            if (thumb_h < 12) {
+                thumb_h = 12;
+            }
+            if (thumb_h > track_h) {
+                thumb_h = track_h;
+            }
+            const int32_t travel = (int32_t)count - NEST_MUSIC_LIST_ROWS;
+            const int32_t top = NEST_MUSIC_LIST_PAD +
+                                ((track_h - thumb_h) * (int32_t)s_music.playlist_offset) /
+                                    (travel > 0 ? travel : 1);
+            lv_obj_set_size(s_music.playlist_bar, NEST_MUSIC_LIST_BAR_W, thumb_h);
+            lv_obj_set_pos(s_music.playlist_bar, NEST_MUSIC_LIST_BAR_X, top);
+        }
+    }
+}
+
+/* Put the playing track in the middle of the window when the list opens, so
+ * there are neighbours above AND below it to scroll to. At the two ends the
+ * clamp keeps the window full instead of centring on empty space. */
+static void playlist_recenter(void)
+{
+    const size_t count = nest_player_get_track_count();
+    if (count <= NEST_MUSIC_LIST_ROWS) {
+        s_music.playlist_offset = 0;
+        return;
+    }
+    const size_t current = nest_player_get_current_index();
+    const size_t half = NEST_MUSIC_LIST_ROWS / 2;
+    size_t offset = (current > half) ? (current - half) : 0;
+    const size_t max_offset = count - NEST_MUSIC_LIST_ROWS;
+    if (offset > max_offset) {
+        offset = max_offset;
+    }
+    s_music.playlist_offset = offset;
+}
+
+static void playlist_set_open(bool open)
+{
+    s_music.playlist_open = open;
+    if (s_music.playlist) {
+        if (open) {
+            playlist_recenter();
+            playlist_refresh();
+            lv_obj_clear_flag(s_music.playlist, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_music.playlist, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
 
 static bool playback_available(void)
 {
@@ -245,24 +488,82 @@ static int32_t music_get_sin(int32_t deg, int32_t a)
     return (r + LV_TRIGO_SIN_MAX / 2) >> LV_TRIGO_SHIFT;
 }
 
-static lv_color_t spectrum_color(uint16_t v)
+/* Colour per bar: hue walks the colour wheel once around the ring, and both
+ * saturation and value ride that bar's height. So a resting ring reads as a
+ * dim rainbow outline and a loud one lights up in full colour.
+ *
+ * This replaces a height-thresholded gradient (lavender -> blue-violet ->
+ * white at v = 62/74/88). Real music tops out around v = 70, so the two upper
+ * bands were unreachable and every bar rendered as the same pale lavender -
+ * "one colour" and "not lively" were the same bug. Hue is per bar index, and
+ * bar_level[] is already rotated, so the whole spectrum slowly drifts. */
+static lv_color_t spectrum_color(uint32_t bar_idx, uint16_t level)
 {
-    if (v < NEST_MUSIC_BAR_COLOR1_STOP) {
-        return lv_color_hex(NEST_MUSIC_BAR_COLOR1);
+    const uint16_t hue = (uint16_t)((bar_idx * 360u) / NEST_MUSIC_BAR_CNT);
+    const uint32_t lvl = (level > NEST_MUSIC_BAR_MAX_LEVEL) ? NEST_MUSIC_BAR_MAX_LEVEL : level;
+    const uint8_t sat = (uint8_t)(150u + (lvl * 105u) / NEST_MUSIC_BAR_MAX_LEVEL); /* 150..255 */
+    const uint8_t val = (uint8_t)(80u + (lvl * 175u) / NEST_MUSIC_BAR_MAX_LEVEL);  /*  80..255 */
+    return lv_color_hsv_to_rgb(hue, sat, val);
+}
+
+/* ---- visualiser auto-gain ------------------------------------------- */
+
+/* Mastered music is heavily compressed: its RMS only moves about +/-10 % (a
+ * measured 60..73 out of 255), so ANY fixed mapping - linear, or normalising
+ * against the peak alone - leaves the bars moving a few pixels out of 36 and
+ * reads as dead. Dynamic range has to be created, not just scaled: track the
+ * material's own slow floor and ceiling and stretch what lies between them
+ * across the whole bar range. That is what a real auto-ranging meter does.
+ *
+ * NEGATIVE CONTROL: silence must still read as silence. Floor and ceiling
+ * collapse together when nothing is playing, the span drops under the noise
+ * threshold, and the output is forced to 0 - so quiet-room noise is never
+ * amplified into a ring that looks alive while proving nothing about audio. */
+#define NEST_MUSIC_AGC_MIN_SPAN 10u /* below this the window is too flat to stretch */
+#define NEST_MUSIC_AGC_SHIFT 5      /* ~1.5 s to re-frame the window */
+/* Fallback reference for material too flat to auto-range: roughly -14 dBFS on
+ * the 0..255 RMS scale, i.e. where measured playback actually sits. */
+#define NEST_MUSIC_AGC_FLAT_REF 96u
+/* Gate: the peak-hold release leaves a short tail of 1..3 after playback
+ * stops, and the flat fallback below would amplify that into a faintly
+ * breathing ring. Nothing that quiet is music. */
+#define NEST_MUSIC_AGC_NOISE_GATE 3u
+
+static uint8_t s_agc_lo = 0;
+static uint8_t s_agc_hi = 0;
+
+static uint8_t agc_normalise(uint8_t energy)
+{
+    if (energy < NEST_MUSIC_AGC_NOISE_GATE) {
+        return 0; /* silence is silence, before any gain is applied */
     }
-    if (v > (uint32_t)NEST_MUSIC_BAR_COLOR3_STOP) {
-        return lv_color_hex(NEST_MUSIC_BAR_COLOR3);
+    /* The +/-1 rounding term matters: a plain `diff >> N` is 0 for every diff
+     * below 2^N, and real music moves by less than that (60 vs 73), so the
+     * bounds would freeze and the window would never re-frame. */
+    if (energy > s_agc_hi) {
+        s_agc_hi = energy;                    /* instant: never clip a peak */
+    } else {
+        const uint32_t d = (uint32_t)s_agc_hi - energy;
+        s_agc_hi -= (uint8_t)((d + (1u << NEST_MUSIC_AGC_SHIFT) - 1u) >> NEST_MUSIC_AGC_SHIFT);
     }
-    if (v > NEST_MUSIC_BAR_COLOR2_STOP) {
-        return lv_color_mix(lv_color_hex(NEST_MUSIC_BAR_COLOR3),
-                            lv_color_hex(NEST_MUSIC_BAR_COLOR2),
-                            ((v - NEST_MUSIC_BAR_COLOR2_STOP) * 255) /
-                            (NEST_MUSIC_BAR_COLOR3_STOP - NEST_MUSIC_BAR_COLOR2_STOP));
+    if (energy < s_agc_lo) {
+        s_agc_lo = energy;                    /* instant: catch quiet phrases */
+    } else {
+        const uint32_t d = energy - (uint32_t)s_agc_lo;
+        s_agc_lo += (uint8_t)((d + (1u << NEST_MUSIC_AGC_SHIFT) - 1u) >> NEST_MUSIC_AGC_SHIFT);
     }
-    return lv_color_mix(lv_color_hex(NEST_MUSIC_BAR_COLOR2),
-                        lv_color_hex(NEST_MUSIC_BAR_COLOR1),
-                        ((v - NEST_MUSIC_BAR_COLOR1_STOP) * 255) /
-                        (NEST_MUSIC_BAR_COLOR2_STOP - NEST_MUSIC_BAR_COLOR1_STOP));
+
+    const uint32_t span = (uint32_t)s_agc_hi - (uint32_t)s_agc_lo;
+    if (span < NEST_MUSIC_AGC_MIN_SPAN) {
+        /* Too flat to stretch - a very heavily compressed track. Fall back to
+         * a gentle absolute response so it still breathes instead of freezing
+         * at zero. Silence still lands here with energy == 0 and returns 0,
+         * so the negative control above holds in this path too. */
+        const uint32_t lvl = ((uint32_t)energy * 255u) / NEST_MUSIC_AGC_FLAT_REF;
+        return (uint8_t)(lvl > 255u ? 255u : lvl);
+    }
+    const uint32_t lvl = ((uint32_t)(energy - s_agc_lo) * 255u) / span;
+    return (uint8_t)(lvl > 255u ? 255u : lvl);
 }
 
 static void spectrum_draw_event_cb(lv_event_t *e)
@@ -298,7 +599,7 @@ static void spectrum_draw_event_cb(lv_event_t *e)
             uint32_t deg = i * NEST_MUSIC_DEG_STEP + 90;
             uint32_t di = deg + deg_space;
 
-            draw_dsc.bg_color = spectrum_color(v);
+            draw_dsc.bg_color = spectrum_color(i, s_music.bar_level[i]);
 
             draw_dsc.p[0].x = center.x + music_get_cos(di, v);
             draw_dsc.p[0].y = center.y + music_get_sin(di, v);
@@ -452,13 +753,27 @@ static void track_load(uint32_t id)
 
 /* ---- real-energy spectrum --------------------------------------------- */
 
+/* Volume control helpers. Defined further down (next to the touch handling),
+ * forward-declared here because the 20 Hz viz timer has to retire the transient
+ * readout and C needs the prototype before that call. */
+static void volume_apply(uint8_t percent);
+static void volume_readout_tick(void);
+
 static void viz_timer_cb(lv_timer_t *t)
 {
     (void)t;
 
-    const uint8_t energy = (s_music.playing && playback_available())
-                               ? nest_player_get_music_energy()
-                               : 0;
+    /* Retire the volume % bubble once the value settles. Cheap: it returns
+     * immediately while the bubble is already hidden. */
+    volume_readout_tick();
+
+    /* Always run the AGC, including on silence: that lets the peak fall back
+     * to the floor when playback stops, so the next track does not open
+     * slammed against a stale gain. */
+    const uint8_t raw = (s_music.playing && playback_available())
+                            ? nest_player_get_music_energy()
+                            : 0;
+    const uint8_t energy = agc_normalise(raw);
 
     /* Overall bar budget for this frame, 0..NEST_MUSIC_BAR_MAX_LEVEL px. */
     const uint32_t base = ((uint32_t)energy * NEST_MUSIC_BAR_MAX_LEVEL) / 255;
@@ -528,6 +843,7 @@ static void ui_timer_cb(lv_timer_t *t)
             lv_label_set_text(s_music.artist, "SD Card");
             track_load(index);
         }
+        playlist_refresh();
 
         nest_player_state_t state = nest_player_get_state();
         if (state != NEST_PLAYER_STATE_PLAYING) {
@@ -637,6 +953,12 @@ void nest_music_create(lv_obj_t *parent)
     s_music.bar_rot = 0;
     s_music.rot_tick = 0;
     s_music.bars_at_rest = false;
+    s_music.playlist_open = false;
+    s_music.playlist_offset = 0;
+    s_music.title_candidate = false;
+    s_music.list_grab_active = false;
+    s_music.list_dragging = false;
+    s_music.volume_dragging = false;
 
     /* Spectrum canvas - deliberately NOT full screen: the 30 fps viz tick
      * invalidates only this 232x232 region. The cover art lives inside it. */
@@ -658,6 +980,15 @@ void nest_music_create(lv_obj_t *parent)
     lv_label_set_text(s_music.title, "");
     lv_obj_align(s_music.title, LV_ALIGN_TOP_MID, 0, NEST_MUSIC_TITLE_Y);
     lv_obj_set_style_text_align(s_music.title, LV_TEXT_ALIGN_CENTER, 0);
+    /* A 1 px rule under the name: the quietest way to say "tap me" on a page
+     * that already carries a ring, a slider, a volume strip and three buttons.
+     * The label is auto-sized, so the rule hugs the text instead of spanning
+     * the panel. */
+    lv_obj_set_style_border_side(s_music.title, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(s_music.title, 1, 0);
+    lv_obj_set_style_border_color(s_music.title, lv_color_hex(NEST_MUSIC_ARTIST_COLOR), 0);
+    lv_obj_set_style_border_opa(s_music.title, LV_OPA_40, 0);
+    lv_obj_set_style_pad_bottom(s_music.title, 2, 0);
 
     s_music.artist = lv_label_create(parent);
     lv_obj_set_style_text_font(s_music.artist, &lv_font_montserrat_14, 0);
@@ -665,6 +996,75 @@ void nest_music_create(lv_obj_t *parent)
     lv_label_set_text(s_music.artist, "");
     lv_obj_align(s_music.artist, LV_ALIGN_TOP_MID, 0, NEST_MUSIC_ARTIST_Y);
     lv_obj_set_style_text_align(s_music.artist, LV_TEXT_ALIGN_CENTER, 0);
+
+    s_music.volume = lv_slider_create(parent);
+    lv_obj_remove_flag(s_music.volume, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    /* Option B: a capsule track instead of the old 4 px bare bar. Widened 10 ->
+     * 14 px (2026-10-31) because on a round panel the strip sits out on the rim
+     * where a fingertip is least precise; the knob went 14 -> 18 px with it so
+     * the level is readable at a glance. Both stay centred on VOLUME_X. */
+    lv_obj_set_size(s_music.volume, 14, NEST_MUSIC_VOLUME_H);
+    lv_obj_set_pos(s_music.volume, NEST_MUSIC_VOLUME_X - 7, NEST_MUSIC_VOLUME_Y);
+    lv_slider_set_range(s_music.volume, 0, 100);
+    lv_slider_set_value(s_music.volume, nest_audio_get_volume(), LV_ANIM_OFF);
+    lv_obj_set_style_radius(s_music.volume, 5, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_music.volume, lv_color_hex(0x2A2A3A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_music.volume, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_music.volume, 5, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_music.volume, lv_color_hex(NEST_MUSIC_BAR_COLOR2), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_music.volume, LV_OPA_COVER, LV_PART_INDICATOR);
+    /* Knob: one clean white dot, no border - the only element allowed to be bright. */
+    lv_obj_set_style_bg_color(s_music.volume, lv_color_hex(NEST_MUSIC_BAR_COLOR3), LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(s_music.volume, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_width(s_music.volume, 18, LV_PART_KNOB);
+    lv_obj_set_style_height(s_music.volume, 18, LV_PART_KNOB);
+    lv_obj_set_style_radius(s_music.volume, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    lv_obj_set_style_border_width(s_music.volume, 0, LV_PART_KNOB);
+
+    /* Transient % bubble - hidden until the user actually moves the control. */
+    s_music.volume_value = lv_label_create(parent);
+    lv_obj_set_style_text_font(s_music.volume_value, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_music.volume_value, lv_color_hex(0x15161F), 0);
+    lv_obj_set_style_bg_color(s_music.volume_value, lv_color_hex(NEST_MUSIC_TITLE_COLOR), 0);
+    lv_obj_set_style_bg_opa(s_music.volume_value, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_music.volume_value, 6, 0);
+    lv_obj_set_style_pad_all(s_music.volume_value, 3, 0);
+    lv_label_set_text(s_music.volume_value, "70");
+    lv_obj_add_flag(s_music.volume_value, LV_OBJ_FLAG_HIDDEN);
+
+    s_music.playlist = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_music.playlist);
+    lv_obj_set_size(s_music.playlist, NEST_MUSIC_LIST_W, 2 * NEST_MUSIC_LIST_PAD);
+    lv_obj_set_pos(s_music.playlist, NEST_MUSIC_LIST_X, NEST_MUSIC_LIST_Y);
+    s_music.playlist_h = 2 * NEST_MUSIC_LIST_PAD;
+    lv_obj_set_style_bg_color(s_music.playlist, lv_color_hex(0x171827), 0);
+    lv_obj_set_style_bg_opa(s_music.playlist, LV_OPA_90, 0);
+    lv_obj_set_style_radius(s_music.playlist, 12, 0);
+    for (size_t row = 0; row < NEST_MUSIC_LIST_ROWS; ++row) {
+        s_music.playlist_rows[row] = lv_label_create(s_music.playlist);
+        lv_obj_set_width(s_music.playlist_rows[row], NEST_MUSIC_LIST_W - 30);
+        /* The full row height, with the text centred inside it, so the text the
+         * user aims at and the band the hit test measures are one rectangle
+         * (see playlist_refresh for the bug this alignment fixes). */
+        lv_obj_set_height(s_music.playlist_rows[row], NEST_MUSIC_LIST_ROW_H);
+        lv_obj_set_style_pad_top(s_music.playlist_rows[row],
+                                 (NEST_MUSIC_LIST_ROW_H - NEST_MUSIC_LIST_TEXT_H) / 2, 0);
+        lv_obj_set_pos(s_music.playlist_rows[row], 14,
+                       NEST_MUSIC_LIST_PAD + (int32_t)row * NEST_MUSIC_LIST_ROW_H);
+        lv_obj_set_style_text_font(s_music.playlist_rows[row], &lv_font_montserrat_14, 0);
+        lv_label_set_long_mode(s_music.playlist_rows[row], LV_LABEL_LONG_DOT);
+    }
+
+    /* Scroll indicator (see NEST_MUSIC_LIST_BAR_W): created after the rows so
+     * it paints over them, and hidden until the list outgrows the window. */
+    s_music.playlist_bar = lv_obj_create(s_music.playlist);
+    lv_obj_remove_style_all(s_music.playlist_bar);
+    lv_obj_remove_flag(s_music.playlist_bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(s_music.playlist_bar, lv_color_hex(NEST_MUSIC_ARTIST_COLOR), 0);
+    lv_obj_set_style_bg_opa(s_music.playlist_bar, LV_OPA_50, 0);
+    lv_obj_set_style_radius(s_music.playlist_bar, 2, 0);
+    lv_obj_add_flag(s_music.playlist_bar, LV_OBJ_FLAG_HIDDEN);
+    playlist_set_open(false);
 
     /* Control row: previous / play-pause / next, three white shape objects.
      * They are plain lv_objs with no style at all - the shapes are painted by
@@ -731,6 +1131,7 @@ void nest_music_create(lv_obj_t *parent)
     if (playback_available()) {
         set_player_available(true);
         set_playing(nest_player_get_state() == NEST_PLAYER_STATE_PLAYING);
+        playlist_refresh();
     } else {
         show_unavailable_status();
         lv_obj_add_flag(s_music.prev_btn, LV_OBJ_FLAG_HIDDEN);
@@ -753,17 +1154,20 @@ nest_music_control_t nest_music_control_at(uint16_t x, uint16_t y)
 
     int32_t dx = (int32_t)x - NEST_MUSIC_PLAY_X;
     int32_t dy = (int32_t)y - NEST_MUSIC_CTRL_ROW_Y;
-    if (dx * dx + dy * dy <= NEST_MUSIC_PLAY_HIT_R * NEST_MUSIC_PLAY_HIT_R) {
+    if (dx >= -NEST_MUSIC_PLAY_HALF_W && dx <= NEST_MUSIC_PLAY_HALF_W &&
+        dy >= -NEST_MUSIC_PLAY_HALF_H && dy <= NEST_MUSIC_PLAY_HALF_H) {
         return NEST_MUSIC_CONTROL_PLAY_TOGGLE;
     }
 
     dx = (int32_t)x - NEST_MUSIC_PREV_X;
-    if (dx * dx + dy * dy <= NEST_MUSIC_SIDE_HIT_R * NEST_MUSIC_SIDE_HIT_R) {
+    if (dx >= -NEST_MUSIC_SIDE_HALF_W && dx <= NEST_MUSIC_SIDE_HALF_W &&
+        dy >= -NEST_MUSIC_SIDE_HALF_H && dy <= NEST_MUSIC_SIDE_HALF_H) {
         return NEST_MUSIC_CONTROL_PREV;
     }
 
     dx = (int32_t)x - NEST_MUSIC_NEXT_X;
-    if (dx * dx + dy * dy <= NEST_MUSIC_SIDE_HIT_R * NEST_MUSIC_SIDE_HIT_R) {
+    if (dx >= -NEST_MUSIC_SIDE_HALF_W && dx <= NEST_MUSIC_SIDE_HALF_W &&
+        dy >= -NEST_MUSIC_SIDE_HALF_H && dy <= NEST_MUSIC_SIDE_HALF_H) {
         return NEST_MUSIC_CONTROL_NEXT;
     }
 
@@ -775,6 +1179,284 @@ nest_music_control_t nest_music_control_at(uint16_t x, uint16_t y)
     }
 
     return NEST_MUSIC_CONTROL_NONE;
+}
+
+/* Volume UI (option B, 2026-10-31): a capsule track plus a transient numeric
+ * readout. The number is shown only while the value is changing and fades out
+ * about a second after release, so the control keeps the page's single-purpose
+ * restraint instead of parking a permanent digit on screen. */
+
+#define NEST_MUSIC_VOLUME_READOUT_MS 1000
+
+static uint32_t s_volume_shown_ms = 0;
+
+/* True over the right-hand crescent of the dial that grabs the volume.
+ * Now a rectangle (see NEST_MUSIC_VOLUME_SECTOR_X0 for why the polar test was
+ * dropped): the round bezel is the only bound that matters, and a tighter one
+ * of our own just removed the rim band people aim at. */
+static bool in_volume_sector(uint16_t x, uint16_t y)
+{
+    if (y < NEST_MUSIC_VOLUME_SECTOR_TOP || y > NEST_MUSIC_VOLUME_SECTOR_BOT) {
+        return false;
+    }
+    if (x < NEST_MUSIC_VOLUME_SECTOR_X0) {
+        return false;
+    }
+    return true;
+}
+
+/* True over the title / artist block, which is the playlist trigger. A plain
+ * rectangle: the round bezel already bounds what a finger can reach, and a
+ * second tighter bound of our own only removed the strip users aim at (the
+ * lesson from the volume sector, same panel, same day). */
+static bool in_title_box(uint16_t x, uint16_t y)
+{
+    return x >= NEST_MUSIC_TITLE_HIT_X0 && x <= NEST_MUSIC_TITLE_HIT_X1 &&
+           y >= NEST_MUSIC_TITLE_HIT_Y0 && y <= NEST_MUSIC_TITLE_HIT_Y1;
+}
+
+/* Single writer for the volume control.
+ *
+ * The hit test and the drag branch used to each carry their own copy of
+ * "clamp -> set audio -> set slider". Two copies of the same rule drift, and
+ * this is one knob that has to stay honest, so both paths now call this. */
+static void volume_apply(uint8_t percent)
+{
+    (void)nest_audio_set_volume(percent);
+    lv_slider_set_value(s_music.volume, percent, LV_ANIM_OFF);
+
+    if (!s_music.volume_value) {
+        return;
+    }
+    lv_label_set_text_fmt(s_music.volume_value, "%u", (unsigned)percent);
+
+    /* Track the knob using the SAME mapping the touch code uses - top of the
+     * track is 100 %. LVGL's own knob placement depends on an internal reversed
+     * flag, so deriving the position here keeps the bubble and the drag feel
+     * consistent regardless of how the widget arranges itself. */
+    const int32_t knob_y = NEST_MUSIC_VOLUME_Y +
+                           (int32_t)((NEST_MUSIC_VOLUME_H * (100 - percent)) / 100);
+    lv_obj_set_pos(s_music.volume_value, NEST_MUSIC_VOLUME_X - 40, knob_y - 11);
+    lv_obj_clear_flag(s_music.volume_value, LV_OBJ_FLAG_HIDDEN);
+    s_volume_shown_ms = lv_tick_get();
+}
+
+/* Called from the 20 Hz viz timer: retire the readout once the value settles. */
+static void volume_readout_tick(void)
+{
+    if (!s_music.volume_value ||
+        lv_obj_has_flag(s_music.volume_value, LV_OBJ_FLAG_HIDDEN)) {
+        return;
+    }
+    if (lv_tick_elaps(s_volume_shown_ms) >= NEST_MUSIC_VOLUME_READOUT_MS) {
+        lv_obj_add_flag(s_music.volume_value, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+bool nest_music_handle_touch(uint16_t x, uint16_t y, bool pressed)
+{
+    if (!s_music.ready || !playback_available()) {
+        return false;
+    }
+
+    /* Any release ends a volume gesture, checked before anything else so an
+     * overlay cannot strand a grab: a stale candidate would apply its stored
+     * grab point to the next touch and jump the volume on its own. */
+    if (!pressed) {
+        const bool owned = s_music.volume_dragging || s_music.volume_candidate;
+        s_music.volume_dragging = false;
+        s_music.volume_candidate = false;
+        s_music.volume_relative = false;
+        if (owned) {
+            return true;
+        }
+    }
+
+    /* An open list owns the whole page: press, move and release are all
+     * swallowed, so a swipe cannot both turn the page and leave the panel
+     * hanging over the new one. */
+    if (s_music.playlist_open) {
+        const int32_t lx = (int32_t)x - NEST_MUSIC_LIST_X;
+        const int32_t ly = (int32_t)y - NEST_MUSIC_LIST_Y;
+        const bool inside = lx >= 0 && lx < NEST_MUSIC_LIST_W && ly >= 0 &&
+                            ly < (int32_t)s_music.playlist_h;
+
+        if (pressed) {
+            /* handle_touch only knows pressed / released, so the first pressed
+             * event of a gesture (the DOWN) is the one that starts the grab;
+             * the release clears it and the next press starts a fresh one. */
+            if (!s_music.list_grab_active) {
+                s_music.list_grab_active = true;
+                s_music.list_dragging = false;
+                s_music.list_grab_y = y;
+                s_music.list_grab_offset = s_music.playlist_offset;
+                return true;
+            }
+            if (!inside) {
+                return true; /* dragged off the panel: nothing to scroll to */
+            }
+            const int32_t dy = (int32_t)y - (int32_t)s_music.list_grab_y;
+            if (!s_music.list_dragging) {
+                if (dy > NEST_MUSIC_LIST_SCROLL_SLOP || dy < -NEST_MUSIC_LIST_SCROLL_SLOP) {
+                    s_music.list_dragging = true;
+                } else {
+                    return true; /* still a pick candidate */
+                }
+            }
+            /* Finger down = move towards the start of the list. Whole rows, so
+             * the selection bands can never end up half-scrolled. */
+            const int32_t rows = -dy / NEST_MUSIC_LIST_ROW_H;
+            const size_t count = nest_player_get_track_count();
+            if (count > NEST_MUSIC_LIST_ROWS) {
+                const size_t max_offset = count - NEST_MUSIC_LIST_ROWS;
+                int32_t want = (int32_t)s_music.list_grab_offset + rows;
+                if (want < 0) {
+                    want = 0;
+                }
+                if (want > (int32_t)max_offset) {
+                    want = (int32_t)max_offset;
+                }
+                if ((size_t)want != s_music.playlist_offset) {
+                    s_music.playlist_offset = (size_t)want;
+                    playlist_refresh();
+                }
+            }
+            return true;
+        }
+
+        /* Release. A scrolled gesture never selects - otherwise every attempt
+         * to reach track 40 would drop you on whatever row the finger left. */
+        const bool was_scrolling = s_music.list_dragging;
+        s_music.list_grab_active = false;
+        s_music.list_dragging = false;
+
+        if (!was_scrolling && inside) {
+            const int32_t row_y = ly - NEST_MUSIC_LIST_PAD;
+            if (row_y >= 0) {
+                const size_t row = (size_t)(row_y / NEST_MUSIC_LIST_ROW_H);
+                const size_t index = s_music.playlist_offset + row;
+                if (index < nest_player_get_track_count()) {
+                    nest_player_play_index(index);
+                }
+            }
+        }
+        playlist_set_open(false);
+        return true;
+    }
+
+    /* --- Song title opens the playlist ---------------------------------
+     * Armed by the press, opened by the release, and only when the release
+     * lands near the press. The press must NOT be consumed: the top of the
+     * page is exactly where a horizontal page swipe starts, so arming here
+     * and deciding at release keeps paging intact - the same rule the volume
+     * sector uses for the same reason. */
+    if (!pressed && s_music.title_candidate) {
+        s_music.title_candidate = false;
+        const int32_t ddx = (int32_t)x - (int32_t)s_music.title_grab_x;
+        const int32_t ddy = (int32_t)y - (int32_t)s_music.title_grab_y;
+        if (ddx * ddx + ddy * ddy <=
+            NEST_MUSIC_TITLE_TAP_SLOP * NEST_MUSIC_TITLE_TAP_SLOP) {
+            playlist_set_open(true);
+            return true;
+        }
+        return false; /* it was a swipe; let the gesture layer finish it */
+    }
+    if (pressed && in_title_box(x, y)) {
+        s_music.title_candidate = true;
+        s_music.title_grab_x = x;
+        s_music.title_grab_y = y;
+        return false;
+    }
+
+    /* --- Volume --------------------------------------------------------
+     * Three ways in:
+     *   1. on the slider strip      -> absolute jump, immediately
+     *   2. strip drag already live  -> keep following absolutely
+     *   3. right-hand sector        -> relative slide, claimed only once the
+     *                                  gesture has clearly gone vertical
+     *
+     * Path 3 exists because the strip is 44 px wide on the rim of a round
+     * panel; aiming at it was the whole complaint. Note that arming on press
+     * alone does NOT change the volume - every horizontal swipe starting on
+     * the right would otherwise become a volume change instead of a page turn,
+     * so the gesture is only claimed once it has committed to vertical. */
+
+    /* 1. Directly on the strip: jump to the grabbed height. */
+    const int32_t dx = (int32_t)x - NEST_MUSIC_VOLUME_X;
+    if (dx >= -28 && dx <= 28) {
+        const int32_t dy = (int32_t)y - NEST_MUSIC_VOLUME_Y;
+        if (dy >= -16 && dy <= NEST_MUSIC_VOLUME_H + 16) {
+            s_music.volume_dragging = true;
+            s_music.volume_candidate = false;
+            /* Clamp in SIGNED arithmetic first. The old code did
+             * `(uint32_t)(H - dy)`; with dy up to H+12 the subtraction went
+             * negative and wrapped to a huge unsigned value, so the "too big"
+             * clamp fired and the volume snapped to 100 % - dragging past the
+             * bottom of the slider jumped to full instead of to silence. */
+            int32_t pos = dy;
+            if (pos < 0) {
+                pos = 0;
+            }
+            if (pos > NEST_MUSIC_VOLUME_H) {
+                pos = NEST_MUSIC_VOLUME_H;
+            }
+            volume_apply((uint8_t)(((NEST_MUSIC_VOLUME_H - pos) * 100) / NEST_MUSIC_VOLUME_H));
+            return true;
+        }
+    }
+
+    /* 2. A strip drag already claimed: follow the finger anywhere. */
+    if (s_music.volume_dragging) {
+        int32_t pos = (int32_t)y - NEST_MUSIC_VOLUME_Y;
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > NEST_MUSIC_VOLUME_H) {
+            pos = NEST_MUSIC_VOLUME_H;
+        }
+        volume_apply((uint8_t)(((NEST_MUSIC_VOLUME_H - pos) * 100) / NEST_MUSIC_VOLUME_H));
+        return true;
+    }
+
+    /* 3. Sector drag: armed by the press, claimed once it turns vertical. */
+    if (s_music.volume_candidate) {
+        const int32_t ddx = (int32_t)x - (int32_t)s_music.volume_grab_x;
+        const int32_t ddy = (int32_t)y - (int32_t)s_music.volume_grab_y;
+        if (!s_music.volume_relative) {
+            /* Not decisive yet - stay out of the way. */
+            if (ddy * ddy < NEST_MUSIC_VOLUME_LOCK_DY * NEST_MUSIC_VOLUME_LOCK_DY) {
+                return false;
+            }
+            /* More sideways than vertical: a page swipe, not the volume. */
+            if (ddy * ddy < ddx * ddx) {
+                s_music.volume_candidate = false;
+                return false;
+            }
+            s_music.volume_relative = true;
+        }
+        /* Relative to the grab point, so the press never has to land on the
+         * strip. Upwards is louder because the slider's top end is 100 %; the
+         * span is wider than the slider itself to keep the feel fine. */
+        int32_t pct = (int32_t)s_music.volume_grab_vol -
+                      (ddy * 100) / NEST_MUSIC_VOLUME_DRAG_SPAN;
+        if (pct < 0) {
+            pct = 0;
+        }
+        if (pct > 100) {
+            pct = 100;
+        }
+        volume_apply((uint8_t)pct);
+        return true;
+    }
+    if (in_volume_sector(x, y)) {
+        s_music.volume_candidate = true;
+        s_music.volume_relative = false;
+        s_music.volume_grab_x = x;
+        s_music.volume_grab_y = y;
+        s_music.volume_grab_vol = nest_audio_get_volume();
+        return false; /* still free to become a horizontal page swipe */
+    }
+    return false;
 }
 
 void nest_music_handle_control(nest_music_control_t control)
@@ -799,8 +1481,6 @@ void nest_music_handle_control(nest_music_control_t control)
         nest_player_next();
         break;
     case NEST_MUSIC_CONTROL_PLAY_TOGGLE:
-        ESP_LOGI(TAG, "toggle tap: tracks=%u state=%d",
-                 (unsigned)nest_player_get_track_count(), (int)nest_player_get_state());
         nest_player_toggle();
         break;
     default:
@@ -823,6 +1503,11 @@ void nest_music_set_visible(bool visible)
             lv_timer_resume(s_music.viz_timer);
         }
     } else {
+        /* The list must not survive a page change: it would hang over whatever
+         * page comes next and swallow its first tap. */
+        playlist_set_open(false);
+        s_music.list_grab_active = false;
+        s_music.list_dragging = false;
         /* Keep the playing state; only stop the visuals while hidden. */
         if (s_music.viz_timer) {
             lv_timer_pause(s_music.viz_timer);
