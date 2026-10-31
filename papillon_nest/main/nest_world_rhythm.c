@@ -1032,13 +1032,17 @@ static void pull_beat(void)
  * microphone unavailable. */
 #define MIC_RETRY_MS 2000
 #define MIC_REFUSE_LIMIT 5
-/* Time to let a stopping track finish its fade-out ramp before RHYTHM asks the
- * arbiter for the microphone. The ramp is 30 ms (nest_playback_fx) and the
- * decode loop services its command queue about every 26 ms, so 120 ms covers a
- * normal handover with room for one slow tick. */
-#define MIC_HANDOVER_MS 120
+/* Upper bound on how long entering RHYTHM waits for a stopping track to park
+ * before it takes the microphone anyway. The wait normally ends as soon as the
+ * player reports IDLE (see poll_mic_health); this is only the escape hatch for
+ * a player that never gets there. */
+#define MIC_HANDOVER_LIMIT_MS 1500
 
 static uint8_t s_mic_refusals;
+/* Non-zero while a handover is armed: entering RHYTHM while MUSIC was playing
+ * does not ask the arbiter for anything, it only records when to stop waiting.
+ * Cleared as soon as playback parks, or when the limit expires. */
+static int64_t s_mic_handover_until_ms;
 /* A request that was accepted is not a request that was granted: it only posts
  * to the arbiter's queue, and the grant is decided later in apply_request(),
  * which revokes it again when capture will not start
@@ -1055,29 +1059,48 @@ static void poll_mic_health(void)
         return;
     }
 
-    /* Entering RHYTHM hands the output path over from playback to capture, and
-     * the handover takes a moment: hiding MUSIC posts a stop (nest_ui.c), and
-     * the decode task still has to ramp the tail out and close the stream
-     * before the grant means anything.
+    /* Entering RHYTHM from a playing MUSIC page hands the output path over
+     * from playback to capture, and that handover is only *ordered* on paper.
      *
-     * Asking the arbiter before that lands revokes the SD grant mid-ramp and
-     * cuts a live sample, which is audible as a click on the way into RHYTHM.
-     * So this defers - it does not give up.
+     * `nest_ui_set_page()` posts the stop before it calls the world's enter
+     * hook, but a posted stop is not a finished stop: the decode task still has
+     * to ramp the tail out and close the stream, and the arbiter that grants
+     * the microphone is a third task again. The two requests go into two
+     * different queues, so the order they were *posted* in says nothing about
+     * the order they are *served* in. Measured on-device, the arbiter won:
      *
-     * The previous form returned here for as long as a track was playing,
-     * which is what made the world look dead when you swiped in from a
-     * playing MUSIC page: the microphone was never requested at all, and
-     * nothing on screen said why. Now the poll comes back after
-     * MIC_HANDOVER_MS, by which point the player has parked on IDLE and the
-     * path is clean. A track that is somehow still going only costs a few
-     * more polls, and the 2 s retry cadence is unchanged.
+     *   nest_rhythm: entered ... owner=SD
+     *   nest_audio_src: SD released (MIC requested)   <- granted mid-ramp
+     *   nest_player: source_write failed - stopping track
      *
-     * The health flag is deliberately left alone either way: it answers
-     * "does the microphone work", and "waiting for playback to let go of the
-     * path" is not the same answer as "it is down". */
-    if (nest_player_get_state() != NEST_PLAYER_STATE_IDLE) {
-        s_mic_retry_ms = now_ms() + MIC_HANDOVER_MS - MIC_RETRY_MS;
-        return;
+     * That revoked the SD grant under a live sample - the click you hear on the
+     * way into RHYTHM - and it demoted a deliberate stop into a write error the
+     * player had to detect, which is the wrong place to find out.
+     *
+     * So entering arms a handover window and asks for nothing; this poll is what
+     * asks, once the player has actually parked on IDLE. Waiting on the state
+     * rather than on a deadline means the wait lasts as long as the fade-out
+     * really takes instead of as long as we guessed it would, and a normal
+     * entry costs about one 80 ms tick.
+     *
+     * The window is bounded for the same reason the retry is: a player that
+     * never reaches IDLE must not hold the microphone hostage. When it expires
+     * we ask anyway and accept the click over a dead room.
+     *
+     * The health flag is deliberately left alone either way: it answers "does
+     * the microphone work", and "waiting for playback to let go of the path" is
+     * not the same answer as "it is down". */
+    if (s_mic_handover_until_ms != 0) {
+        if (nest_player_get_state() == NEST_PLAYER_STATE_IDLE) {
+            s_mic_handover_until_ms = 0; /* faded out and parked: proceed */
+        } else if (now_ms() < s_mic_handover_until_ms) {
+            return;                      /* still ramping: keep waiting */
+        } else {
+            ESP_LOGW(TAG, "playback did not park within %u ms of leaving MUSIC; "
+                          "taking the microphone anyway",
+                     (unsigned)MIC_HANDOVER_LIMIT_MS);
+            s_mic_handover_until_ms = 0;
+        }
     }
 
     if (nest_audio_source_peek() == NEST_AUDIO_SOURCE_MIC) {
@@ -1323,14 +1346,19 @@ void nest_world_rhythm_enter(void)
     if (s_ui.timer) {
         lv_timer_resume(s_ui.timer);
     }
-    /* The room listens to the room it is standing in, so entering it asks the
-     * arbiter for the microphone. The request is non-blocking on purpose
-     * (nest_audio_source.h): starting capture is the arbiter task's business,
-     * and page entry can be running on the LVGL task. */
-    const esp_err_t mic_requested =
-        NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_MIC);
-    ESP_LOGI(TAG, "entered (continuing): butterflies=%u mic_request=%s owner=%s",
-             (unsigned)count_butterflies(), esp_err_to_name(mic_requested),
+    /* The room listens to the room it is standing in, so it wants the
+     * microphone - but entering does not ask for it.
+     *
+     * Asking here is what lost the race. The stop posted one line up in
+     * nest_ui.c is still sitting in the decode task's queue when this hook
+     * runs, and the arbiter is a third task; the request below used to be
+     * granted first, which revoked the SD grant mid-fade and was audible as a
+     * click into RHYTHM. Entering now only arms a handover window - see
+     * poll_mic_health(), which asks once playback has actually parked. */
+    s_mic_handover_until_ms = now_ms() + MIC_HANDOVER_LIMIT_MS;
+    s_mic_request_pending   = false;
+    ESP_LOGI(TAG, "entered (continuing): butterflies=%u handover=%ums owner=%s",
+             (unsigned)count_butterflies(), (unsigned)MIC_HANDOVER_LIMIT_MS,
              nest_audio_source_name(nest_audio_source_peek()));
 }
 
@@ -1339,6 +1367,10 @@ void nest_world_rhythm_exit(void)
     if (s_ui.timer) {
         lv_timer_pause(s_ui.timer);
     }
+    /* Leaving cancels any handover still armed: the window only means
+     * something while this world is on screen and polling. */
+    s_mic_handover_until_ms = 0;
+    s_mic_request_pending   = false;
     /* Hand the capture path back. R4: the arbiter owns I2S, so leaving asks
      * for OFF rather than reaching for nest_mic_stop() from here. */
     (void)NEST_AUDIO_SOURCE_REQUEST(NEST_AUDIO_SOURCE_OFF);
