@@ -153,8 +153,28 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
         if (s_retry_count < PAPILLON_WIFI_MAX_RETRY) {
             s_retry_count++;
             ESP_LOGI(TAG, "Wi-Fi reconnect attempt %d", s_retry_count);
+            /* Dial first, then claim the state - and do not claim it at all
+             * when the driver refuses the call. esp_wifi_connect() fails when
+             * the driver is stopped or a connect is already in flight, and in
+             * both cases no event will ever arrive for this attempt: leaving
+             * the state at CONNECTING parks the machine on a join that does
+             * not exist, and the icon spins forever.
+             *
+             * This is an event callback, so it cannot sleep to space the
+             * attempts out - the way to stop hammering the AP is to stop
+             * pretending an attempt is running. The exponential window in
+             * nest_radio_coex decides when the next one is worth making. */
+            esp_err_t err = esp_wifi_connect();
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "reconnect attempt %d refused: %s", s_retry_count,
+                         esp_err_to_name(err));
+                set_state(NEST_WIFI_STATE_FAILED);
+                if (s_wifi_events) {
+                    xEventGroupSetBits(s_wifi_events, NEST_WIFI_FAIL_BIT);
+                }
+                return;
+            }
             set_state(NEST_WIFI_STATE_CONNECTING);
-            (void)esp_wifi_connect();
         } else {
             set_state(NEST_WIFI_STATE_FAILED);
             if (s_wifi_events) {
@@ -335,6 +355,27 @@ esp_err_t nest_wifi_connect_saved(void)
         s_user_disconnect = false;
         ESP_LOGI(TAG, "join to \"%s\" already under way", ssid);
         return ESP_OK;
+    }
+
+    /* Suspended: nest_wifi_suspend() stopped the driver to reclaim its memory
+     * for SOLO audio (see nest_radio_coex), and esp_wifi_connect() on a
+     * stopped driver cannot work. Asking for the association back is the whole
+     * point of the call - an upgrade trigger from the phone lands here - so
+     * bring the driver back before dialling.
+     *
+     * Without this the call failed with the state left at CONNECTING: the OTA
+     * poll then waited out its 25 s join window on a link that was never going
+     * to come up and reported "not associated", and every later trigger failed
+     * the same way. Entering MUSIC/RHYTHM suspends the driver by design, so
+     * any upgrade started from those pages hit this. */
+    if (s_wifi_suspended) {
+        esp_err_t resume_err = nest_wifi_resume();
+        if (resume_err != ESP_OK) {
+            ESP_LOGW(TAG, "cannot reconnect \"%s\": driver suspended and resume failed: %s",
+                     ssid, esp_err_to_name(resume_err));
+            return resume_err;
+        }
+        ESP_LOGI(TAG, "driver resumed for the reconnect to \"%s\"", ssid);
     }
 
     /* nest_wifi_disconnect() parks s_retry_count at MAX_RETRY so the driver's
