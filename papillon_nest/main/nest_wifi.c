@@ -427,7 +427,26 @@ esp_err_t nest_wifi_forget(void)
 esp_err_t nest_wifi_disconnect(void)
 {
     if (!s_wifi_started) {
-        return ESP_ERR_INVALID_STATE;
+        /* Already down - either never initialised, or suspended on the way
+         * into an audio page (§12.5 A7). What the caller wants is "the radio is
+         * not being held", and with the driver stopped that is already true,
+         * so this is a no-op success rather than a failure.
+         *
+         * It used to answer ESP_ERR_INVALID_STATE, and nest_radio_coex counts
+         * a non-OK here as a disconnect failure. Entering an audio page
+         * suspends the driver, so every entry from then on counted another
+         * failure: three in a row tripped NEST_COEX_DISCONNECT_FAIL_MAX,
+         * which set s_skip_disconnect and stopped disconnecting for good. The
+         * next genuinely associated session then kept the radio up through the
+         * very page it was supposed to yield to - the break this mechanism
+         * exists to prevent, caused by the mechanism itself.
+         *
+         * The bookkeeping still has to run: with the driver stopped there is
+         * no STA_DISCONNECTED coming to clear these. */
+        s_retry_count     = PAPILLON_WIFI_MAX_RETRY; /* stay parked */
+        s_user_disconnect = true;
+        set_state(NEST_WIFI_STATE_IDLE);
+        return ESP_OK;
     }
     s_retry_count = PAPILLON_WIFI_MAX_RETRY; /* suppress auto reconnect */
     /* Arm before the driver emits STA_DISCONNECTED for this very call, so the
