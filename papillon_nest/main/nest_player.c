@@ -820,27 +820,50 @@ static void player_task(void *arg)
             continue;
         }
 
-        /* Park while idle: nothing to decode until a command arrives. */
-        if (s_player.state == NEST_PLAYER_STATE_IDLE && !cmd_pending()) {
-            player_msg_t msg;
-            if (!pop_cmd(&msg, portMAX_DELAY)) {
-                continue;
-            }
-            switch (msg.cmd) {
-            case NEST_PLAYER_CMD_PLAY_INDEX:
-                s_player.want_index = msg.index;
-                break;
-            case NEST_PLAYER_CMD_NEXT:
-                s_player.want_index = (s_player.want_index + 1) % track_count();
-                break;
-            case NEST_PLAYER_CMD_PREV:
-                s_player.want_index =
-                    (s_player.want_index == 0) ? track_count() - 1 : s_player.want_index - 1;
-                break;
-            case NEST_PLAYER_CMD_TOGGLE:
-                /* Nothing playing yet: treat toggle as play current. */
-                break;
-            default:
+        /* Park while idle: nothing to decode until a command arrives.
+         *
+         * Reaching the play below requires a command that actually asks for
+         * playback. That was not always true - the old form only blocked when
+         * no command was pending, so anything left in the queue fell straight
+         * through and replayed the current track. A stop therefore restarted
+         * the track about 1 ms later, and on hardware it looked exactly like
+         * "leaving MUSIC does not stop the music": the arbiter had just
+         * released the path, so the replay succeeded immediately. Swiping to
+         * RHYTHM only looked correct by accident - there the path was already
+         * gone, so ensure_sd_source() failed and the replay never started.
+         *
+         * Natural end-of-track is unaffected: it leaves the state PLAYING (see
+         * the advance branch below), which is what keeps a list rolling. Only
+         * STOP, the last track, and real failures park here. */
+        if (s_player.state == NEST_PLAYER_STATE_IDLE) {
+            if (!cmd_pending()) {
+                player_msg_t msg;
+                if (!pop_cmd(&msg, portMAX_DELAY)) {
+                    continue;
+                }
+                switch (msg.cmd) {
+                case NEST_PLAYER_CMD_PLAY_INDEX:
+                    s_player.want_index = msg.index;
+                    break;
+                case NEST_PLAYER_CMD_NEXT:
+                    s_player.want_index = (s_player.want_index + 1) % track_count();
+                    break;
+                case NEST_PLAYER_CMD_PREV:
+                    s_player.want_index =
+                        (s_player.want_index == 0) ? track_count() - 1 : s_player.want_index - 1;
+                    break;
+                case NEST_PLAYER_CMD_TOGGLE:
+                    /* Nothing playing yet: treat toggle as play current. */
+                    break;
+                default:
+                    continue;
+                }
+            } else {
+                /* Something is queued but nothing is playing, which means the
+                 * previous track ended rather than being asked for: drain it
+                 * and park. Falling through here is the bug fixed above. */
+                player_msg_t msg;
+                (void)pop_cmd(&msg, 0);
                 continue;
             }
         }
