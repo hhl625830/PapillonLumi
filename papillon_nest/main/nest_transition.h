@@ -30,7 +30,19 @@ extern "C" {
  * gesture cannot arrive inside a 54 ms window - the feature would never fire.
  * Half the time is 130 ms, which a deliberate reverse flick does reach.
  * NEST_TRANSITION_REVERSE_BOUNDARY_PERMILLE (500) stays the half marker. */
-#define NEST_TRANSITION_DURATION_MS 200
+/* Restored to 260 on 2026-10-31 (T51 review,主理人裁定 A).
+ *
+ * It had drifted to 200 in e00abb1 (T43/T44/T45, the switch from zoom to a
+ * horizontal slide) while this comment, scripts/test_nest_transition.c and
+ * T45's own acceptance note (§"切页观感: 260 ms 内应明显比 zoom 版跟手") all
+ * still said 260 - so 200 was the outlier, not the spec. The original design
+ * was sized around 260: the since-removed EXIT_MS 156 and ENTRY_START_MS 104
+ * were 60 % and 40 % of it.
+ *
+ * Do NOT shorten this for "snappiness" without moving the comment, the test and
+ * T45's criterion together - a lone constant edit is what silently broke the
+ * suite for the whole period it sat at 200. */
+#define NEST_TRANSITION_DURATION_MS 260
 #define NEST_TRANSITION_COOLDOWN_MS 80
 
 /* T6, revised 2026-10-18 (was a zoom): the pages TRANSLATE horizontally.

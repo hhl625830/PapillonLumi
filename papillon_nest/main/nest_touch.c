@@ -38,7 +38,12 @@
 /* When the controller keeps failing to answer, back off so a dead/unresponsive
  * device cannot pin the main loop on every (8 ms active) poll. */
 #define NEST_TOUCH_FAIL_BACKOFF_MS 50
-#define NEST_TOUCH_DEBOUNCE_MS 120
+/* Halved 2026-10-31: at 120 ms a deliberate second tap (next track twice, or
+ * re-opening a list) was frequently swallowed, which reads as "the page does
+ * not respond". 60 ms still absorbs a single bouncy contact without eating a
+ * real second tap. Applies only to non-stream events - DOWN/MOVE/UP are never
+ * debounced, so dragging stays smooth. */
+#define NEST_TOUCH_DEBOUNCE_MS 60
 #define NEST_TOUCH_SWIPE_MIN_PX 36
 #define NEST_TOUCH_MOVE_MIN_PX 2
 

@@ -130,6 +130,13 @@ static int64_t s_last_saver_tick_ms;
  * single biggest budget item on the board. Dim with the veil, restore on
  * wake, and ramp instead of jumping so it reads as the dial going to sleep. */
 #define NEST_BACKLIGHT_ACTIVE_PCT     70
+/* Saver brightness: dim but not off.
+ *
+ * REVERTED 2026-10-31: this was briefly 0 % (fully off) alongside
+ * nest_lcd_display_sleep(). Together they made the idle dial completely black
+ * and, with no repaint queued on wake, looked indistinguishable from a dead
+ * panel. 6 % keeps the dial readable while still cutting most of the backlight
+ * current - the backlight is the dominant idle cost, not the panel logic. */
 #define NEST_BACKLIGHT_SAVER_PCT       6
 #define NEST_BACKLIGHT_RAMP_PCT_PER_S 60
 static uint8_t s_backlight_pct = NEST_BACKLIGHT_ACTIVE_PCT;
@@ -488,6 +495,33 @@ static void handle_touch_event(const nest_touch_event_t *event)
      * verdict. The verdict is computed before the page-specific branching so a
      * swipe can never be reinterpreted as a tap on whatever is underneath. */
     const nest_page_t page = nest_page_manager_get_page();
+
+    /*
+     * MUSIC controls must get first refusal on a short touch. If this is left
+     * below nest_gesture_feed(), a tap near the control row can be classified
+     * by the page gesture state machine and never reach the player command.
+     * Playlist and volume also need the DOWN/MOVE/UP sequence before the
+     * generic gesture path sees it.
+     */
+    if (page == NEST_PAGE_MUSIC) {
+        const bool pressed = event->type != NEST_TOUCH_EVENT_UP;
+        const bool music_touch = nest_ui_handle_music_touch(event->x, event->y, pressed);
+        if (music_touch) {
+            return;
+        }
+        if (event->type == NEST_TOUCH_EVENT_UP && is_tap_release(event)) {
+            uint8_t music_index = 0;
+            nest_ui_control_t music_control =
+                nest_ui_control_at(event->x, event->y, &music_index);
+            if (music_control == NEST_UI_CONTROL_MUSIC_PREV ||
+                music_control == NEST_UI_CONTROL_MUSIC_PLAY ||
+                music_control == NEST_UI_CONTROL_MUSIC_NEXT) {
+                nest_ui_handle_music_control(music_control);
+                return;
+            }
+        }
+    }
+
     const nest_gesture_verdict_t verdict = nest_gesture_feed(page, event);
     const nest_gesture_event_t *gesture = nest_gesture_last_event();
 
@@ -619,7 +653,10 @@ static void handle_touch_event(const nest_touch_event_t *event)
          * half of a MUSIC control turned into a world jump. The dots are gone;
          * nothing about the ordering below depends on them. */
 
-        if (nest_page_manager_get_page() == NEST_PAGE_MUSIC && is_tap_release(event)) {
+        if (nest_page_manager_get_page() == NEST_PAGE_MUSIC &&
+            nest_ui_handle_music_touch(event->x, event->y, event->type != NEST_TOUCH_EVENT_UP)) {
+            break;
+        } else if (nest_page_manager_get_page() == NEST_PAGE_MUSIC && is_tap_release(event)) {
             uint8_t index = 0;
             nest_ui_control_t control = nest_ui_control_at(event->x, event->y, &index);
             if (control == NEST_UI_CONTROL_MUSIC_PREV || control == NEST_UI_CONTROL_MUSIC_PLAY ||
@@ -764,7 +801,6 @@ static void touch_dispatch_timer_cb(lv_timer_t *timer)
 
     nest_touch_event_t event;
     while (xQueueReceive(s_touch_queue, &event, 0) == pdTRUE) {
-        ESP_LOGI(TAG, "dispatch: type=%s x=%u y=%u", nest_touch_event_name(event.type), event.x, event.y);
         handle_touch_event(&event);
     }
 
@@ -789,7 +825,6 @@ static bool post_touch_event(const nest_touch_event_t *event)
         return false;
     }
     if (xQueueSend(s_touch_queue, event, 0) == pdTRUE) {
-        ESP_LOGI(TAG, "post: type=%s x=%u y=%u", nest_touch_event_name(event->type), event->x, event->y);
         return true;
     }
     /* Queue full: drop the oldest sample so the newest gesture still wins. */
@@ -983,9 +1018,39 @@ static void configure_cpu_dfs(void)
 #endif
 }
 
+/* Why did this boot happen?
+ *
+ * A spontaneous reset mid-song can only be diagnosed from the NEXT boot,
+ * because the two likeliest causes - a supply dip under the power amp and a
+ * panic whose UART output is lost in the reset - both take the console down
+ * before they can say anything. The reason code survives in RTC memory across
+ * all of them, so it is printed unconditionally at INFO on every start. */
+static const char *reset_reason_name(esp_reset_reason_t reason)
+{
+    switch (reason) {
+    case ESP_RST_UNKNOWN:   return "UNKNOWN";
+    case ESP_RST_POWERON:   return "POWERON";
+    case ESP_RST_EXT:       return "EXT";
+    case ESP_RST_SW:        return "SW (esp_restart)";
+    case ESP_RST_PANIC:     return "PANIC";
+    case ESP_RST_INT_WDT:   return "INT_WDT";
+    case ESP_RST_TASK_WDT:  return "TASK_WDT";
+    case ESP_RST_WDT:       return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT (supply dip)";
+    case ESP_RST_SDIO:      return "SDIO";
+    case ESP_RST_USB:       return "USB";
+    case ESP_RST_JTAG:      return "JTAG";
+    case ESP_RST_EFUSE:     return "EFUSE";
+    default:                return "other";
+    }
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Papillon Nest V0 prototype start");
+    ESP_LOGI(TAG, "boot cause: %s (%d)", reset_reason_name(esp_reset_reason()),
+             (int)esp_reset_reason());
     log_heap("boot");
 
     configure_cpu_dfs();
@@ -1169,6 +1234,14 @@ void app_main(void)
     if (audio_ret != ESP_OK) {
         ESP_LOGW(TAG, "audio init failed: %s; speaker stays off", esp_err_to_name(audio_ret));
     }
+#if NEST_AUDIO_SELFTEST_AT_BOOT
+    /* Bench-only "no audio" probe: chirps a 1 kHz tone at 8 kHz so the I2S/DAC
+     * path can be scoped independently of the SD/decoder stack. Off in
+     * production (see nest_audio.h). */
+    if (audio_ret == ESP_OK) {
+        nest_audio_selftest();
+    }
+#endif
     esp_err_t sd_ret = nest_sd_init();
     if (sd_ret != ESP_OK) {
         ESP_LOGW(TAG, "SD card init failed: %s; MUSIC reports 0 tracks",
@@ -1198,6 +1271,23 @@ void app_main(void)
             ESP_LOGW(TAG, "no playable .mp3/.wav files in the card root");
         }
     }
+
+    /* Bench probe: auto-play track 0 at boot so the whole playback chain can be
+     * observed without touching the screen (the UI is what we are debugging, so
+     * it cannot be the thing we drive the test with).
+     *
+     * The switch is defined AND used in this file only. That is deliberate: the
+     * NEST_AUDIO_SELFTEST_AT_BOOT bug was exactly this shape - a macro defined
+     * in one .c and tested in another, where it silently evaluated to 0. */
+#define NEST_BOOT_PLAY_PROBE 0
+#if NEST_BOOT_PLAY_PROBE
+    if (nest_player_get_track_count() > 0U) {
+        ESP_LOGW(TAG, "BOOT PLAY PROBE: auto-playing track 0");
+        nest_player_play_index(0);
+    } else {
+        ESP_LOGW(TAG, "BOOT PLAY PROBE: no tracks to play");
+    }
+#endif
 
     log_heap("peripherals");
 
@@ -1229,6 +1319,12 @@ void app_main(void)
                 nest_ui_set_screensaver(false);
                 /* W2: waking the dial restores the panel brightness. */
                 set_backlight_target(NEST_BACKLIGHT_ACTIVE_PCT);
+                /* W1 REVERTED 2026-10-31: nest_lcd_display_sleep(false) used to
+                 * run here. Waking the ST77916 with SLPOUT+DISPON alone leaves
+                 * the panel showing nothing, because LVGL still believes every
+                 * region is clean and never queues a repaint - so the dial came
+                 * back blank and read as "dead / cannot be tapped". Left out
+                 * until the wake path also forces a full invalidate. */
             } else {
                 (void)post_touch_event(&event);
             }
@@ -1263,11 +1359,24 @@ void app_main(void)
             set_backlight_target(nest_saver_active() ? NEST_BACKLIGHT_SAVER_PCT
                                                      : NEST_BACKLIGHT_ACTIVE_PCT);
             nest_ui_set_screensaver(nest_saver_active());
+            /* W1: park the ST77916 in sleep on the saver edge (and wake it back
+             * up when the saver clears). Re-entry is a no-op, so the steady
+             * state never re-pokes the controller. */
+            /* W1 REVERTED 2026-10-31: parking the ST77916 in sleep on the saver
+             * edge is what made the screen unrecoverable (see the wake path
+             * above). Backlight dimming alone still delivers most of the idle
+             * saving, so the panel sleep stays off until wake is fixed. */
         }
 
         /* W2: ramp the panel brightness toward whatever the arbiter asked for.
          * Cheap when steady - it returns immediately on a match. */
         drive_backlight_ramp(saver_dt_ms);
+
+        /* Volume persistence, deferred here on purpose: the slider is dragged in
+         * the LVGL touch path, and an NVS write is a hardware side effect
+         * (AGENTS.md R6). nest_audio_volume_commit() no-ops unless the value is
+         * dirty AND has settled, so the steady state costs one comparison. */
+        (void)nest_audio_volume_commit();
 
         /* T2: advance the world-transition clock and paint it.
          *
