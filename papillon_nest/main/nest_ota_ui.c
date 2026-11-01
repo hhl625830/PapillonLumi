@@ -10,6 +10,7 @@
 
 #include "nest_lcd.h"
 #include "nest_ota.h"
+#include "nest_ui_tokens.h"
 #include "nest_wifi_ui.h"
 
 static const char *TAG = "nest_ota_ui";
@@ -26,7 +27,7 @@ static const char *TAG = "nest_ota_ui";
 #define OTA_PANEL_Y 196
 #define OTA_PANEL_W 248
 #define OTA_PANEL_H 100
-#define OTA_PANEL_R 22
+#define OTA_PANEL_R NEST_UI_R_XL
 
 /* Three stacked lines inside that 100 px: a caption, the version pair, and the
  * phase. Text is nest_font_16 (CJK - montserrat has no glyphs for any of it),
@@ -38,10 +39,13 @@ static const char *TAG = "nest_ota_ui";
 #define OTA_PHASE_Y 260
 #define OTA_LINE_W OTA_PANEL_W
 
-#define OTA_COLOR_CAPTION 0x8A93A3
-#define OTA_COLOR_VERSION 0xE8EDF5
-#define OTA_COLOR_PHASE 0x8A93A3
-#define OTA_COLOR_PANEL 0x0B0F16
+/* V1 设计体系 2026-11-01：这四个值在 nest_wifi_ui.c 里一字不差地重复了一遍，
+ * 现在两种都指向同一个 token，改一处即可。值本身未动（见
+ * docs/design/Nest_UI_DesignSystem_V1_2026-11-01.md §4.2）。 */
+#define OTA_COLOR_CAPTION NEST_UI_C_INK_SECONDARY
+#define OTA_COLOR_VERSION NEST_UI_C_INK_PRIMARY
+#define OTA_COLOR_PHASE NEST_UI_C_INK_SECONDARY
+#define OTA_COLOR_PANEL NEST_UI_C_BG_SURFACE
 
 /* Same 300 ms the provisioning panel uses. */
 #define OTA_POLL_PERIOD_MS 300
@@ -159,7 +163,7 @@ static void phase_line(char *out, size_t cap, nest_ota_phase_t phase, uint8_t pc
 static lv_obj_t *make_line(void)
 {
     lv_obj_t *label = lv_label_create(s_ui.panel);
-    lv_obj_set_style_text_font(label, &nest_font_16, 0);
+    lv_obj_set_style_text_font(label, NEST_UI_T_BODY_CJK, 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     return label;

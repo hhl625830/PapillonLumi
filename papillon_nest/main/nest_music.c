@@ -43,6 +43,7 @@
 #include "nest_audio.h"
 #include "nest_lcd.h"
 #include "nest_player.h"
+#include "nest_ui_tokens.h"
 
 extern const lv_font_t nest_font_16;
 
@@ -119,12 +120,18 @@ LV_IMAGE_DECLARE(img_lv_demo_music_slider_knob);
  *   y=254 -> 126   y=326 -> 105   y=332 -> 103   y=344 -> 74
  */
 #define NEST_MUSIC_TITLE_Y 20
-#define NEST_MUSIC_ARTIST_Y 38
+/* 38 -> 40（V1 P3，4 px 栅格）。标题/歌手块整体命中盒是 y 4..64，仍完整覆盖两行。 */
+#define NEST_MUSIC_ARTIST_Y 40
 
 /* 290 -> 300: the centred ring (CY=180) bottoms out at 276, so the control row
  * moves down 10 px to keep a 6 px clearance under the ring. Play box (36) top
- * edge is 282, prev/next (28) top edge 286; hit circles (r=17/15) still clear
- * the page-dot band and the dial. */
+ * edge is 282, prev/next (28) top edge 286; the hit boxes (72x52 / 60x52, see
+ * below) still clear the page-dot band and the dial.
+ *
+ * (2026-11-01) The "hit circles (r=17/15)" this line used to describe were
+ * replaced by rectangles on 2026-10-31 - circles missed the outer ring of the
+ * glyph where a fingertip lands. The drawing is still 36/28 px shapes; only the
+ * targets are bigger. */
 #define NEST_MUSIC_CTRL_ROW_Y 300
 #define NEST_MUSIC_TIME_Y 326
 #define NEST_MUSIC_TIME_INSET 110
@@ -159,15 +166,22 @@ LV_IMAGE_DECLARE(img_lv_demo_music_slider_knob);
  * number of tracks - see playlist_refresh() - so with three files on the card
  * it is a short list instead of a mostly empty 6-row box.
  *
- * Farthest corner of the widest panel, (305, 75 + 6*30 + 20 = 275), sits
- * sqrt(125^2 + 95^2) = 157 px from the dial centre: inside the 180 px dial. */
-#define NEST_MUSIC_LIST_X 55
+ * Farthest corner of the widest panel, (300, 75 + 5*44 + 16 = 311), sits
+ * sqrt(120^2 + 131^2) = 177.6 px from the dial centre: inside the 180 px dial. */
+/* V1 决策 P3（2026-11-01）：行高 30 -> 44（触控目标下限），代价是可见行 6 -> 5。
+ * 为什么不两者都要：面板最远角必须留在圆内 ——
+ *   6 行 x 44：75 + 6*44 + 16 = 355 -> 角 (300,355) 距圆心 212 px，出界 32 px；
+ *   5 行 x 44：75 + 5*44 + 16 = 311 -> 角 (300,311) 距圆心 177.6 px，圆内 2.4 px 余量；
+ *   左上角 (60,75) 距圆心 159.4 px。
+ * 所以要么少一行、要么退回小于 44 的行高。取「少一行 + 真 44」：圆屏上宁可少看一行，
+ * 也不要一颗按不准的行。宽度同时从 250 收到 240（4 的倍数，且给右侧 3 px 滚动条留位）。 */
+#define NEST_MUSIC_LIST_X 60
 #define NEST_MUSIC_LIST_Y 75
-#define NEST_MUSIC_LIST_W 250
-#define NEST_MUSIC_LIST_PAD 10
-#define NEST_MUSIC_LIST_ROW_H 30
-#define NEST_MUSIC_LIST_ROWS 6
-#define NEST_MUSIC_LIST_TEXT_H 19 /* line height of the 14 px font */
+#define NEST_MUSIC_LIST_W 240
+#define NEST_MUSIC_LIST_PAD 8
+#define NEST_MUSIC_LIST_ROW_H 44
+#define NEST_MUSIC_LIST_ROWS 5
+#define NEST_MUSIC_LIST_TEXT_H 20 /* line height of the 14 px font */
 
 /* Drag inside the list scrolls it; how far before a press turns into a
  * scroll instead of a pick. Below this the release is still a selection. */
@@ -238,9 +252,11 @@ LV_IMAGE_DECLARE(img_lv_demo_music_slider_knob);
 
 /* ---- colours ---------------------------------------------------------- */
 
-#define NEST_MUSIC_TITLE_COLOR 0xE8EDF5
-#define NEST_MUSIC_ARTIST_COLOR 0x9E9EB8
-#define NEST_MUSIC_TIME_COLOR 0x9E9EB8
+/* V1 设计体系 2026-11-01：文字三级改引用 token，值不变。
+ * 频谱三色是数据可视化专用渐变，不属于文字/状态色角色，留在本地。 */
+#define NEST_MUSIC_TITLE_COLOR NEST_UI_C_INK_PRIMARY
+#define NEST_MUSIC_ARTIST_COLOR NEST_UI_C_INK_SECONDARY
+#define NEST_MUSIC_TIME_COLOR NEST_UI_C_INK_SECONDARY
 #define NEST_MUSIC_BAR_COLOR1 0xE0D4FC /* pale lavender */
 #define NEST_MUSIC_BAR_COLOR2 0x7B8CF6 /* blue-violet */
 #define NEST_MUSIC_BAR_COLOR3 0xFFFFFF /* white peak */
@@ -447,7 +463,7 @@ static bool playback_available(void)
 static void show_unavailable_status(void)
 {
     const size_t tracks = nest_player_get_track_count();
-    lv_obj_set_style_text_font(s_music.title, &nest_font_16, 0);
+    lv_obj_set_style_text_font(s_music.title, NEST_UI_T_BODY_CJK, 0);
     lv_label_set_text(s_music.title, "音频输出不可用");
     lv_label_set_text_fmt(s_music.artist, "%u tracks on SD", (unsigned)tracks);
     lv_label_set_text(s_music.time_elapsed, "");
@@ -905,7 +921,7 @@ static void set_player_available(bool available)
         lv_obj_clear_flag(s_music.slider, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_music.time_elapsed, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_music.time_total, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_text_font(s_music.title, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(s_music.title, NEST_UI_T_BODY, 0);
         size_t index = nest_player_get_current_index();
         s_music.track_id = index;
         lv_label_set_text(s_music.title, nest_player_track_name(index));
@@ -975,7 +991,7 @@ void nest_music_create(lv_obj_t *parent)
     s_music.album = album_image_create();
 
     s_music.title = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_music.title, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_music.title, NEST_UI_T_BODY, 0);
     lv_obj_set_style_text_color(s_music.title, lv_color_hex(NEST_MUSIC_TITLE_COLOR), 0);
     lv_label_set_text(s_music.title, "");
     lv_obj_align(s_music.title, LV_ALIGN_TOP_MID, 0, NEST_MUSIC_TITLE_Y);
@@ -991,7 +1007,7 @@ void nest_music_create(lv_obj_t *parent)
     lv_obj_set_style_pad_bottom(s_music.title, 2, 0);
 
     s_music.artist = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_music.artist, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_music.artist, NEST_UI_T_BODY, 0);
     lv_obj_set_style_text_color(s_music.artist, lv_color_hex(NEST_MUSIC_ARTIST_COLOR), 0);
     lv_label_set_text(s_music.artist, "");
     lv_obj_align(s_music.artist, LV_ALIGN_TOP_MID, 0, NEST_MUSIC_ARTIST_Y);
@@ -1023,7 +1039,7 @@ void nest_music_create(lv_obj_t *parent)
 
     /* Transient % bubble - hidden until the user actually moves the control. */
     s_music.volume_value = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_music.volume_value, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_music.volume_value, NEST_UI_T_BODY, 0);
     lv_obj_set_style_text_color(s_music.volume_value, lv_color_hex(0x15161F), 0);
     lv_obj_set_style_bg_color(s_music.volume_value, lv_color_hex(NEST_MUSIC_TITLE_COLOR), 0);
     lv_obj_set_style_bg_opa(s_music.volume_value, LV_OPA_COVER, 0);
@@ -1051,7 +1067,7 @@ void nest_music_create(lv_obj_t *parent)
                                  (NEST_MUSIC_LIST_ROW_H - NEST_MUSIC_LIST_TEXT_H) / 2, 0);
         lv_obj_set_pos(s_music.playlist_rows[row], 14,
                        NEST_MUSIC_LIST_PAD + (int32_t)row * NEST_MUSIC_LIST_ROW_H);
-        lv_obj_set_style_text_font(s_music.playlist_rows[row], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(s_music.playlist_rows[row], NEST_UI_T_BODY, 0);
         lv_label_set_long_mode(s_music.playlist_rows[row], LV_LABEL_LONG_DOT);
     }
 
@@ -1114,13 +1130,13 @@ void nest_music_create(lv_obj_t *parent)
     lv_obj_set_style_outline_width(s_music.slider, 0, 0);
 
     s_music.time_elapsed = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_music.time_elapsed, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_music.time_elapsed, NEST_UI_T_BODY, 0);
     lv_obj_set_style_text_color(s_music.time_elapsed, lv_color_hex(NEST_MUSIC_TIME_COLOR), 0);
     lv_label_set_text(s_music.time_elapsed, "0:00");
     lv_obj_align(s_music.time_elapsed, LV_ALIGN_TOP_LEFT, NEST_MUSIC_TIME_INSET, NEST_MUSIC_TIME_Y);
 
     s_music.time_total = lv_label_create(parent);
-    lv_obj_set_style_text_font(s_music.time_total, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_music.time_total, NEST_UI_T_BODY, 0);
     lv_obj_set_style_text_color(s_music.time_total, lv_color_hex(NEST_MUSIC_TIME_COLOR), 0);
     lv_label_set_text(s_music.time_total, "0:00");
     lv_obj_align(s_music.time_total, LV_ALIGN_TOP_RIGHT, -NEST_MUSIC_TIME_INSET, NEST_MUSIC_TIME_Y);

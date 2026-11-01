@@ -15,6 +15,7 @@
 #include "nest_music.h"
 #include "nest_time.h"
 #include "nest_transition.h"
+#include "nest_ui_tokens.h"
 #include "nest_world_nature.h"
 #include "nest_world_rhythm.h"
 #include "nest_motion.h"
@@ -80,15 +81,18 @@ static const char *TAG = "nest_ui";
 /* Manual §2.3 colours: grey for "nothing here", white for "connected".
  * PROVISIONING breathes at 0.5 Hz (2 s period); FAILED blinks the red bang at
  * 1 Hz and gives up after 30 s, falling back to plain grey. */
-#define NEST_UI_WIFI_GREY 0x6A6A6A
-#define NEST_UI_WIFI_WHITE 0xF1FAEE
+/* V1 设计体系 2026-11-01：三个值改引用 token，数值不变。白色那条走的是
+ * NEST_UI_C_SNOW（品牌雪白，等价设计规格 --nest-snow），不走正文墨白 —— 两者
+ * 是不同的角色，见 nest_ui_tokens.h。 */
+#define NEST_UI_WIFI_GREY NEST_UI_C_INK_MUTED
+#define NEST_UI_WIFI_WHITE NEST_UI_C_SNOW
 /* H5-a (manual §19.2): while a provisioning session is open the icon is amber
  * 0xFF8C2B and STEADY. It is the only indication the user gets that the window
  * is open at all - a breathing icon reads as "thinking", which on this product
  * is indistinguishable from idle, and the frozen rule is explicit that the state
  * is a continuous one. */
-#define NEST_UI_WIFI_AMBER 0xFF8C2B
-#define NEST_UI_WIFI_BANG_COLOR 0xE52F42
+#define NEST_UI_WIFI_AMBER NEST_UI_C_ACCENT
+#define NEST_UI_WIFI_BANG_COLOR NEST_UI_C_DANGER
 #define NEST_UI_WIFI_BANG_PERIOD_MS 1000
 #define NEST_UI_WIFI_FAIL_TIMEOUT_MS 30000
 #define NEST_UI_WIFI_ANIM_TICK_MS 100
@@ -1403,7 +1407,8 @@ static void setup_pages(void)
      * and D-61 keeps the "invite a butterfly" hint off page 1 entirely. Only
      * clock_date carries content. */
     s_ui.clock_time = make_label(s_ui.pages[NEST_PAGE_TIME], "", 0x000000, &lv_font_montserrat_14);
-    s_ui.clock_date = make_label(s_ui.pages[NEST_PAGE_TIME], "--/--", 0x8A93A3, &lv_font_montserrat_20);
+    s_ui.clock_date = make_label(s_ui.pages[NEST_PAGE_TIME], "--/--", NEST_UI_C_INK_SECONDARY,
+                              &lv_font_montserrat_20);
     lv_obj_set_style_text_align(s_ui.clock_date, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_ui.clock_date, LV_ALIGN_CENTER, 0, NEST_UI_CLOCK_DATE_Y);
     lv_obj_add_flag(s_ui.clock_time, LV_OBJ_FLAG_HIDDEN);
@@ -1515,7 +1520,7 @@ static void setup_pages(void)
     s_ui.bright_marker_value = make_label(s_ui.bright_marker, "", 0xFFFFFF, &lv_font_montserrat_14);
     lv_obj_center(s_ui.bright_marker_value);
 
-    s_ui.toast = make_label(s_ui.screen, "", 0xE8EDF5, &nest_font_16);
+    s_ui.toast = make_label(s_ui.screen, "", NEST_UI_C_INK_PRIMARY, NEST_UI_T_BODY_CJK);
     lv_obj_set_style_bg_color(s_ui.toast, lv_color_hex(0x161B25), 0);
     lv_obj_set_style_bg_opa(s_ui.toast, 230, 0);
     lv_obj_set_style_radius(s_ui.toast, LV_RADIUS_CIRCLE, 0);

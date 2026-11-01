@@ -12,6 +12,7 @@
 #include "nest_wifi.h"
 #include "nest_wifi_prov.h"
 #include "nest_ota.h"
+#include "nest_ui_tokens.h"
 
 static const char *TAG = "nest_wifi_ui";
 
@@ -31,7 +32,7 @@ static const char *TAG = "nest_wifi_ui";
 #define WF_PANEL_Y 196
 #define WF_PANEL_W 248
 #define WF_PANEL_H 100
-#define WF_PANEL_R 22
+#define WF_PANEL_R NEST_UI_R_XL
 
 #define WF_STATUS_X WF_PANEL_X
 #define WF_STATUS_Y 200
@@ -42,7 +43,10 @@ static const char *TAG = "nest_wifi_ui";
 #define WF_STATUS_H 36
 
 #define WF_BTN_Y 244
-#define WF_BTN_H 40
+/* 40 -> 44（V1 决策 P3）：触控目标下限。面板 196..296，按钮底边 244+44=288，
+ * 仍留 8 px 下边距；状态行 200..236 与按钮之间仍有 8 px。
+ * 命中判定 hit_test() 直接用 lv_obj_get_height()，所以热区跟着一起长。 */
+#define WF_BTN_H 44
 #define WF_BTN_W 116
 #define WF_BTN_A_X 62
 #define WF_BTN_B_X 182
@@ -67,10 +71,13 @@ static const char *TAG = "nest_wifi_ui";
 #define WF_REL_X(abs_x) ((abs_x) - (WF_PANEL_X))
 #define WF_REL_Y(abs_y) ((abs_y) - (WF_PANEL_Y))
 
-#define WF_COLOR_STATUS 0x8A93A3
-#define WF_COLOR_TEXT 0xE8EDF5
-#define WF_COLOR_BUTTON 0x232B38
-#define WF_COLOR_PANEL 0x0B0F16
+/* V1 设计体系 2026-11-01：这四个值此前一字不差地在 nest_ota_ui.c 里重复了一遍，
+ * 现在两边都指向同一批 token。STATUS 的数值随决策 B 从 0x8A93A3 并到 0x9E9EB8
+ * （对比度 6.55 -> 7.76），这是本轮唯一一处「改了像素」的颜色改动。 */
+#define WF_COLOR_STATUS NEST_UI_C_INK_SECONDARY
+#define WF_COLOR_TEXT NEST_UI_C_INK_PRIMARY
+#define WF_COLOR_BUTTON NEST_UI_C_BG_RAISED
+#define WF_COLOR_PANEL NEST_UI_C_BG_SURFACE
 
 /* UI-only poll: nothing here decides anything about the session, it just keeps
  * the words in step with the driver. Same 300 ms the old overlay used. */
@@ -444,15 +451,20 @@ static lv_obj_t *make_button(void)
 {
     lv_obj_t *btn = lv_obj_create(s_ui.panel);
     lv_obj_remove_style_all(btn);
-    lv_obj_set_style_radius(btn, 18, 0);
+    lv_obj_set_style_radius(btn, NEST_UI_R_LG, 0);
     lv_obj_set_style_bg_color(btn, lv_color_hex(WF_COLOR_BUTTON), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    /* V1 决策 A：填充相对面板只有 1.35:1，边界在弱光下会糊掉。补 1 px 描边
+     * （3.01:1）而不是把填充调亮 —— 加亮会让它从「面板上的控件」变成「另一块面板」。 */
+    lv_obj_set_style_border_width(btn, NEST_UI_STROKE_W, 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(NEST_UI_C_STROKE), 0);
+    lv_obj_set_style_border_opa(btn, LV_OPA_COVER, 0);
     lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *label = lv_label_create(btn);
     /* nest_font_16 and not montserrat: these are Chinese labels and montserrat
      * has no CJK glyphs at all. */
-    lv_obj_set_style_text_font(label, &nest_font_16, 0);
+    lv_obj_set_style_text_font(label, NEST_UI_T_BODY_CJK, 0);
     lv_obj_set_style_text_color(label, lv_color_hex(WF_COLOR_TEXT), 0);
     lv_obj_center(label);
     return btn;
@@ -485,7 +497,7 @@ static void build_panel(void)
     s_ui.status = lv_label_create(s_ui.panel);
     lv_obj_set_pos(s_ui.status, WF_STATUS_X - WF_PANEL_X, WF_STATUS_Y - WF_PANEL_Y);
     lv_obj_set_width(s_ui.status, WF_STATUS_W);
-    lv_obj_set_style_text_font(s_ui.status, &nest_font_16, 0);
+    lv_obj_set_style_text_font(s_ui.status, NEST_UI_T_BODY_CJK, 0);
     lv_obj_set_style_text_color(s_ui.status, lv_color_hex(WF_COLOR_STATUS), 0);
     lv_obj_set_style_text_align(s_ui.status, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_ui.status, LV_LABEL_LONG_WRAP);
