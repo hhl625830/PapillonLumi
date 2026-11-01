@@ -467,8 +467,12 @@ static bool play_mp3(FILE *f, size_t index)
         }
         set_music_energy(pcm_rms_energy_u8(pcm, samples));
         frames_played += samples / 2;
-        set_state(NEST_PLAYER_STATE_PLAYING, index, (uint32_t)(frames_played / out_rate),
-                  s_player.dur_s);
+        /* See the WAV path: a stop parks at IDLE and must stay there while the
+         * ramp plays out, or the safety net in player_task claims the exit. */
+        if (s_player.state == NEST_PLAYER_STATE_PLAYING) {
+            set_state(NEST_PLAYER_STATE_PLAYING, index,
+                      (uint32_t)(frames_played / out_rate), s_player.dur_s);
+        }
 
         if (stopping) {
             /* Keep decoding/writing real PCM until the ramp budget is spent,
@@ -794,8 +798,19 @@ static bool play_wav(FILE *f, size_t index)
         }
         set_music_energy(pcm_rms_energy_u8(pcm, samples));
         frames_played += samples / 2;
-        set_state(NEST_PLAYER_STATE_PLAYING, index,
-                  (uint32_t)(frames_played / info.sample_rate), s_player.dur_s);
+        /* Leave the state where the command put it while the tail ramps out:
+         * a stop is already IDLE, a track switch is still PLAYING.
+         *
+         * Refreshing it unconditionally undid the stop - it flipped IDLE back to
+         * PLAYING for the length of the ramp, which (a) made
+         * nest_player_get_state() report PLAYING to RHYTHM's handover window,
+         * the very thing that waits on IDLE before asking for the mic, and
+         * (b) sent every normal stop through the safety net in player_task,
+         * printing "ended without a request" for a stop that worked. */
+        if (s_player.state == NEST_PLAYER_STATE_PLAYING) {
+            set_state(NEST_PLAYER_STATE_PLAYING, index,
+                      (uint32_t)(frames_played / info.sample_rate), s_player.dur_s);
+        }
 
         if (stopping) {
             size_t wrote = samples / 2;
