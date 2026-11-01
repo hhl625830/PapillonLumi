@@ -887,13 +887,6 @@ static void player_task(void *arg)
         }
         s_player.want_index = index;
 
-        /* DIAG (2026-10-31, removable): reaching the play below while parked
-         * means something restarted playback that was never asked for. Print
-         * how we got here so the next capture can name it instead of guessing. */
-        ESP_LOGW(TAG, "DIAG entering play: state=%d index=%u want=%u pending=%d",
-                 (int)s_player.state, (unsigned)index, (unsigned)s_player.want_index,
-                 (int)cmd_pending());
-
         const char *path = nest_sd_track_path(index);
         ESP_LOGI(TAG, "play [%u] %s", (unsigned)index, path);
 
