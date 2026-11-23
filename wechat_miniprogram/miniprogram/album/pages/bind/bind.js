@@ -1,110 +1,671 @@
 /**
- * bind.js — 连接相框（小程序出码 / 相框输码）
+ * bind.js — 连接相框（BLE 一站式优先 / 配对码降级）
  *
- * 方向由后端决定：`POST /v1/devices/claim-code` 是**家庭会话**发起的，所以是「小程序出码、
- * 相框输码」。反过来（相框出码、小程序输码）需要设备侧先有屏幕键盘，属于固件 M0 的事。
+ * 主路径：靠近 → 选相框 →（选 Wi-Fi）→ 等 STATUS 推进 → 出码写给设备 → 云端确认。
+ * 降级路：任何一环失败（蓝牙 / 隐私 / 定位 / 超时）底部都能切到「改用配对码」，
+ *         走原来的「小程序出码、相框触屏输码」流程 —— 国产 ROM 关掉定位就扫不到 BLE，
+ *         没有这条路用户会卡死在第一屏。
  *
- * 三个必须守住的点：
- *   1. 码只用于「给人看」，页面不参与 claim —— claim 是设备端匿名请求，前端插手只会多一个能伪造归属的地方。
- *   2. 绑定结果靠轮询 `/v1/households/me` 确认，不猜「点了就算绑定」。
- *   3. 定时器全部在 onHide/onUnload 清掉；页面藏起来还在打接口是纯粹的浪费。
+ * 三条必须守住的点：
+ *   1. 归属只由服务端判。小程序只 POST claim-code 出码、GET households/me 轮询确认；
+ *      设备侧消费码的那一步由固件完成，前端绝不插手（设备只能自己匿名 claim）。
+ *   2. BOUND 只是「设备说它提交了」，不是成功。收到即断 BLE，之后只认云端。
+ *   3. 隐私授权必须在用户 tap 的调用栈里同步触发，所以有 entry 这一屏：
+ *      onLoad 不扫描、不出码，点「蓝牙一键连接」才进入 BLE 流程。
  */
-const { API } = require('../../utils/constants')
+const { API, ALBUM_BLE } = require('../../utils/constants')
 const { get, post } = require('../../utils/request')
+const { ensureAuthorized } = require('../../utils/privacy')
+const { privacyErrorText } = require('../../../utils/privacy')
+const {
+  canSubmitWifi,
+  clampToUtf8Bytes,
+  WIFI_SSID_MAX_BYTES,
+  WIFI_PASSWORD_MAX_BYTES
+} = require('../../../utils/wifi-cred')
+const ble = require('../../utils/ble')
+const { ALBUM_STAGE, ALBUM_CODE } = require('../../../utils/ble-protocol')
 
-/** 轮询确认绑定的间隔：相框输完 6 位大约 1s 内完成 claim，3s 足够快又不至于打爆接口 */
+/** 轮询确认绑定的间隔：相框提交后 1~2s 内落库，3s 足够快又不至于打爆接口 */
 const POLL_INTERVAL = 3 * 1000
-/** 兜底上限：码本身的 TTL 是 600s，超过就说明这轮已经没意义了 */
+/** 兜底上限：码的 TTL 是 600s，超过这轮就没意义了 */
 const POLL_MAX = 10 * 60 * 1000
 /**
  * 等待多久开始给排查提示。
- *
- * 40s 是个折中：相框输完 6 位到 claim 完成通常 1~2s，留 20 倍余量足够；
- * 再晚就变成「用户已经怀疑坏了，页面才开始解释」，那时候他已经退出去了。
+ * 40s 是折中：输完 6 位到 claim 完成通常 1~2s，留 20 倍余量；再晚用户已经退出去了。
  */
 const STALL_MS = 40 * 1000
+
+/** STATUS 的已知枚举值，未知值只记日志、绝不推进 */
+const KNOWN_STAGES = [ALBUM_STAGE.IDLE, ALBUM_STAGE.CRED_OK, ALBUM_STAGE.NET_UP, ALBUM_STAGE.BOUND]
+const KNOWN_CODES = [ALBUM_CODE.OK, ALBUM_CODE.BAD_CRED, ALBUM_CODE.CLAIM_FAILED, ALBUM_CODE.PENDING]
 
 function pad2(n) {
   return n < 10 ? '0' + n : '' + n
 }
 
+function rssiText(rssi) {
+  if (rssi >= -60) return '很近'
+  if (rssi >= -75) return '较近'
+  return '稍远'
+}
+
+/** 隐私类错误优先用专门的文案覆盖，其余原样透出 */
+function friendlyError(err, type) {
+  const hint = privacyErrorText(err, type)
+  if (hint) return hint
+  return (err && err.message) || '操作失败，请重试'
+}
+
 Page({
   data: {
-    /** loading | ready | bound | error */
-    scene: 'loading',
+    /** entry | scan | connecting | wifi | pairing | code | bound | error */
+    scene: 'entry',
+
+    /** 扫描 / 连接 */
+    devices: [],
+    scanning: false,
+    scanHint: '',
+    target: null,
+
+    /** Wi-Fi 表单：值已由 clampToUtf8Bytes 按字节边界裁剪 */
+    ssid: '',
+    psk: '',
+    pskVisible: false,
+    wifiBusy: false,
+    wifiSsidTruncated: false,
+    wifiPskTruncated: false,
+    /** 由 canSubmitWifi 驱动，视图不得自造长度规则 */
+    canSubmit: false,
+
+    /** pairing 阶段进度 */
+    stepText: '',
+    stepIndex: 0,
+
+    deviceName: '',
+    errorText: '',
+    errorCanRetry: true,
+
+    /** 降级：配对码（原 ready 场景改名为 code，block 内容原样保留） */
     digits: [],
     countdownText: '10:00',
     expired: false,
     waitingText: '正在等相框输入…',
-    /** 超过 STALL_MS 仍无绑定：展开排查提示（见 bind.wxml 的 stall 块） */
     stalled: false,
-    deviceName: '',
-    errorText: ''
+    /** 从 BLE 降级过来时，说明为什么切换（不占用 errorText） */
+    codeHint: ''
   },
 
+  _session: null,
+  _found: {},
+  _hintTimer: null,
   _expiresAt: 0,
   _tick: null,
   _poll: null,
   _pollStartedAt: 0,
   _bound: false,
+  _unsubStatus: null,
+  _leaving: false,
+  /** doPair 幂等守卫：重复 NET_UP 不得出第二张码 */
+  _pairing: false,
+  /** generate 幂等守卫（原降级逻辑保留） */
   _requesting: false,
+  _info: null,
+
+  /* ------------------------------------------------------------ 生命周期 */
 
   onLoad() {
-    this.generate()
-  },
-
-  onHide() {
-    this.stopTimers()
+    // 不自动扫描、不自动出码：ensureAuthorized() 必须在 tap 手势里同步调用
+    this.setData({ scene: 'entry' })
   },
 
   onShow() {
-    // 从后台回来：码还在有效期内就继续等，过期了就停着等用户点「重新生成」
-    if (this.data.scene === 'ready' && !this.data.expired) this.startTimers()
+    if (this._leaving) this._leaving = false
+    const scene = this.data.scene
+    if (scene === 'code' && !this.data.expired) {
+      // 从后台回来：码还在有效期内才继续等
+      this.startTimers()
+    } else if (scene === 'scan' || scene === 'connecting' || scene === 'wifi' || scene === 'pairing') {
+      // onHide 已把 BLE 会话整个撤掉；回来必须重新走手势入口，不能对着死连接继续操作
+      this.cleanupBle()
+      this.setData({ scene: 'entry', devices: [], scanning: false, scanHint: '' })
+    }
+  },
+
+  onHide() {
+    this._leaving = true
+    this.stopScan()
+    this.stopTimers()
+    this.cleanupBle()
   },
 
   onUnload() {
+    this._leaving = true
+    this.stopScan()
     this.stopTimers()
+    this.cleanupBle()
   },
 
-  /* ------------------------------------------------------------ 出码 */
+  /** 撤 STATUS 订阅 + 断 BLE；幂等，可在任意失败分支重复调用 */
+  cleanupBle() {
+    if (this._unsubStatus) {
+      this._unsubStatus()
+      this._unsubStatus = null
+    }
+    if (this._session) {
+      const session = this._session
+      this._session = null
+      session.close().catch((err) => console.warn('[bind] 关闭 BLE 会话失败', err))
+    }
+  },
 
-  async generate() {
-    if (this._requesting) return
-    this._requesting = true
-    this._bound = false
-    // 重新生成是一轮新的等待，上一轮的排查提示不该留在屏幕上
+  /* ------------------------------------------------------------ 入口（手势内授权） */
+
+  /**
+   * entry 主按钮。
+   * ⚠️ ensureAuthorized() 必须在这里**同步**调用 —— 不能先 await getPrivacySetting
+   * 或其它任何东西，否则 requirePrivacyAuthorize 拿 errno `gesture`，BLE 直接不可用。
+   */
+  startBle() {
+    return ensureAuthorized().then(
+      () => this.beginScan(),
+      (err) => {
+        if (this._leaving) return
+        console.warn('[bind] 隐私授权未通过', err)
+        const hint = friendlyError(err, 'bluetooth')
+        this.useCodeInstead(hint === '操作失败，请重试' ? '未同意隐私授权，已切换到配对码方式' : hint)
+      }
+    )
+  },
+
+  async beginScan() {
+    if (this._leaving) return
+    this.cleanupBle()
+    this._session = ble.createSession()
+    this.startScan()
+  },
+
+  /* ------------------------------------------------------------ 扫描 */
+
+  async startScan() {
+    if (!this._session || this._leaving) return
+    this._found = {}
+    this.setData({ scene: 'scan', devices: [], scanning: true, scanHint: '', errorText: '', codeHint: '' })
+
+    this._hintTimer = setTimeout(() => {
+      if (!this._leaving && this.data.scene === 'scan' && this.data.devices.length === 0) {
+        this.setData({ scanHint: '还没找到相框。请确认相框已通电，并且手机离它近一些。' })
+      }
+    }, ALBUM_BLE.SCAN_HINT_MS)
+
+    try {
+      await this._session.startScan((d) => this.onFound(d))
+    } catch (err) {
+      if (this._leaving) return
+      console.error('[bind] 蓝牙不可用', err)
+      const hint = friendlyError(err, 'bluetooth')
+      this.useCodeInstead(hint === '操作失败，请重试' ? '蓝牙不可用，已切换到配对码方式' : hint)
+    }
+  },
+
+  onFound(d) {
+    if (this._leaving) return
+    // allowDuplicatesKey=true 用于刷新 RSSI，同一台设备会被反复上报，自己去重
+    const prev = this._found[d.deviceId]
+    this._found[d.deviceId] = d
+    if (prev && prev.rssi === d.rssi) return
+
+    const list = ble.sortDevices(Object.keys(this._found).map((k) => this._found[k]))
+      .map((x) => Object.assign({}, x, { signalText: rssiText(x.rssi) }))
+    this.setData({ devices: list, scanHint: '' })
+  },
+
+  stopScan() {
+    if (this._hintTimer) {
+      clearTimeout(this._hintTimer)
+      this._hintTimer = null
+    }
+    if (this._session) this._session.stopScan().catch(() => {})
+    if (this.data.scanning) this.setData({ scanning: false })
+  },
+
+  rescan() {
+    this.startScan()
+  },
+
+  /* ------------------------------------------------------------ 连接 → 读 INFO */
+
+  async pick(e) {
+    const deviceId = e.currentTarget.dataset.id
+    const target = this._found[deviceId]
+    if (!target || !this._session || this._leaving) return
+    // 捕获本次会话：onHide/onUnload 会把 this._session 置空，await 之后必须校验仍属同一会话
+    const session = this._session
+
+    this.stopScan()
+    this.setData({ scene: 'connecting', target, stepText: '正在连接 ' + target.name })
+
+    try {
+      await session.connect(deviceId)
+      if (this._leaving || this._session !== session) return
+      session.onDisconnect(() => this.onLost())
+      await session.discover()
+      if (this._leaving || this._session !== session) return
+
+      const buffer = await session.readInfo()
+      if (this._leaving || this._session !== session) return
+      const text = this.decodeUtf8(buffer)
+      let info = {}
+      try {
+        info = JSON.parse(text)
+      } catch (err) {
+        throw new Error('相框返回的信息无法识别，请升级相框固件后重试')
+      }
+      this._info = info
+
+      if (info.paired) {
+        // 已绑定：可能是本账号之前绑过，也可能是别人的相框。两种都不该在这里写码
+        await this.finishIfAlreadyMine(info)
+        return
+      }
+
+      if (info.wifi) {
+        // 固件 INFO 的 wifi 字段存在（app_ble.c:220-232）：已配网就跳过选网屏
+        this.setData({ scene: 'pairing', stepIndex: 0, stepText: '正在准备配对…' })
+        this.doPair()
+      } else {
+        this.setData({
+          scene: 'wifi', ssid: '', psk: '', pskVisible: false,
+          wifiSsidTruncated: false, wifiPskTruncated: false, canSubmit: false
+        })
+        this.fillCurrentWifi()
+      }
+    } catch (err) {
+      console.error('[bind] 连接相框失败', err)
+      this.fail(friendlyError(err, 'bluetooth'), true)
+    }
+  },
+
+  /** ArrayBuffer → UTF-8 字符串。小程序没有稳定的 TextDecoder，手写一遍 */
+  decodeUtf8(buffer) {
+    const bytes = new Uint8Array(buffer || new ArrayBuffer(0))
+    let out = ''
+    let i = 0
+    while (i < bytes.length) {
+      const c = bytes[i]
+      i += 1
+      if (c < 0x80) {
+        out += String.fromCharCode(c)
+      } else if (c < 0xe0) {
+        out += String.fromCharCode(((c & 0x1f) << 6) | (bytes[i] & 0x3f))
+        i += 1
+      } else if (c < 0xf0) {
+        out += String.fromCharCode(
+          ((c & 0x0f) << 12) | ((bytes[i] & 0x3f) << 6) | (bytes[i + 1] & 0x3f)
+        )
+        i += 2
+      } else {
+        // INFO JSON 只有 ASCII，四字节字符不该出现；跳过而不是解出乱码
+        i += 3
+      }
+    }
+    return out
+  },
+
+  async finishIfAlreadyMine(info) {
+    const household = await get(API.householdMe).catch(() => null)
+    if (this._leaving) return
+    const devices = (household && household.devices) || []
+    const serial = info.sn || info.serial_no || ''
+    const mine = devices.filter((d) => (d.serial_no || d.sn || '') === serial)
+    if (mine.length > 0) {
+      // 云端确认归属后才宣布成功：BLE 用完即断
+      this.cleanupBle()
+      this.setData({ scene: 'bound', stepText: '', deviceName: mine[0].name || '相框' })
+      return
+    }
+    this.fail('这台相框已经绑定了别的账号。请在相框上解除绑定，再回来连接。', false)
+  },
+
+  /* ------------------------------------------------------------ Wi-Fi */
+
+  /** SSID 预填尽力而为：定位未授权 / Android ROM 关定位都静默失败，手动输入一样可用 */
+  async fillCurrentWifi() {
+    try {
+      await new Promise((resolve) => {
+        if (!wx.startWifi) return resolve()
+        wx.startWifi({ success: resolve, fail: resolve })
+      })
+      if (this._leaving) return
+      const res = await new Promise((resolve, reject) => {
+        wx.getConnectedWifi({ success: resolve, fail: reject })
+      })
+      const ssid = res && res.wifi && res.wifi.SSID
+      if (this._leaving) return
+      if (ssid && !this.data.ssid) {
+        const clamped = clampToUtf8Bytes(ssid, WIFI_SSID_MAX_BYTES)
+        this.setData({
+          ssid: clamped.text,
+          wifiSsidTruncated: clamped.truncated,
+          canSubmit: canSubmitWifi(clamped.text, this.data.psk)
+        })
+      }
+    } catch (err) {
+      // 不提示、不引导去系统设置：那是部署/ROM 问题，不是绑定页能修的
+    }
+  },
+
+  onSsidInput(e) {
+    const clamped = clampToUtf8Bytes(e.detail.value || '', WIFI_SSID_MAX_BYTES)
     this.setData({
-      scene: 'loading',
+      ssid: clamped.text,
+      wifiSsidTruncated: clamped.truncated,
+      canSubmit: canSubmitWifi(clamped.text, this.data.psk)
+    })
+  },
+
+  onPskInput(e) {
+    const clamped = clampToUtf8Bytes(e.detail.value || '', WIFI_PASSWORD_MAX_BYTES)
+    this.setData({
+      psk: clamped.text,
+      wifiPskTruncated: clamped.truncated,
+      canSubmit: canSubmitWifi(this.data.ssid, clamped.text)
+    })
+  },
+
+  togglePsk() {
+    this.setData({ pskVisible: !this.data.pskVisible })
+  },
+
+  async submitWifi() {
+    const ssid = (this.data.ssid || '').trim()
+    const psk = this.data.psk || ''
+    if (!canSubmitWifi(ssid, psk) || !this._session || this._leaving) {
+      wx.showToast({ title: '请填写 Wi-Fi 名称和密码（至少 8 位）', icon: 'none' })
+      return
+    }
+    const session = this._session
+
+    this.setData({ wifiBusy: true, scene: 'pairing', stepIndex: 0, stepText: '正在发送 Wi‑Fi 信息…' })
+    try {
+      // BAD_CRED 会退回表单让用户重填；重订阅前必须撤掉上一份，否则两个 handler 并存，
+      // 同一帧 STATUS 会被处理两次（NET_UP 两次 → 虽有 _pairing 守卫，日志与进度会错乱）
+      if (this._unsubStatus) {
+        this._unsubStatus()
+        this._unsubStatus = null
+      }
+      // 先订阅状态再写凭据：固件处理很快，反过来会漏掉第一帧 CRED_OK
+      this._unsubStatus = await session.subscribeStatus((s) => this.onStatus(s))
+      if (this._leaving || this._session !== session) return
+      await session.writeCredentials(ssid, psk)
+      if (this._leaving || this._session !== session) return
+      this.setData({ stepText: 'Wi‑Fi 信息已发送，正在连接…' })
+      // 不等通知往下走：CRED_OK / NET_UP / BOUND 都由 onStatus 推
+    } catch (err) {
+      console.error('[bind] 发送 Wi-Fi 信息失败', err)
+      if (this._leaving) return
+      this.setData({ wifiBusy: false })
+      this.fail(friendlyError(err, 'bluetooth'), true)
+    }
+  },
+
+  /* ------------------------------------------------------------ STATUS 状态机（唯一映射） */
+
+  /**
+   * app_ble 的 2 字节 [stage, code] → UI 的唯一映射表。
+   * 顺序：未知值 → BOUND 非法 code → 失败/进度 code → 按 stage 推进。
+   * 任何未知组合只记日志，绝不推进、绝不崩溃。
+   */
+  onStatus(s) {
+    if (this._leaving || !s) return
+    const stage = s.stage
+    const code = s.code
+
+    if (KNOWN_STAGES.indexOf(stage) < 0 || KNOWN_CODES.indexOf(code) < 0) {
+      console.warn('[bind] 忽略未知 STATUS', stage, code)
+      return
+    }
+
+    // BOUND 带非 OK：契约未定义，按失败处理并留日志，不宣布成功
+    if (stage === ALBUM_STAGE.BOUND && code !== ALBUM_CODE.OK) {
+      console.error('[bind] 契约未定义：BOUND + code', code)
+      this.fail('相框返回了无法识别的状态，请重新连接再试', true)
+      return
+    }
+
+    if (code === ALBUM_CODE.BAD_CRED) {
+      this.setData({ scene: 'wifi', wifiBusy: false })
+      wx.showToast({ title: 'Wi‑Fi 信息没收到，请检查名称和密码后重试', icon: 'none' })
+      return
+    }
+    if (code === ALBUM_CODE.CLAIM_FAILED) {
+      this.fail('配对码无效或已过期，请重新连接再试', true)
+      return
+    }
+    if (code === ALBUM_CODE.PENDING) {
+      // NET_UP / CRED_OK 都可能带 PENDING：这是进度码，不是失败
+      this.setData({ stepIndex: 3, stepText: '正在确认绑定结果…' })
+      this.awaitBound()
+      return
+    }
+
+    // 以下 code === OK
+    if (stage === ALBUM_STAGE.IDLE) {
+      // 还没收到任何东西：仅记录，不改文案、不改场景
+      console.log('[bind] STATUS IDLE/OK（尚未收到数据）')
+      return
+    }
+    if (stage === ALBUM_STAGE.CRED_OK) {
+      this.setData({ stepIndex: 1, stepText: 'Wi‑Fi 信息已收到，正在连接…' })
+      return
+    }
+    if (stage === ALBUM_STAGE.NET_UP) {
+      this.setData({ stepIndex: 2, stepText: '相框已联网，正在完成配对…', wifiBusy: false })
+      this.doPair()
+      return
+    }
+    if (stage === ALBUM_STAGE.BOUND) {
+      this.setData({ stepIndex: 3, stepText: '相框已连接，正在确认…' })
+      // 立即断 BLE：固件 2s 后重启并永久撤 BLE，之后只走云端轮询
+      this.cleanupBle()
+      this.awaitBound()
+    }
+  },
+
+  /* ------------------------------------------------------------ 配对 */
+
+  async doPair() {
+    // 重复 NET_UP / 重复 tap 都不能出第二张码
+    if (this._pairing || this._bound || this._leaving || !this._session) return
+    this._pairing = true
+    const session = this._session
+    try {
+      if (!this._unsubStatus) {
+        this._unsubStatus = await session.subscribeStatus((s) => this.onStatus(s))
+        if (this._leaving || this._session !== session) return
+      }
+      this.setData({ stepIndex: 2, stepText: '正在获取配对码…' })
+
+      const res = await post(API.deviceClaimCode, {})
+      if (this._leaving || this._session !== session) return
+      const code = (res && res.code) || ''
+      if (!/^\d{6}$/.test(code)) {
+        throw Object.assign(new Error('配对码格式异常'), { code: 'BAD_CODE' })
+      }
+      // expires_at（绝对时间）优先，本机时钟被改过也不会错得太离谱
+      const serverAt = res.expires_at ? new Date(res.expires_at).getTime() : 0
+      const ttl = (res.expires_in || 600) * 1000
+      this._expiresAt = serverAt > 0 ? serverAt : Date.now() + ttl
+
+      await session.writePairCode(code)
+      if (this._leaving || this._session !== session) return
+      this.setData({ stepIndex: 3, stepText: '正在确认绑定结果…' })
+      this.awaitBound()
+    } catch (err) {
+      console.error('[bind] 配对失败', err)
+      if (this._leaving) return
+      // 失败时放开守卫，让「再试一次」能重新出码
+      this._pairing = false
+      this.fail(
+        err && err.code === 'CLAIM_CODE_EXHAUSTED'
+          ? '系统繁忙，请稍后重试'
+          : friendlyError(err, 'bluetooth'),
+        true
+      )
+    }
+  },
+
+  /* ------------------------------------------------------------ 云端确认（BLE 与降级共用） */
+
+  /** 清旧轮询 → 置起点 → 立即查一次 → 起 3s 轮询；云端是唯一判定者 */
+  awaitBound() {
+    if (this._leaving || this._bound) return
+    this._bound = false
+    if (this._poll) {
+      clearInterval(this._poll)
+      this._poll = null
+    }
+    this._pollStartedAt = Date.now()
+    // 先开定时器再立即查：checkBound 成功会 stopTimers 把它清掉，不会留下僵尸轮询
+    this._poll = setInterval(() => this.checkBound(), POLL_INTERVAL)
+    this.checkBound()
+  },
+
+  async checkBound() {
+    if (this._bound || this._leaving) return
+    if (Date.now() - this._pollStartedAt > POLL_MAX) {
+      this.stopTimers()
+      this.fail('相框没有确认绑定，请重新靠近连接一次', true)
+      return
+    }
+    try {
+      const household = await get(API.householdMe)
+      // 请求在途时页面可能已隐藏，回调不得再改 UI 或重置场景
+      if (this._leaving) return
+      const devices = (household && household.devices) || []
+      if (devices.length === 0) return
+
+      // 一旦确认就停轮询：多打一次就可能读到「刚解绑」的中间态
+      this._bound = true
+      this.stopTimers()
+      this.cleanupBle()
+      this.setData({
+        scene: 'bound',
+        stepText: '',
+        deviceName: devices[0].name || '相框'
+      })
+    } catch (err) {
+      // 网络抖一下就把用户从「等着」打成「失败」是最烦人的体验，下一轮再试
+      console.warn('[bind] 轮询失败，下一轮再试', err)
+    }
+  },
+
+  /* ------------------------------------------------------------ 失败 / 断开 */
+
+  onLost() {
+    if (this._leaving) return
+    if (this.data.scene === 'bound') return
+    this.fail('和相框的连接断开了，请靠近一点再试', true)
+  },
+
+  fail(text, canRetry) {
+    if (this._leaving) return
+    this.stopScan()
+    this.stopTimers()
+    this.cleanupBle()
+    this.setData({
+      scene: 'error',
+      errorText: text,
+      errorCanRetry: canRetry !== false,
+      wifiBusy: false,
+      stalled: false
+    })
+  },
+
+  retry() {
+    this.stopTimers()
+    this.cleanupBle()
+    this._session = null
+    this._bound = false
+    this._pairing = false
+    // startBle 在 tap 调用栈里同步做隐私授权
+    this.startBle()
+  },
+
+  /* ------------------------------------------------------------ 降级 / 反向切换 */
+
+  useCodeInstead(hint) {
+    this.stopTimers()
+    this.cleanupBle()
+    this._session = null
+    this._bound = false
+    this._pairing = false
+    this.enterCodeScene(hint)
+  },
+
+  enterCodeScene(hint) {
+    this.setData({
+      scene: 'code',
+      codeHint: hint || '',
       expired: false,
       errorText: '',
       stalled: false,
       waitingText: '正在等相框输入…'
     })
+    return this.generate()
+  },
+
+  /**
+   * 从配对码退回蓝牙。
+   * 相框未配网时屏幕没有键盘，降级路是死路 —— 必须留反向入口。
+   * 走 startBle() 是为了让「用蓝牙连接」这个 tap 也处在上报授权的手势里。
+   */
+  useBleInstead() {
+    this.stopTimers()
+    this.cleanupBle()
+    this._session = null
+    this._bound = false
+    this._pairing = false
+    this.setData({ codeHint: '' })
+    this.startBle()
+  },
+
+  /** 原降级流程：出码 → 相框输码 → 云端确认。契约与计时口径不变 */
+  async generate() {
+    if (this._requesting) return
+    this._requesting = true
+    this._bound = false
+    this.setData({
+      scene: 'code',
+      expired: false,
+      errorText: '',
+      stalled: false,
+      digits: [],
+      waitingText: '正在等相框输入…'
+    })
 
     try {
       const res = await post(API.deviceClaimCode, {})
+      if (this._leaving) return
       const code = (res && res.code) || ''
       if (!/^\d{6}$/.test(code)) {
-        // 码不是 6 位数字就说明契约变了，当失败处理，别把脏数据渲染到屏幕上
         throw Object.assign(new Error('配对码格式异常'), { code: 'BAD_CODE' })
       }
-      // 服务端给 expires_at（绝对时间）与 expires_in；优先用绝对值，本机时钟被改过也不会错得太离谱
       const serverAt = res.expires_at ? new Date(res.expires_at).getTime() : 0
       const ttl = (res.expires_in || 600) * 1000
       this._expiresAt = serverAt > 0 ? serverAt : Date.now() + ttl
 
       this.setData({
-        scene: 'ready',
-        // 拆成 [{i,c}] 而不是裸字符数组：wx:key 只会认 item 的属性名或 *this，
-        // 裸数组里有重复数字时 wx:key 无解，包一层才有稳定 key
         digits: code.split('').map((c, i) => ({ i: i, c: c })),
         countdownText: this.formatRemain(this._expiresAt - Date.now())
       })
       this.startTimers()
     } catch (err) {
+      if (this._leaving) return
       console.error('[bind] 生成配对码失败', err)
       this.setData({
         scene: 'error',
+        errorCanRetry: false,
         errorText:
           err && err.code === 'CLAIM_CODE_EXHAUSTED'
             ? '系统繁忙，请稍后重试'
@@ -120,7 +681,7 @@ Page({
     this.generate()
   },
 
-  /* ------------------------------------------------------------ 倒计时 */
+  /* ------------------------------------------------------------ 计时器 */
 
   formatRemain(ms) {
     const total = Math.max(0, Math.ceil(ms / 1000))
@@ -131,26 +692,16 @@ Page({
     this.stopTimers()
 
     this._tick = setInterval(() => {
+      if (this._leaving) return
       const remain = this._expiresAt - Date.now()
       if (remain <= 0) {
-        // 码过期：停掉一切，改文案等用户手动重新生成（自动重生成会让屏幕上的数字自己跳，很吓人）
         this.stopTimers()
         this.setData({ countdownText: '00:00', expired: true, waitingText: '' })
         return
       }
-
-      /*
-       * 40 秒还没绑上，就该给点说法了。
-       *
-       * 到这时候用户已经输完码（或者根本没找到输码的地方），页面却只会转圈，
-       * 一直转到 10 分钟倒计时结束、显示「这串数字已失效」——然后他再生成一个、
-       * 再等十分钟，循环下去。而最常见的原因根本不在这个页面上：
-       * 相框还绑在别人的微信里，或者压根没联网。
-       */
       if (!this.data.stalled && Date.now() - this._pollStartedAt > STALL_MS) {
         this.setData({ stalled: true, waitingText: '相框还没有响应' })
       }
-
       this.setData({ countdownText: this.formatRemain(remain) })
     }, 1000)
 
@@ -167,39 +718,16 @@ Page({
       clearInterval(this._poll)
       this._poll = null
     }
-  },
-
-  /* ------------------------------------------------------------ 确认绑定 */
-
-  async checkBound() {
-    if (this._bound) return
-    if (Date.now() - this._pollStartedAt > POLL_MAX) {
-      this.stopTimers()
-      return
-    }
-
-    try {
-      const household = await get(API.householdMe)
-      const devices = (household && household.devices) || []
-      if (devices.length === 0) return
-
-      // 一旦确认绑定就立刻停轮询：多打一次就可能读到「刚解绑」的中间态
-      this._bound = true
-      this.stopTimers()
-      this.setData({
-        scene: 'bound',
-        deviceName: devices[0].name || '相框'
-      })
-    } catch (err) {
-      // 轮询失败不改场景：网络抖一下就把用户从「等着」打成「失败」是最烦人的体验
-      console.warn('[bind] 轮询失败，下一轮再试', err)
+    if (this._hintTimer) {
+      clearTimeout(this._hintTimer)
+      this._hintTimer = null
     }
   },
 
   /* ------------------------------------------------------------ 交互 */
 
   copyCode() {
-    if (this.data.scene !== 'ready' || this.data.expired) return
+    if (this.data.scene !== 'code' || this.data.expired) return
     const code = this.data.digits.map((d) => d.c).join('')
     if (!code) return
     wx.setClipboardData({
@@ -211,8 +739,8 @@ Page({
   finish() {
     /*
      * 绑定成功后直接进传图页。
-     * 用 redirectTo 而非 navigateTo：绑定页已经完成使命，留在栈里用户从传图页
-     * 返回时会看到一张「码已用过」的过期页面。也非 switchTab —— upload 不再是 tab 页。
+     * 保留原 redirectTo：绑定页已完成使命，留在栈里返回会看到「码已用过」的过期页；
+     * upload 也不是 tab 页，不能用 switchTab。
      */
     wx.redirectTo({ url: '/album/pages/upload/upload' })
   }

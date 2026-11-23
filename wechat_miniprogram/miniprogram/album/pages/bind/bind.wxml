@@ -1,34 +1,161 @@
 <!--
-  bind.wxml — 连接相框（小程序出码 / 相框输码）
+  bind.wxml — 连接相框（BLE 一站式优先 / 配对码降级）
 
-  契约：POST /v1/devices/claim-code 生成 6 位码（TTL 600s）→ 相框 POST /v1/devices/claim 消费 → 首页 devices 出现。
-  页面不参与 claim 本身（那是设备端匿名请求），只负责「把码清楚地给人看」+ 轮询确认绑定结果。
+  八个场景：entry / scan / connecting / wifi / pairing / code / bound / error。
+  除 bound 外，每个场景底部都有「改用配对码」入口；code 场景另有反向「用蓝牙连接」。
+  BLE 只负责把 Wi-Fi 和 6 位码送进相框，归属仍由服务端判定：
+  小程序出码 → 相框侧提交 → /v1/households/me 出现新设备。
 -->
 <view class="page">
 
-  <!-- ============ 出码中：骨架，不转圈 ============ -->
-  <block wx:if="{{scene === 'loading'}}">
+  <!-- ============ 入口：隐私授权必须在 tap 调用栈里同步触发 ============ -->
+  <block wx:if="{{scene === 'entry'}}">
     <view class="hero">
-      <view class="sk-title skeleton"></view>
-      <view class="sk-desc skeleton"></view>
+      <text class="hero-title">连接相框</text>
+      <text class="hero-desc">把手机靠近相框，蓝牙会把 Wi‑Fi 和配对信息一次送过去</text>
     </view>
-    <view class="code-card">
-      <view class="code-row">
-        <view wx:for="{{[1,2,3,4,5,6]}}" wx:key="*this" class="code-cell skeleton"></view>
+
+    <view class="steps">
+      <view class="step">
+        <view class="step-no"><text class="step-no-text">1</text></view>
+        <text class="step-text">点下面的按钮，允许小程序使用蓝牙</text>
+      </view>
+      <view class="step">
+        <view class="step-no"><text class="step-no-text">2</text></view>
+        <text class="step-text">在列表里点选你的相框</text>
+      </view>
+      <view class="step">
+        <view class="step-no"><text class="step-no-text">3</text></view>
+        <text class="step-text">之后几步都在手机上完成，不用在相框屏幕上打字</text>
       </view>
     </view>
-  </block>
 
-  <!-- ============ 出码失败 ============ -->
-  <block wx:elif="{{scene === 'error'}}">
-    <view class="hero">
-      <text class="hero-title">配对码没有生成</text>
-      <text class="hero-desc">{{errorText}}</text>
+    <view class="btn-primary full-btn" bindtap="startBle">蓝牙一键连接</view>
+
+    <view class="tip">
+      <text class="tip-text">需要打开手机蓝牙。iPhone 请允许小程序使用蓝牙；部分安卓手机还需要打开定位服务。</text>
     </view>
-    <view class="btn-secondary full-btn" bindtap="regenerate">再试一次</view>
   </block>
 
-  <!-- ============ 绑定成功 ============ -->
+  <!-- ============ 扫描：找相框 ============ -->
+  <block wx:elif="{{scene === 'scan'}}">
+    <view class="hero">
+      <text class="hero-title">连接相框</text>
+      <text class="hero-desc">把手机靠近相框，下面出现它就能连</text>
+    </view>
+
+    <!-- 空态不转圈：一个呼吸点表示「还在找」，找不到时给可执行的建议 -->
+    <view wx:if="{{devices.length === 0}}" class="empty">
+      <view class="waiting">
+        <view class="waiting-dot"></view>
+        <text class="waiting-text">{{scanning ? '正在寻找附近的相框…' : '没有在搜索'}}</text>
+      </view>
+      <text wx:if="{{scanHint}}" class="empty-hint">{{scanHint}}</text>
+      <view class="btn-secondary full-btn" bindtap="rescan">重新搜索</view>
+    </view>
+
+    <view wx:else class="dev-list">
+      <view
+        wx:for="{{devices}}"
+        wx:key="deviceId"
+        class="dev-item"
+        data-id="{{item.deviceId}}"
+        bindtap="pick"
+      >
+        <view class="dev-main">
+          <text class="dev-name">{{item.name}}</text>
+          <text class="dev-sub">信号{{item.signalText}}</text>
+        </view>
+        <text class="dev-arrow">›</text>
+      </view>
+      <view class="btn-secondary full-btn" bindtap="rescan">没看到我的相框？重新搜索</view>
+    </view>
+  </block>
+
+  <!-- ============ 连接中 ============ -->
+  <block wx:elif="{{scene === 'connecting'}}">
+    <view class="hero">
+      <text class="hero-title">正在连接</text>
+      <text class="hero-desc">{{stepText}}</text>
+    </view>
+    <view class="waiting">
+      <view class="waiting-dot"></view>
+      <text class="waiting-text">请保持手机靠近相框</text>
+    </view>
+  </block>
+
+  <!-- ============ 选 Wi-Fi（clampToUtf8Bytes 裁剪 / canSubmitWifi 驱动按钮） ============ -->
+  <block wx:elif="{{scene === 'wifi'}}">
+    <view class="hero">
+      <text class="hero-title">相框连哪个 Wi‑Fi</text>
+      <text class="hero-desc">相框只支持 2.4G 网络，5G 的 Wi‑Fi 连不上</text>
+    </view>
+
+    <view class="form-card">
+      <view class="field">
+        <text class="field-label">Wi‑Fi 名称</text>
+        <input
+          class="field-input"
+          value="{{ssid}}"
+          placeholder="家里 Wi‑Fi 的名字"
+          placeholder-class="field-ph"
+          confirm-type="next"
+          bindinput="onSsidInput"
+        />
+        <text wx:if="{{wifiSsidTruncated}}" class="field-warn">名称超过 32 字节，已自动截断</text>
+      </view>
+      <view class="field-divider"></view>
+      <view class="field">
+        <text class="field-label">密码</text>
+        <view class="field-row">
+          <input
+            class="field-input"
+            value="{{psk}}"
+            password="{{!pskVisible}}"
+            placeholder="至少 8 位"
+            placeholder-class="field-ph"
+            confirm-type="done"
+            bindinput="onPskInput"
+          />
+          <text class="field-eye" bindtap="togglePsk">{{pskVisible ? '隐藏' : '显示'}}</text>
+        </view>
+        <text wx:if="{{wifiPskTruncated}}" class="field-warn">密码超过 64 字节，已自动截断</text>
+      </view>
+    </view>
+
+    <view
+      class="btn-primary full-btn {{canSubmit && !wifiBusy ? '' : 'is-disabled'}}"
+      bindtap="submitWifi"
+    >下一步</view>
+
+    <view class="tip">
+      <text class="tip-text">密码会直接通过蓝牙写给相框，不经过我们的服务器。</text>
+    </view>
+  </block>
+
+  <!-- ============ 配对中 ============ -->
+  <block wx:elif="{{scene === 'pairing'}}">
+    <view class="hero">
+      <text class="hero-title">正在设置相框</text>
+      <text class="hero-desc">{{stepText}}</text>
+    </view>
+
+    <!-- 三步进度：每步耗时不可预测，不用假进度条 -->
+    <view class="progress">
+      <view
+        wx:for="{{[1,2,3]}}"
+        wx:key="*this"
+        class="progress-step {{stepIndex >= item ? 'is-done' : ''}}"
+      ></view>
+    </view>
+
+    <view class="waiting">
+      <view class="waiting-dot"></view>
+      <text class="waiting-text">这一步通常只要几秒</text>
+    </view>
+  </block>
+
+  <!-- ============ 绑定成功（原块原样保留：含语音上云告知） ============ -->
   <block wx:elif="{{scene === 'bound'}}">
     <view class="hero">
       <text class="hero-title">相框已连接</text>
@@ -41,14 +168,25 @@
     <view class="btn-primary full-btn" bindtap="finish">开始传照片</view>
   </block>
 
-  <!-- ============ 出码完成：等待相框输入 ============ -->
+  <!-- ============ 失败 ============ -->
+  <block wx:elif="{{scene === 'error'}}">
+    <view class="hero">
+      <text class="hero-title">没连上</text>
+      <text class="hero-desc">{{errorText}}</text>
+    </view>
+    <view wx:if="{{errorCanRetry}}" class="btn-primary full-btn" bindtap="retry">再试一次</view>
+  </block>
+
+  <!-- ============ 降级：配对码（原 code 块原样保留：stall 排查 + copyCode） ============ -->
   <block wx:else>
     <view class="hero">
       <text class="hero-title">连接相框</text>
       <text class="hero-desc">在相框屏幕上输入下面这六个数字</text>
     </view>
 
-    <!-- 码卡：整块可点，点了复制（长辈手动输 6 位容易错位，复制是兜底） -->
+    <text wx:if="{{codeHint}}" class="code-hint-reason">{{codeHint}}</text>
+
+    <!-- 码卡整块可点，点了复制（长辈手动输 6 位容易错位） -->
     <view class="code-card {{expired ? 'is-expired' : ''}}" bindtap="copyCode">
       <view class="code-row">
         <view wx:for="{{digits}}" wx:key="i" class="code-cell">
@@ -64,7 +202,7 @@
     <view class="steps">
       <view class="step">
         <view class="step-no"><text class="step-no-text">1</text></view>
-        <text class="step-text">相框开机后，屏幕上会出现「输入配对码」</text>
+        <text class="step-text">相框要先连上家里的 Wi‑Fi，屏幕上才会出现「输入配对码」</text>
       </view>
       <view class="step">
         <view class="step-no"><text class="step-no-text">2</text></view>
@@ -82,9 +220,8 @@
     </view>
 
     <!--
-      相框一直不响应时的排查提示。
-      没有这块的话，用户只能盯着倒计时归零、看到「已失效」、再生成、再等 ——
-      而真实原因往往是设备绑在别人的微信下，他自己永远猜不到。
+      相框一直不响应时的排查提示（原样保留）。
+      没有这块，用户只能盯着倒计时归零、再生成、再等 —— 而真实原因往往是设备绑在别人微信下。
     -->
     <view wx:if="{{stalled}}" class="stall">
       <text class="stall-title">相框没有反应？</text>
@@ -93,10 +230,23 @@
       <text class="stall-item">3. 确认屏幕上出现了「输入配对码」，再把数字输进去</text>
     </view>
 
+    <!-- 相框未配网时屏幕没有键盘；这条反向入口把用户带回能扫到设备的页面 -->
+    <view class="tip">
+      <text class="tip-text">相框屏幕上没有输入框，只有「用手机连上相框」？说明它还没配网。请改用蓝牙连接，Wi‑Fi 和配对码会一起送过去。</text>
+    </view>
+    <view class="btn-secondary full-btn" bindtap="useBleInstead">用蓝牙连接</view>
+
     <view class="tip">
       <text class="tip-text">一个配对码只能用一次。输错了就在相框上重新输，不用回这里重新生成。</text>
     </view>
   </block>
+
+  <!-- ============ 常驻降级入口：除 bound 外每个场景都有 ============ -->
+  <view wx:if="{{scene !== 'bound'}}" class="fallback-bar">
+    <view class="fallback-line"></view>
+    <view class="btn-text" bindtap="useCodeInstead">改用配对码</view>
+    <view class="fallback-line"></view>
+  </view>
 
   <view class="bottom-gap"></view>
 </view>

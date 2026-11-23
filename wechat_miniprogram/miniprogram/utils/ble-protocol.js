@@ -78,6 +78,31 @@ const OTA_FALLBACK_LATEST_VERSION = '1.2.1'
 
 // 云端最新版本信息 24h 缓存时长。重连 BLE 时若缓存未过期，不重复查云端。
 const LATEST_FIRMWARE_CACHE_MS = 24 * 3600 * 1000
+
+// ---------------------------------------------------------------------------
+// 相框（album_firmware）· 002x 段。BLE 是绑定期一次性通道，配对成功后固件延迟 2s
+// 重启回收 NimBLE 内存，之后不再广播——不要把它当蝴蝶/Nest 的常驻控制通道用。
+// 与蝴蝶 000x / Nest 001x 同族但序号段不重叠；改任一 UUID 前先看 scripts/verify-album-ble.js。
+// ---------------------------------------------------------------------------
+const ALBUM_SVC_UUID = '9f7d0020-3d5a-4f6b-9f8d-8b6f3a2c0001'
+const ALBUM_INFO_UUID = '9f7d0021-3d5a-4f6b-9f8d-8b6f3a2c0001'
+const ALBUM_CRED_UUID = '9f7d0022-3d5a-4f6b-9f8d-8b6f3a2c0001'
+const ALBUM_STATUS_UUID = '9f7d0023-3d5a-4f6b-9f8d-8b6f3a2c0001'
+const ALBUM_PAIR_UUID = '9f7d0024-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 固件 ATT_PREFERRED_MTU=64（为省内部 RAM 硬压下来的），不是蝴蝶/Nest 的 247。
+// 协商失败回退 ATT 默认 23 → 单片 20 B，传输层按当前 chunk 自适应。
+const ALBUM_MTU = 64
+
+/** 广播名前缀：固件用 prov_ap_ssid(net_sn()) 派生，与 SoftAP 热点同名 */
+const ALBUM_NAME_PREFIX = '相册-'
+
+/** STATUS 第一字节，逐值对齐 app_ble.h:app_ble_stage_t */
+const ALBUM_STAGE = { IDLE: 0, CRED_OK: 1, NET_UP: 2, BOUND: 3 }
+
+/** STATUS 第二字节，逐值对齐 app_ble.h:app_ble_code_t；PENDING 是进度码不是失败 */
+const ALBUM_CODE = { OK: 0, BAD_CRED: 1, CLAIM_FAILED: 2, PENDING: 3 }
+
 // Wi-Fi 凭据的字节格式 / 分片协议 / 密码长度规则，统一由 utils/wifi-cred.js 提供 ——
 // 电子蝴蝶与 papillon_nest 终端共用同一份（格式分叉会表现成「配网看着成功但连不上」）。
 // 单包内容字节数、上限等常量也随之下沉，本文件不再自带一份。
@@ -405,6 +430,15 @@ function parseAdvertisedUuids(advertisData) {
 module.exports = {
   ACK_STATUS_TEXT,
   ACK_UUID,
+  ALBUM_CODE,
+  ALBUM_CRED_UUID,
+  ALBUM_INFO_UUID,
+  ALBUM_MTU,
+  ALBUM_NAME_PREFIX,
+  ALBUM_PAIR_UUID,
+  ALBUM_SVC_UUID,
+  ALBUM_STAGE,
+  ALBUM_STATUS_UUID,
   ALERT_LOG_COOLDOWN_MS,
   BLE_TARGET_MTU,
   COMMANDS,

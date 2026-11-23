@@ -621,5 +621,41 @@ if (!fs.existsSync(NEST_FW)) {
   }
 }
 
+/* ================================================================
+ * [14] 相框 002x 段不与蝴蝶 000x / Nest 001x 重叠（album-ble）
+ *
+ * 三条产品线共用一个 UUID 家族（...-3d5a-4f6b-9f8d-8b6f3a2c0001），只有序号段区分。
+ * 后人「顺手统一」把相框改成 0001 或 0010 时，硬件会连到错误的 GATT 服务，
+ * 症状是扫描有设备、连接成功、读写全失败 —— 靠运行时很难一眼看出是段撞了。
+ * ================================================================ */
+console.log('\n[14] 相框 002x 段与蝴蝶 000x / Nest 001x 不重叠')
+{
+  const ALBUM_NAMES = [
+    'ALBUM_SVC_UUID', 'ALBUM_INFO_UUID', 'ALBUM_CRED_UUID',
+    'ALBUM_STATUS_UUID', 'ALBUM_PAIR_UUID'
+  ]
+  const LEGACY_NAMES = [
+    'SERVICE_UUID', 'STATUS_UUID', 'COMMAND_UUID', 'ACK_UUID',
+    'DEVICE_INFO_UUID', 'WIFI_CRED_UUID', 'FW_VERSION_UUID',
+    'NEST_PROV_SERVICE_UUID', 'NEST_PROV_CRED_UUID', 'NEST_PROV_STATUS_UUID',
+    'NEST_PROV_SSID_UUID', 'NEST_PROV_FW_INFO_UUID', 'NEST_PROV_FW_CTRL_UUID'
+  ]
+  const albumUuids = ALBUM_NAMES.map(name => proto[name]).filter(Boolean)
+  const legacyUuids = LEGACY_NAMES.map(name => proto[name]).filter(Boolean)
+  const overlap = albumUuids.filter(u => legacyUuids.indexOf(u) >= 0)
+
+  chk('相册 5 个 UUID 全部已声明', albumUuids.length, 5)
+  chk('002x 与 000x/001x 无重叠', overlap.length ? overlap.join(', ') : '无', '无')
+  chk('ALBUM_SVC_UUID ≠ SERVICE_UUID', proto.ALBUM_SVC_UUID !== proto.SERVICE_UUID, true)
+  chk('ALBUM_SVC_UUID ≠ NEST_PROV_SERVICE_UUID', proto.ALBUM_SVC_UUID !== proto.NEST_PROV_SERVICE_UUID, true)
+  ALBUM_NAMES.forEach(name => {
+    chk(`${name} 落在 002x 段`, /^9f7d002[0-4]-/.test(proto[name] || ''), true)
+  })
+  chk('蝴蝶 SERVICE_UUID 仍在 000x 段（旧段零改动）', /^9f7d000[1-7]-/.test(proto.SERVICE_UUID), true)
+  chk('Nest 服务 UUID 仍在 001x 段（旧段零改动）', /^9f7d0010-/.test(proto.NEST_PROV_SERVICE_UUID), true)
+  chk('BLE_TARGET_MTU 仍为蝴蝶/Nest 的 247（未被相框 64 覆盖）', proto.BLE_TARGET_MTU, 247)
+  chk('相框使用独立 ALBUM_MTU=64', proto.ALBUM_MTU, 64)
+}
+
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败 ${fail === 0 ? 'OK' : 'FAIL'}`)
 process.exit(fail === 0 ? 0 : 1)

@@ -223,8 +223,26 @@ const LAYERS = {
 /** JPEG 质量阶梯：三层合计超过 2MB 时逐级下调重编 */
 const JPEG_QUALITY_LADDER = [0.82, 0.72, 0.62, 0.5]
 
+/**
+ * 相框 BLE 绑定页时序常量（album-ble）。
+ *
+ * 相框是**一次性** BLE 通道：配对成功后固件延迟 2s 重启回收 NimBLE 内存，之后不再广播。
+ * 这组值只给绑定页编排用；UUID / MTU / STAGE / CODE 在 utils/ble-protocol.js 的 ALBUM_* 段。
+ */
+const ALBUM_BLE = {
+  /** 扫不到设备多久后给可执行的提示：iOS 首次开适配器要 1~2s，太早提示等于误报 */
+  SCAN_HINT_MS: 8000,
+  /** 读 INFO / 等 STATUS 的窗口，与 album/utils/ble.js 的 INFO_WAIT_MS 同值 */
+  STATUS_WAIT_MS: 3000,
+  /** createBLEConnection 的 timeout，与 album/utils/ble.js 的 CONNECT_TIMEOUT_MS 同值 */
+  CONNECT_TIMEOUT_MS: 12000,
+  /** 设备收到 BOUND 后重启回收 BLE 的宽限期（只作说明，页面不据此开重连定时器） */
+  REBOOT_GRACE_MS: 2000
+}
+
 module.exports = {
   ENV,
+  ALBUM_BLE,
   API_BASE,
   getApiBase,
   resolveApiBase,

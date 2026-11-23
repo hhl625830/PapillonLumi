@@ -1,0 +1,413 @@
+/**
+ * ble.js — 相框绑定页的一次性 BLE 通道（页面级 session 工厂）。
+ *
+ * wx.* 的蓝牙 API 全是「成功/失败回调 + 全局事件」的形态，页面里直接用会把一个配网
+ * 流程嵌五层回调，还会让「连接状态」散在四个地方。这里收敛成：
+ *   - 一次性动作（开适配器、扫描、连接、读/写特征）→ Promise；
+ *   - 持续事件（发现设备、状态通知、断链）→ 显式回调注册，页面在 onHide/onUnload 撤。
+ *
+ * 与相框固件的三条硬约束（见 firmware/components/app_ble/include/app_ble.h）：
+ *   1. 凭据格式 `[总长 u8]SSID\0PASSWORD` **只由 utils/wifi-cred.js 编码**，本文件一行都不复刻；
+ *      本文件只做「按当前 chunkSize 切 ArrayBuffer」的传输层分片（15 B 是蝴蝶/Nest 的默认 MTU，
+ *      相框 MTU=64 → 单片 61 B，两者不能混用）。
+ *   2. 写特征必须逐片串行 await，且 writeType:'write'：并发写会乱序，无响应写在 MTU 边缘
+ *      会丢片，症状都是「写成功了但设备没反应」，比直接报错难查得多。
+ *   3. 订阅 STATUS 必须在写凭据之前；固件处理很快，反过来会漏掉第一帧 CRED_OK。
+ *
+ * 生命周期：页面持有一个实例，close() 只撤监听 + 断连接，**不关适配器**（蝴蝶页踩过：
+ * 关掉再开在 iOS 会进「open/discovery 都 success 但零设备」的假活态）。相框配对成功后
+ * 固件 2s 自行重启并永久撤 BLE，这里也没有任何重连定时器。
+ */
+const {
+  encodeWifiCredentials,
+  canSubmitWifi
+} = require('../../utils/wifi-cred')
+const {
+  ALBUM_SVC_UUID,
+  ALBUM_INFO_UUID,
+  ALBUM_CRED_UUID,
+  ALBUM_STATUS_UUID,
+  ALBUM_PAIR_UUID,
+  ALBUM_MTU,
+  ALBUM_NAME_PREFIX,
+  normalizeUuid,
+  parseAdvertisedUuids
+} = require('../../utils/ble-protocol')
+
+/** 未协商成功时的保守包长：ATT 默认 MTU 23 - 3 字节头 */
+const DEFAULT_CHUNK = 20
+/** 连接超时：与架构常量 ALBUM_BLE.CONNECT_TIMEOUT_MS 同值，session 层自带以免反向依赖页面常量 */
+const CONNECT_TIMEOUT_MS = 12000
+/** 读 INFO 的等待窗口 */
+const INFO_WAIT_MS = 3000
+
+/** 把 wx 回调式 API 包成 Promise；失败统一过 normalize() */
+function call(fn, options) {
+  return new Promise((resolve, reject) => {
+    fn(
+      Object.assign({}, options, {
+        success: resolve,
+        fail: (err) => reject(normalize(err))
+      })
+    )
+  })
+}
+
+/**
+ * 把 wx 的蓝牙错误码翻成可读原因。
+ * 不做这层，用户在「没开蓝牙」和「没给权限」两种情况下看到的都是 10000，而解法完全不同。
+ * 隐私类文案由页面侧再叠 utils/privacy.js 的 privacyErrorText() 覆盖。
+ */
+function normalize(err) {
+  const code = err && err.errCode
+  const map = {
+    10000: '蓝牙未开启，请到系统设置里打开蓝牙',
+    10001: '请允许小程序使用蓝牙',
+    10002: '没有找到指定设备',
+    10003: '连接失败，请靠近相框再试',
+    10004: '没有找到指定服务，可能固件版本不匹配',
+    10005: '没有找到指定特征值，可能固件版本不匹配',
+    10006: '连接已断开',
+    10007: '该特征值不支持此操作',
+    10008: '系统异常，请重试',
+    10009: '系统版本过低，不支持蓝牙',
+    10012: '连接超时，请靠近相框再试',
+    10013: '设备 ID 无效'
+  }
+  const e = new Error((err && (map[code] || err.errMsg)) || '蓝牙操作失败')
+  e.errCode = code
+  e.raw = err
+  return e
+}
+
+/** 仅供超时提示使用 */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * 从广播里认出「这是我们家的相框」。
+ * 判据优先 128 位服务 UUID（名字可能被别的设备占用）；iOS 把 UUID 塞满 31 B 广播包、
+ * 名字放扫描响应，所以 advertisServiceUUIDs 与 advertisData 两条路都要认。
+ */
+function parseDevice(dev) {
+  const rawName = dev.name || dev.localName || ''
+  const advUuids = parseAdvertisedUuids(dev.advertisData)
+  const uuids = (dev.advertisServiceUUIDs || [])
+    .concat(advUuids)
+    .map(normalizeUuid)
+  const target = normalizeUuid(ALBUM_SVC_UUID)
+  const byUuid = uuids.indexOf(target) >= 0
+  const byName = rawName.indexOf(ALBUM_NAME_PREFIX) === 0
+  if (!byUuid && !byName) return null
+
+  // iOS 有时只给 UUID 不给名字；一行空白用户没法判断该点哪个
+  const name = rawName || '相框'
+  return {
+    deviceId: dev.deviceId,
+    name,
+    /** 列表里只显示 SN 末四位，太长会折行 */
+    shortName: rawName.replace(ALBUM_NAME_PREFIX, '') || name,
+    rssi: typeof dev.RSSI === 'number' ? dev.RSSI : -127
+  }
+}
+
+/** RSSI 排序：信号强的在前；同信号按 deviceId 兜底，保证列表稳定 */
+function sortDevices(list) {
+  return list.slice().sort((a, b) => {
+    return (b.rssi - a.rssi) || (a.deviceId < b.deviceId ? -1 : 1)
+  })
+}
+
+function toBuffer(value) {
+  if (!value) return new ArrayBuffer(0)
+  return value instanceof ArrayBuffer ? value : new Uint8Array(value).buffer
+}
+
+/**
+ * 创建一个 BLE 会话。
+ * 刻意不做模块级单例：单例跨页面泄漏监听（二次进绑定页会收到两份 onBluetoothDeviceFound，
+ * 设备列表出现重复项），页面生命周期才是最自然的边界。
+ */
+function createSession() {
+  let adapterReady = false
+  let connectedId = ''
+  let chunkSize = DEFAULT_CHUNK
+  /** @type {Function|null} 发现设备回调 */
+  let foundCb = null
+  /** @type {Function|null} 适配器状态回调（具名，必须可 off） */
+  let adapterStateCb = null
+  /** @type {Function|null} STATUS 通知回调 */
+  let statusCb = null
+  /** @type {Function|null} 断链回调 */
+  let lostCb = null
+  /** @type {Set<Function>} readInfo 的一次性 waiter，close() 时全撤 */
+  const valueWaiters = new Set()
+
+  const onFound = (res) => {
+    if (!foundCb) return
+    const list = (res && res.devices) || []
+    for (let i = 0; i < list.length; i += 1) {
+      const parsed = parseDevice(list[i])
+      if (parsed) foundCb(parsed)
+    }
+  }
+
+  const onConnectionLost = (res) => {
+    // 内部清连接状态：否则页面以为「还连着」，后续写特征全部报 10006
+    if (connectedId && (!res || res.deviceId === connectedId)) {
+      connectedId = ''
+      if (lostCb) lostCb(res)
+    }
+  }
+
+  async function openAdapter() {
+    if (adapterReady) return
+    await call(wx.openBluetoothAdapter)
+    adapterReady = true
+    // 全部具名注册，close()/stopScan() 用同一个 handler 引用 off —— 无参 off 会清掉
+    // 蝴蝶/Nest 页的监听，这是 page-ble.js 踩过并已记录的坑。
+    wx.onBluetoothDeviceFound(onFound)
+    wx.onBLEConnectionStateChange(onConnectionLost)
+  }
+
+  /** 开始搜索。services 限定 0020 能显著减少周边无关设备的回调噪声 */
+  async function startScan(onFoundDevice, onError) {
+    await openAdapter()
+    foundCb = onFoundDevice
+    if (adapterStateCb) {
+      wx.offBluetoothAdapterStateChange(adapterStateCb)
+      adapterStateCb = null
+    }
+    if (typeof onError === 'function') {
+      adapterStateCb = onError
+      wx.onBluetoothAdapterStateChange(adapterStateCb)
+    }
+    // 上一次搜索没停干净时 startBluetoothDevicesDiscovery 会返回 already discovering
+    await call(wx.stopBluetoothDevicesDiscovery).catch(() => {})
+    await call(wx.startBluetoothDevicesDiscovery, {
+      services: [ALBUM_SVC_UUID],
+      allowDuplicatesKey: true,
+      interval: 0
+    })
+  }
+
+  async function stopScan() {
+    foundCb = null
+    if (adapterStateCb) {
+      wx.offBluetoothAdapterStateChange(adapterStateCb)
+      adapterStateCb = null
+    }
+    await call(wx.stopBluetoothDevicesDiscovery).catch(() => {})
+  }
+
+  /**
+   * 建立连接并协商 MTU，返回最终单片字节数。
+   * setBLEMTU 失败不是连接失败：回退 20 B 多几片照样能写，不因它判整次连接挂掉。
+   */
+  async function connect(deviceId) {
+    await call(wx.createBLEConnection, { deviceId, timeout: CONNECT_TIMEOUT_MS })
+    connectedId = deviceId
+    try {
+      const res = await call(wx.setBLEMTU, { deviceId, mtu: ALBUM_MTU })
+      const mtu = (res && res.mtu) || ALBUM_MTU
+      chunkSize = Math.max(DEFAULT_CHUNK, mtu - 3)
+    } catch (err) {
+      console.warn('[album-ble] MTU 协商失败，回退 20B 分片', err)
+      chunkSize = DEFAULT_CHUNK
+    }
+    return chunkSize
+  }
+
+  /** 确认服务与四个特征齐全，缺一抛 10004/10005，不等到写入时才报 */
+  async function discover() {
+    if (!connectedId) throw normalize({ errCode: 10006 })
+    const svc = await call(wx.getBLEDeviceServices, { deviceId: connectedId })
+    const hit = (svc.services || []).some((s) => {
+      return normalizeUuid(s.uuid) === normalizeUuid(ALBUM_SVC_UUID)
+    })
+    if (!hit) throw normalize({ errCode: 10004 })
+
+    const chr = await call(wx.getBLEDeviceCharacteristics, {
+      deviceId: connectedId,
+      serviceId: ALBUM_SVC_UUID
+    })
+    const have = {}
+    ;(chr.characteristics || []).forEach((c) => {
+      have[normalizeUuid(c.uuid)] = true
+    })
+    const need = [ALBUM_INFO_UUID, ALBUM_CRED_UUID, ALBUM_STATUS_UUID, ALBUM_PAIR_UUID]
+    for (let i = 0; i < need.length; i += 1) {
+      if (!have[normalizeUuid(need[i])]) throw normalize({ errCode: 10005 })
+    }
+  }
+
+  /** 等某个特征的一次通知/读回；超时抛错，绝不 resolve undefined */
+  function waitValue(characteristicId, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const target = normalizeUuid(characteristicId)
+      let settled = false
+
+      const handler = (res) => {
+        if (settled) return
+        if (!res || normalizeUuid(res.characteristicId) !== target) return
+        if (res.deviceId !== connectedId) return
+        settled = true
+        valueWaiters.delete(handler)
+        wx.offBLECharacteristicValueChange(handler)
+        clearTimeout(timer)
+        resolve(toBuffer(res.value))
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        valueWaiters.delete(handler)
+        wx.offBLECharacteristicValueChange(handler)
+        reject(new Error('相框没有响应，请靠近一点再试'))
+      }, timeoutMs)
+
+      valueWaiters.add(handler)
+      wx.onBLECharacteristicValueChange(handler)
+    })
+  }
+
+  /**
+   * 读 INFO：先挂 waiter 再发 read。
+   * 反过来做，固件可能在 read 的 success 回调之前就回了值，监听还没挂上，
+   * 那一帧永久丢失 —— 表现为「读了但没数据，3 秒后超时」，设备侧日志全正常。
+   */
+  async function readInfo() {
+    const waiter = waitValue(ALBUM_INFO_UUID, INFO_WAIT_MS)
+    // read 自身失败不额外抛：交给 waiter 统一超时，避免同一次失败产生两条错误路径
+    await call(wx.readBLECharacteristicValue, {
+      deviceId: connectedId,
+      serviceId: ALBUM_SVC_UUID,
+      characteristicId: ALBUM_INFO_UUID
+    }).catch(() => {})
+    return waiter
+  }
+
+  /** 订阅 STATUS（2 字节 [stage, code]），返回具名取消函数 */
+  async function subscribeStatus(cb) {
+    if (!connectedId) throw normalize({ errCode: 10006 })
+    await call(wx.notifyBLECharacteristicValueChange, {
+      deviceId: connectedId,
+      serviceId: ALBUM_SVC_UUID,
+      characteristicId: ALBUM_STATUS_UUID,
+      state: true
+    })
+
+    const handler = (res) => {
+      if (!res || normalizeUuid(res.characteristicId) !== normalizeUuid(ALBUM_STATUS_UUID)) return
+      if (res.deviceId !== connectedId) return
+      const bytes = new Uint8Array(toBuffer(res.value))
+      if (bytes.length < 2) return
+      cb({ stage: bytes[0], code: bytes[1] })
+    }
+    statusCb = handler
+    wx.onBLECharacteristicValueChange(handler)
+
+    // iOS 兼容：订阅后 read 一次特征值确认 CCCD，避免连续订阅时第一个 notify 通道静默失效。
+    // read 失败一律忽略 —— 它只是确认手段，不是订阅成功的判据。
+    await call(wx.readBLECharacteristicValue, {
+      deviceId: connectedId,
+      serviceId: ALBUM_SVC_UUID,
+      characteristicId: ALBUM_STATUS_UUID
+    }).catch(() => {})
+
+    return () => {
+      wx.offBLECharacteristicValueChange(handler)
+      if (statusCb === handler) statusCb = null
+    }
+  }
+
+  /**
+   * 逐片串行写。value 必须是独立 ArrayBuffer：新版基础库严格校验类型，
+   * 传 Uint8Array 视图在 iOS 真机会判 parameter error。
+   */
+  async function writeChunks(characteristicId, bytes) {
+    if (!connectedId) throw normalize({ errCode: 10006 })
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+    for (let offset = 0; offset < view.length; offset += chunkSize) {
+      const slice = view.subarray(offset, Math.min(offset + chunkSize, view.length))
+      await call(wx.writeBLECharacteristicValue, {
+        deviceId: connectedId,
+        serviceId: ALBUM_SVC_UUID,
+        characteristicId,
+        value: slice.slice().buffer,
+        writeType: 'write'
+      })
+    }
+  }
+
+  /**
+   * 下发 Wi-Fi：编码只走 wifi-cred.js 的 encodeWifiCredentials()。
+   * 这里刻意不写任何 UTF-8 / [总长]SSID\0PASSWORD 的拼装 —— 第二份编码会和
+   * 蝴蝶/Nest 分叉，症状是「配网看着成功、设备永远连不上」。
+   */
+  async function writeCredentials(ssid, psk) {
+    const s = String(ssid || '')
+    const p = String(psk || '')
+    if (!canSubmitWifi(s, p)) {
+      throw new Error('Wi‑Fi 名称或密码不合法（密码至少 8 位，且不超过字节上限）')
+    }
+    const payload = encodeWifiCredentials(s, p)
+    if (!payload) throw new Error('Wi‑Fi 名称或密码过长')
+    await writeChunks(ALBUM_CRED_UUID, payload)
+  }
+
+  /** 下发 6 位配对码（ASCII 数字，不带 NUL） */
+  async function writePairCode(code) {
+    const c = String(code || '')
+    if (!/^\d{6}$/.test(c)) throw new Error('配对码必须是 6 位数字')
+    const bytes = new Uint8Array(6)
+    for (let i = 0; i < 6; i += 1) bytes[i] = c.charCodeAt(i)
+    await writeChunks(ALBUM_PAIR_UUID, bytes)
+  }
+
+  function onDisconnect(cb) {
+    lostCb = cb
+  }
+
+  /** 停扫描 → 撤所有具名回调 → 断连接；**不关适配器**，交给系统回收 */
+  async function close() {
+    await stopScan()
+    if (statusCb) {
+      wx.offBLECharacteristicValueChange(statusCb)
+      statusCb = null
+    }
+    valueWaiters.forEach((handler) => wx.offBLECharacteristicValueChange(handler))
+    valueWaiters.clear()
+    if (connectedId) {
+      await call(wx.closeBLEConnection, { deviceId: connectedId }).catch(() => {})
+      connectedId = ''
+    }
+    wx.offBLEConnectionStateChange(onConnectionLost)
+    wx.offBluetoothDeviceFound(onFound)
+    adapterReady = false
+  }
+
+  return {
+    startScan,
+    stopScan,
+    connect,
+    discover,
+    readInfo,
+    subscribeStatus,
+    writeCredentials,
+    writePairCode,
+    onDisconnect,
+    close,
+    isConnected: () => !!connectedId,
+    currentChunk: () => chunkSize
+  }
+}
+
+module.exports = {
+  createSession,
+  normalize,
+  parseDevice,
+  sortDevices,
+  sleep
+}
