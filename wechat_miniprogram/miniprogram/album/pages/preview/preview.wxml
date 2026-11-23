@@ -1,0 +1,20 @@
+<!--
+  preview.wxml — 大图 + 单一操作
+
+  没有自定义顶栏、没有计数、没有关闭键：原生导航栏已经提供返回，
+  swiper 滑动本身就说明「还有别的图」。界面元素越少，底部那个按钮越明确。
+-->
+<view class="pv">
+  <swiper class="pv-body" current="{{index}}" bindchange="onSwiperChange" duration="220">
+    <swiper-item wx:for="{{list}}" wx:key="asset_id">
+      <!-- preview_url 是 L1（800×480，与相框上屏同一档）；老数据没有就退回缩略图 -->
+      <image class="pv-img" src="{{item.preview_url || item.thumb_url}}" mode="aspectFit" />
+    </swiper-item>
+  </swiper>
+
+  <view class="pv-foot">
+    <view class="pv-btn" bindtap="onSetCurrent" hover-class="pv-btn-hover">
+      设为相框当前照片
+    </view>
+  </view>
+</view>

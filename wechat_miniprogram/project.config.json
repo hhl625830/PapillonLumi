@@ -6,7 +6,7 @@
   "projectname": "papillonlumi-smart-butterfly",
   "appid": "wxa9e73e3802d80ca7",
   "setting": {
-    "urlCheck": true,
+    "urlCheck": false,
     "es6": true,
     "postcss": false,
     "minified": true,

@@ -1,3 +1,10 @@
+/* 相册模块的设计令牌（--bg-base / --text-primary / --accent / --danger 等）。
+   与下方 Papillon 的 --color-* / --ink-* 前缀完全不重叠，可安全共存。
+   注意：这段缺失时相册页所有 var() 会静默失效（取继承值或透明），
+   表现是「页面能打开但白底黑字全乱」—— 排查时先看这里有没有被误删。
+   @import 必须位于所有样式规则之前。 */
+@import "album/styles/variables.wxss";
+
 page {
   min-height: 100%;
   /* 2026-09-16 换皮：页面底色与正文色改用 V2 令牌。

@@ -2,13 +2,40 @@
   "pages": [
     "pages/index/index",
     "pages/purchase/index",
-    "pages/nest-provision/index"
+    "pages/nest-provision/index",
+    "album/pages/home/home",
+    "album/pages/upload/upload",
+    "album/pages/chat/chat",
+    "album/pages/gallery/gallery",
+    "album/pages/preview/preview",
+    "album/pages/bind/bind",
+    "album/pages/settings/settings"
   ],
   "window": {
     "navigationBarTitleText": "PAPILLON",
     "navigationBarBackgroundColor": "#F7F5F2",
     "navigationBarTextStyle": "black",
     "backgroundColor": "#F7F5F2"
+  },
+  "tabBar": {
+    "color": "#8E8E93",
+    "selectedColor": "#17161A",
+    "backgroundColor": "#F7F5F2",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "蝴蝶",
+        "iconPath": "assets/icons/tab/butterfly.png",
+        "selectedIconPath": "assets/icons/tab/butterfly-fill.png"
+      },
+      {
+        "pagePath": "album/pages/home/home",
+        "text": "相册",
+        "iconPath": "assets/icons/tab/album.png",
+        "selectedIconPath": "assets/icons/tab/album-fill.png"
+      }
+    ]
   },
   "__usePrivacyCheck__": true,
   "requiredPrivateInfos": [

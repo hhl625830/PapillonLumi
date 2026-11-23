@@ -12,6 +12,10 @@ $RECYCLE.BIN/
 
 # Local preview output
 preview/
+# 相册的预览「页面」不是本地预览产物，不能被上面的 preview/ 误伤。
+# app.json 注册了 album/pages/preview/preview，preview-nav.js 是跳转入口，
+# 缺这 4 个文件会让克隆后的工程编译失败/页面白屏。
+!miniprogram/album/pages/preview/
 
 # Node.js
 node_modules/

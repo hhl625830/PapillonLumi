@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "传照片",
+  "usingComponents": {
+    "privacy-sheet": "/album/components/privacy-sheet/privacy-sheet"
+  }
+}

@@ -1,0 +1,50 @@
+/**
+ * preview.wxss — 黑底大图预览
+ *
+ * 黑底不跟主题走：看照片时任何浅色块都会干扰对画面明暗的判断，
+ * 相框本身的屏幕也是深色，这里与它一致更接近「所见即所得」。
+ */
+.pv {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+}
+
+.pv-body {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+}
+
+.pv-img {
+  width: 100%;
+  height: 100%;
+}
+
+/*
+ * 底栏留出安全区：iPhone 底部横条会盖住按钮的可点区域。
+ */
+.pv-foot {
+  padding: 24rpx 40rpx calc(32rpx + env(safe-area-inset-bottom));
+  background: #000;
+}
+
+.pv-btn {
+  height: 96rpx;
+  line-height: 96rpx;
+  text-align: center;
+  font-size: 30rpx;
+  font-weight: 500;
+  color: #17161a;
+  background: #f7f5f2;
+  border-radius: 48rpx;
+}
+
+.pv-btn-hover {
+  opacity: 0.82;
+}

@@ -1,0 +1,15 @@
+/**
+ * page-base.wxss — 相册页面的页级底色
+ *
+ * 为什么要单独一份：
+ *   相册原项目在 app.wxss 里用 `page { background-color: var(--bg-grouped) }` 铺冷灰底
+ *   （#F2F2F7），合并进 PAPILLON 后 app.wxss 的 page 被换成了暖纸底 #F7F5F2。
+ *   若不管，相册页会**静默**变色 —— 白卡片浮在暖底上，iOS 冷灰体系整片偏脏。
+ *   全局改回去又会影响蝴蝶页，所以只能按页覆盖。
+ *
+ * 各相册页 wxss 首行 @import 本文件；@import 必须位于所有样式规则之前。
+ */
+page {
+  background-color: var(--bg-grouped);
+  color: var(--text-primary);
+}

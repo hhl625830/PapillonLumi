@@ -1,0 +1,64 @@
+/**
+ * preview.js — 单张照片大图 + 「设为相框当前照片」
+ *
+ * 为什么要有这一页：原来「设为当前」只藏在**相册列表的长按菜单**里，
+ * 而长按是隐藏手势 —— 用户看到照片只会点，点开是系统 previewImage，
+ * 里面没有任何按钮可加。结果就是「找不到入口」。
+ *
+ * 这一页只做一件事：看大图、把它推到相框。所以底栏只有一个按钮，
+ * 不放收藏/删除/分享 —— 那些属于列表页的长按菜单，混在一起会让人不敢点。
+ *
+ * 数据由列表页通过 app.globalData.albumPreview 传入（{ list, index }），
+ * 不走 URL 参数：assets 数组塞进 query 会超长，且中文文件名需要反复编解码。
+ */
+const command = require('../../utils/command')
+
+Page({
+  data: {
+    list: [],
+    index: 0
+  },
+
+  _pushing: false,
+
+  onLoad() {
+    const app = typeof getApp === 'function' ? getApp() : null
+    const payload = (app && app.globalData && app.globalData.albumPreview) || {}
+    const list = (payload.list || []).filter((it) => it && it.thumb_url)
+    const index = Math.min(Math.max(payload.index || 0, 0), Math.max(list.length - 1, 0))
+    this.setData({ list, index })
+  },
+
+  onUnload() {
+    /* 取出即用，不留在 globalData 里 —— 下次进别的入口会带着旧列表 */
+    const app = typeof getApp === 'function' ? getApp() : null
+    if (app && app.globalData) app.globalData.albumPreview = null
+  },
+
+  onSwiperChange(e) {
+    this.setData({ index: e.detail.current })
+  },
+
+  async onSetCurrent() {
+    /* 单飞：连点会连发多条命令，每条都带新 generation，相框会来回翻图 */
+    if (this._pushing) return
+    const item = this.data.list[this.data.index]
+    if (!item || !item.asset_id) return
+
+    this._pushing = true
+    wx.showLoading({ title: '正在发送', mask: true })
+    try {
+      const res = await command.pushDisplay({ assetId: item.asset_id })
+      wx.hideLoading()
+      wx.showToast({ title: command.pushedText(res), icon: 'none', duration: 2000 })
+    } catch (err) {
+      wx.hideLoading()
+      const d = command.describeError(err)
+      wx.showToast({ title: d.toast, icon: 'none', duration: 2200 })
+      /* 设备不存在多半是刚被解绑：清缓存，下次点击重新取家庭摘要 */
+      if (d.code === 'DEVICE_NOT_FOUND' || d.code === 'NO_DEVICE') command.resetCache()
+    } finally {
+      this._pushing = false
+    }
+  }
+})
