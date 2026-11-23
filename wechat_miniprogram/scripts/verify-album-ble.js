@@ -218,8 +218,10 @@ const genBody = bindSrc.slice(bindSrc.indexOf('async generate() {'), bindSrc.ind
 assume('generate catch 有 _leaving 守卫',
   genBody.slice(genBody.indexOf('catch (err)')).includes('if (this._leaving) return'))
 const wifiBody = bindSrc.slice(bindSrc.indexOf('async fillCurrentWifi() {'), bindSrc.indexOf('onSsidInput(e) {'))
-assume('fillCurrentWifi 在 setData 前有 _leaving 守卫',
-  wifiBody.includes('if (this._leaving) return'))
+assume('fillCurrentWifi 每次 await 后都有 _leaving 守卫',
+  (wifiBody.match(/if \(this\._leaving\) return/g) || []).length >= 2)
+const timerBody = bindSrc.slice(bindSrc.indexOf('startTimers() {'), bindSrc.indexOf('stopTimers() {'))
+assume('倒计时 _tick 回调有 _leaving 守卫', timerBody.includes('if (this._leaving) return'))
 const pairBody = bindSrc.slice(
   bindSrc.indexOf('async doPair() {'),
   bindSrc.indexOf('/* ------------------------------------------------------------ 云端确认')
