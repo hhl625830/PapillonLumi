@@ -127,6 +127,7 @@ function createDefaultOtaState() {
     deviceVersion: '未知',
     outdated: false,
     progressPercent: 0,
+    progressWidth: '0%',
     progressTitle: '准备升级',
     progressFillClass: '',
     detail: '升级时会临时连接 Wi-Fi'
@@ -317,6 +318,9 @@ function buildOtaViewState(session, latestFirmware) {
     // 版本未知（未读到 FW_VERSION 特征）时不能判定为"可升级"，避免误导
     outdated,
     progressPercent: (session && Number.isFinite(session.otaProgress)) ? session.otaProgress : 0,
+    // 进度条宽度在 JS 侧拼好带 %：WXML 里写 `{{x}}%` 会被开发者工具的 CSS 校验器
+    // 当成 CSS 声明块解析，误报 semi-colon expected。progressPercent 仍保留供文本显示。
+    progressWidth: `${(session && Number.isFinite(session.otaProgress)) ? session.otaProgress : 0}%`,
     progressTitle: (session && session.otaProgressTitle) || '准备升级',
     progressFillClass: (session && session.otaProgressFillClass) || '',
     detail: (session && session.otaProgressDetail) || '升级时设备会临时连接 Wi-Fi'

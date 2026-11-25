@@ -563,7 +563,7 @@
           <text class="ota-progress-step">{{ota.progressPercent}}%</text>
         </view>
         <view class="ota-progress-bar">
-          <view class="ota-progress-bar-fill {{ota.progressFillClass}}" style="width: {{ota.progressPercent}}%;"></view>
+          <view class="ota-progress-bar-fill {{ota.progressFillClass}}" style="width: {{ota.progressWidth}}"></view>
         </view>
         <view class="ota-progress-detail">{{ota.detail}}</view>
       </view>
