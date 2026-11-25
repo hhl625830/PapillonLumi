@@ -250,3 +250,6 @@
 
   <view class="bottom-gap"></view>
 </view>
+
+<!-- 隐私授权弹窗：由 utils/privacy.js 在需要时拉起，页面不控制显隐 -->
+<privacy-sheet />
