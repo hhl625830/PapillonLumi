@@ -226,6 +226,10 @@ function createSession() {
       console.warn('[album-ble] MTU 协商失败，回退 20B 分片', err)
       chunkSize = DEFAULT_CHUNK
     }
+    // iOS 不协商 MTU（setBLEMTU 立即 fail），从 createBLEConnection 到查特征之间零延迟。
+    // CoreBluetooth 后台的特征发现还没做完，紧接着 getBLEDeviceServices/Characteristics 会拿到空列表
+    // （真机实测：services 有值但 characteristics=[]，4 特征全 MISS → 10005）。等一拍再让 discover 查。
+    await sleep(350)
     return chunkSize
   }
 
@@ -242,20 +246,31 @@ function createSession() {
     if (!hitSvc) throw normalize({ errCode: 10004 })
     discoveredSvcId = hitSvc.uuid
 
-    const chr = await call(wx.getBLEDeviceCharacteristics, {
-      deviceId: connectedId,
-      serviceId: discoveredSvcId
-    })
-    // 按归一化键索引「原值」：读/写时把常量转成设备实际返回的 uuid 字符串
-    ;(chr.characteristics || []).forEach((c) => {
-      discoveredChr[normalizeUuid(c.uuid)] = c.uuid
-    })
+    // iOS 上特征发现是异步的：即使服务已返回，紧查特征仍可能是空数组。
+    // 轮试 3 次（每次递增延时），并交替用「设备原值 / 小写常量」当 serviceId，覆盖 iOS 的大小写怪癖。
+    // 任一次拿到 4 特征即通过；全空才判 10005。Android 第一次就命中，无额外代价。
     const need = [ALBUM_INFO_UUID, ALBUM_CRED_UUID, ALBUM_STATUS_UUID, ALBUM_PAIR_UUID]
-    console.info('[album-ble][diag] characteristics=', JSON.stringify((chr.characteristics || []).map((c) => c.uuid)),
-      'need=', JSON.stringify(need.map((n) => (n + '=' + (discoveredChr[normalizeUuid(n)] ? 'OK' : 'MISS')))))
-    for (let i = 0; i < need.length; i += 1) {
-      if (!discoveredChr[normalizeUuid(need[i])]) throw normalize({ errCode: 10005 })
+    const svcIdVariants = [discoveredSvcId, ALBUM_SVC_UUID, discoveredSvcId]
+    const delays = [0, 250, 600]
+    let found = false
+    for (let attempt = 0; attempt < svcIdVariants.length; attempt += 1) {
+      if (attempt > 0) await sleep(delays[attempt])
+      const chr = await call(wx.getBLEDeviceCharacteristics, {
+        deviceId: connectedId,
+        serviceId: svcIdVariants[attempt]
+      })
+      discoveredChr = {}
+      ;(chr.characteristics || []).forEach((c) => {
+        discoveredChr[normalizeUuid(c.uuid)] = c.uuid
+      })
+      const allOK = need.every((n) => !!discoveredChr[normalizeUuid(n)])
+      console.info('[album-ble][diag] chr attempt=' + attempt,
+        'svcId=' + svcIdVariants[attempt],
+        'count=' + (chr.characteristics || []).length,
+        'allOK=' + allOK)
+      if (allOK) { found = true; break }
     }
+    if (!found) throw normalize({ errCode: 10005 })
   }
 
   /** 把特征常量换成设备发现阶段回报的原值；discover 前调用会抛 10006 */
