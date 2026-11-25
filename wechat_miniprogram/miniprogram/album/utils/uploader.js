@@ -213,13 +213,20 @@ async function requestTicket(item, idemKey) {
   return res
 }
 
-/** 三步之三：confirm 回填 etags */
-async function confirm(assetId, uploadId, etags, idemKey) {
-  const res = await request.post(
-    API.assetConfirm(assetId),
-    { upload_id: uploadId, etags: etags },
-    { idempotencyKey: idemKey }
-  )
+/**
+ * 三步之三：confirm 回填 etags。
+ *
+ * 可选描述（caption / tags）是 P0 的接口级能力，**没有新增可见 UI 控件**：
+ * 不传 label 时请求体仍是 { upload_id, etags }，逐字段、逐键序与现网一致（向后兼容）；
+ * 传了才在末尾追加有值的键。校验与装配全在服务端 label-text.ts，这里只透传。
+ */
+async function confirm(assetId, uploadId, etags, idemKey, label) {
+  const body = { upload_id: uploadId, etags: etags }
+  if (label) {
+    if (label.caption !== undefined && label.caption !== null) body.caption = label.caption
+    if (label.tags !== undefined && label.tags !== null) body.tags = label.tags
+  }
+  const res = await request.post(API.assetConfirm(assetId), body, { idempotencyKey: idemKey })
   return res || {}
 }
 
@@ -252,9 +259,11 @@ function safeCall(fn, ...args) {
  * @param {object} [opts.resume]      { ticket, etags } 续传起点；票由 resume.js 还原
  * @param {function} [opts.onTicket]  (ticket, { resuming, etags }) 拿到票（含换票后的新票）
  * @param {function} [opts.onLayerDone] (layer, etags) 每层 PUT 成功，用于落盘 ETag
+ * @param {string} [opts.caption]      可选用户手填描述；服务端按 200 码点校验并写入 search_text
+ * @param {Array<string>} [opts.tags]  可选用户手填标签；服务端按 12 条 / 单条 32 码点校验
  */
 async function uploadAsset(opts) {
-  const { item, onProgress, token, keys, resume: rsm, onTicket, onLayerDone } = opts
+  const { item, onProgress, token, keys, resume: rsm, onTicket, onLayerDone, caption, tags } = opts
   const total = totalBytes(item)
   let best = 0
 
@@ -365,7 +374,7 @@ async function uploadAsset(opts) {
       continue
     }
 
-    const res = await confirm(ticket.asset_id, ticket.upload_id, etags, keys.confirm)
+    const res = await confirm(ticket.asset_id, ticket.upload_id, etags, keys.confirm, { caption, tags })
     return {
       assetId: ticket.asset_id,
       uploadId: ticket.upload_id,
