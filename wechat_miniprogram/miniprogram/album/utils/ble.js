@@ -133,6 +133,14 @@ function createSession() {
   let adapterReady = false
   let connectedId = ''
   let chunkSize = DEFAULT_CHUNK
+  /**
+   * discover() 时记下设备「实际返回」的 service/characteristic uuid 原值。
+   * iOS 上微信要求后续 read/notify/write 的 serviceId/characteristicId 与发现阶段
+   * 返回的 uuid 字符串逐字一致；写死常量（小写）在 iOS 会对不上大写返回值，
+   * 表现为 discover 归一化比对通过、但读特征报 10005。Android 大小写不敏感故从未暴露。
+   */
+  let discoveredSvcId = ''
+  let discoveredChr = {}
   /** @type {Function|null} 发现设备回调 */
   let foundCb = null
   /** @type {Function|null} 适配器状态回调（具名，必须可 off） */
@@ -157,6 +165,8 @@ function createSession() {
     // 内部清连接状态：否则页面以为「还连着」，后续写特征全部报 10006
     if (connectedId && (!res || res.deviceId === connectedId)) {
       connectedId = ''
+      discoveredSvcId = ''
+      discoveredChr = {}
       if (lostCb) lostCb(res)
     }
   }
@@ -223,23 +233,32 @@ function createSession() {
   async function discover() {
     if (!connectedId) throw normalize({ errCode: 10006 })
     const svc = await call(wx.getBLEDeviceServices, { deviceId: connectedId })
-    const hit = (svc.services || []).some((s) => {
+    // 记住大小写原值：后续 wx.* 的 serviceId 必须逐字用它，不能用归一化后的常量
+    const hitSvc = (svc.services || []).find((s) => {
       return normalizeUuid(s.uuid) === normalizeUuid(ALBUM_SVC_UUID)
     })
-    if (!hit) throw normalize({ errCode: 10004 })
+    if (!hitSvc) throw normalize({ errCode: 10004 })
+    discoveredSvcId = hitSvc.uuid
 
     const chr = await call(wx.getBLEDeviceCharacteristics, {
       deviceId: connectedId,
-      serviceId: ALBUM_SVC_UUID
+      serviceId: discoveredSvcId
     })
-    const have = {}
+    // 按归一化键索引「原值」：读/写时把常量转成设备实际返回的 uuid 字符串
     ;(chr.characteristics || []).forEach((c) => {
-      have[normalizeUuid(c.uuid)] = true
+      discoveredChr[normalizeUuid(c.uuid)] = c.uuid
     })
     const need = [ALBUM_INFO_UUID, ALBUM_CRED_UUID, ALBUM_STATUS_UUID, ALBUM_PAIR_UUID]
     for (let i = 0; i < need.length; i += 1) {
-      if (!have[normalizeUuid(need[i])]) throw normalize({ errCode: 10005 })
+      if (!discoveredChr[normalizeUuid(need[i])]) throw normalize({ errCode: 10005 })
     }
+  }
+
+  /** 把特征常量换成设备发现阶段回报的原值；discover 前调用会抛 10006 */
+  function charId(constant) {
+    const actual = discoveredChr[normalizeUuid(constant)]
+    if (!actual) throw normalize({ errCode: 10005 })
+    return actual
   }
 
   /** 等某个特征的一次通知/读回；超时抛错，绝不 resolve undefined */
@@ -282,8 +301,8 @@ function createSession() {
     // read 自身失败不额外抛：交给 waiter 统一超时，避免同一次失败产生两条错误路径
     await call(wx.readBLECharacteristicValue, {
       deviceId: connectedId,
-      serviceId: ALBUM_SVC_UUID,
-      characteristicId: ALBUM_INFO_UUID
+      serviceId: discoveredSvcId,
+      characteristicId: charId(ALBUM_INFO_UUID)
     }).catch(() => {})
     return waiter
   }
@@ -293,8 +312,8 @@ function createSession() {
     if (!connectedId) throw normalize({ errCode: 10006 })
     await call(wx.notifyBLECharacteristicValueChange, {
       deviceId: connectedId,
-      serviceId: ALBUM_SVC_UUID,
-      characteristicId: ALBUM_STATUS_UUID,
+      serviceId: discoveredSvcId,
+      characteristicId: charId(ALBUM_STATUS_UUID),
       state: true
     })
 
@@ -312,8 +331,8 @@ function createSession() {
     // read 失败一律忽略 —— 它只是确认手段，不是订阅成功的判据。
     await call(wx.readBLECharacteristicValue, {
       deviceId: connectedId,
-      serviceId: ALBUM_SVC_UUID,
-      characteristicId: ALBUM_STATUS_UUID
+      serviceId: discoveredSvcId,
+      characteristicId: charId(ALBUM_STATUS_UUID)
     }).catch(() => {})
 
     return () => {
@@ -333,8 +352,8 @@ function createSession() {
       const slice = view.subarray(offset, Math.min(offset + chunkSize, view.length))
       await call(wx.writeBLECharacteristicValue, {
         deviceId: connectedId,
-        serviceId: ALBUM_SVC_UUID,
-        characteristicId,
+        serviceId: discoveredSvcId,
+        characteristicId: charId(characteristicId),
         value: slice.slice().buffer,
         writeType: 'write'
       })
@@ -383,6 +402,9 @@ function createSession() {
       await call(wx.closeBLEConnection, { deviceId: connectedId }).catch(() => {})
       connectedId = ''
     }
+    // 发现阶段缓存必须随连接一起清：下次连的设备 uuid 大小写/实例可能不同
+    discoveredSvcId = ''
+    discoveredChr = {}
     wx.offBLEConnectionStateChange(onConnectionLost)
     wx.offBluetoothDeviceFound(onFound)
     adapterReady = false
