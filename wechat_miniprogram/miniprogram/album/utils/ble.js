@@ -162,6 +162,8 @@ function createSession() {
   }
 
   const onConnectionLost = (res) => {
+    console.info('[album-ble][diag] onConnectionLost connectedId=', connectedId || '空',
+      'res.deviceId=', res && res.deviceId, 'timestamp=', Date.now())
     // 内部清连接状态：否则页面以为「还连着」，后续写特征全部报 10006
     if (connectedId && (!res || res.deviceId === connectedId)) {
       connectedId = ''
@@ -216,8 +218,37 @@ function createSession() {
    * setBLEMTU 失败不是连接失败：回退 20 B 多几片照样能写，不因它判整次连接挂掉。
    */
   async function connect(deviceId) {
-    await call(wx.createBLEConnection, { deviceId, timeout: CONNECT_TIMEOUT_MS })
-    connectedId = deviceId
+    // iOS 系统蓝牙会把「小程序上一次的连接」保留成系统级连接（设置里显示"已连接"），
+    // 微信再 createBLEConnection 会复用这条旧链路然后立刻被系统顶掉 → 10006。
+    // 连接前无条件清一次残留，失败无所谓（本来就没连）。
+    await call(wx.closeBLEConnection, { deviceId }).catch(() => {})
+    connectedId = ''
+    discoveredSvcId = ''
+    discoveredChr = {}
+
+    // iOS 系统层可能延迟释放旧连接：createBLEConnection 报成功但随即被系统顶掉（10006）。
+    // 建立后短暂观察，若 onConnectionLost 清空了 connectedId 就重连，最多 3 次。
+    let lastErr = null
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await call(wx.createBLEConnection, { deviceId, timeout: CONNECT_TIMEOUT_MS })
+        connectedId = deviceId
+        await sleep(150)
+        if (!connectedId) {
+          console.warn('[album-ble][diag] 连接被系统顶掉，重连 attempt=', attempt)
+          lastErr = normalize({ errCode: 10006 })
+          continue
+        }
+        console.info('[album-ble][diag] connect OK attempt=', attempt)
+        lastErr = null
+        break
+      } catch (err) {
+        lastErr = err
+        console.warn('[album-ble][diag] connect attempt=', attempt, '失败', err && err.errCode, err && err.message)
+        await sleep(200)
+      }
+    }
+    if (!connectedId) throw lastErr || normalize({ errCode: 10003 })
     try {
       const res = await call(wx.setBLEMTU, { deviceId, mtu: ALBUM_MTU })
       const mtu = (res && res.mtu) || ALBUM_MTU
@@ -226,10 +257,8 @@ function createSession() {
       console.warn('[album-ble] MTU 协商失败，回退 20B 分片', err)
       chunkSize = DEFAULT_CHUNK
     }
-    // iOS 不协商 MTU（setBLEMTU 立即 fail），从 createBLEConnection 到查特征之间零延迟。
-    // CoreBluetooth 后台的特征发现还没做完，紧接着 getBLEDeviceServices/Characteristics 会拿到空列表
-    // （真机实测：services 有值但 characteristics=[]，4 特征全 MISS → 10005）。等一拍再让 discover 查。
-    await sleep(350)
+    // 不在这里 sleep：真机 A/B 证明 connect 后等 350ms 会让 iOS 把连接等断（10006，discover 第一行即抛）。
+    // 特征发现的等待放到 discover() 内部的重试里，连接保持活跃。
     return chunkSize
   }
 
