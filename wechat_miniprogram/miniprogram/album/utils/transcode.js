@@ -272,11 +272,24 @@ async function transcode(file, canvas, onStage) {
     const l2Bytes = await exif.statSize(l2Path) || l2Pre
 
     const totalBytes = l0Bytes + l1Bytes + l2Bytes
+
+    /*
+     * 剥离后的字节直接随层返回，由页面持有到上传完成。
+     * 不能只依赖 exif.js 的模块级路径缓存：一批 9 张 × 3 层 = 27 条，
+     * 上传中选第二批就会触发淘汰，排队中的照片再按路径读会拿到**未剥离原文件**
+     * —— EXIF/GPS 泄漏，且 PUT 字节与 ticket 的 sha256/bytes 不符。
+     * buffer 不进 setData（MB 级数据过桥会卡），页面层会抽到普通实例字段。
+     */
+    const [l0BufOut, l1BufOut, l2BufOut] = await Promise.all([
+      exif.readAll(l0Path),
+      exif.readAll(l1Path),
+      exif.readAll(l2Path)
+    ])
     result = {
       layers: {
-        L0: { path: l0Path, width: l0w, height: l0h, bytes: l0Bytes },
-        L1: { path: l1Path, width: LAYERS.L1.width, height: LAYERS.L1.height, bytes: l1Bytes },
-        L2: { path: l2Path, width: LAYERS.L2.width, height: LAYERS.L2.height, bytes: l2Bytes }
+        L0: { path: l0Path, width: l0w, height: l0h, bytes: l0Bytes, buffer: l0BufOut },
+        L1: { path: l1Path, width: LAYERS.L1.width, height: LAYERS.L1.height, bytes: l1Bytes, buffer: l1BufOut },
+        L2: { path: l2Path, width: LAYERS.L2.width, height: LAYERS.L2.height, bytes: l2Bytes, buffer: l2BufOut }
       },
       quality,
       totalBytes

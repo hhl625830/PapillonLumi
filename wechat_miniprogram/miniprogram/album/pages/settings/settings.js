@@ -13,6 +13,7 @@ const { API } = require('../../utils/constants')
 const { get, post } = require('../../utils/request')
 const { formatBytes } = require('../../utils/format')
 const privacy = require('../../utils/privacy')
+const command = require('../../utils/command')
 
 /** 版本号：开发版/体验版没有 version 字段，直接显示环境名，别显示空字符串 */
 function versionText() {
@@ -42,6 +43,14 @@ Page({
 
   onLoad() {
     this.load()
+  },
+
+  onUnload() {
+    // 解绑后 600ms 内用户主动返回时别再 reLaunch 把他拽回首页
+    if (this._relaunchTimer) {
+      clearTimeout(this._relaunchTimer)
+      this._relaunchTimer = null
+    }
   },
 
   async load() {
@@ -96,12 +105,14 @@ Page({
 
     try {
       await post(API.deviceUnbind(this.data.deviceId), {})
+      // 模块级设备摘要缓存 5min，不清掉会在 5min 内重绑新相框时把命令发给旧 device_id
+      command.resetCache()
       wx.hideLoading()
       wx.showToast({ title: '已解除绑定', icon: 'none', duration: 1500 })
       // 用 reLaunch 而不是 navigateBack：首页 onShow 有 30s 刷新节流，
       // 退回去很可能还显示着「在线」的旧卡片，用户会以为解绑失败。
       // eslint-disable-next-line no-undef
-      setTimeout(() => wx.reLaunch({ url: '/album/pages/home/home' }), 600)
+      this._relaunchTimer = setTimeout(() => wx.reLaunch({ url: '/album/pages/home/home' }), 600)
     } catch (err) {
       wx.hideLoading()
       console.error('[settings] 解绑失败', err)

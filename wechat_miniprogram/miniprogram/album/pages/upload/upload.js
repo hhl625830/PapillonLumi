@@ -38,6 +38,12 @@ Page({
   onLoad() {
     /** 上传是否正在进行：防止重复点主按钮起第二条流水线 */
     this._uploading = false
+    /**
+     * 三层剥离后的字节按 item.id 持有，直到这张照片上传结束。
+     * 不进 data：MB 级 ArrayBuffer 过 setData 的 JS-native 桥会明显卡顿；
+     * 也不依赖 exif.js 的模块级缓存 —— 连续选两批照片就会触发它的淘汰上限。
+     */
+    this._layerBuffers = {}
     this.restore()
   },
 
@@ -57,6 +63,7 @@ Page({
      */
     const items = this.data.items || []
     items.forEach((it) => uploader.abort(it.id))
+    this._layerBuffers = {}
   },
 
   /**
@@ -268,9 +275,23 @@ Page({
         transcode({ path: next.path, size: next.size, name: next.name }, canvas)
       )
       .then((res) => {
+        // buffer 留在实例字段，setData 的 layers 只带路径/尺寸/字节，避免大对象过桥
+        const buffers = {}
+        const viewLayers = {}
+        Object.keys(res.layers).forEach((name) => {
+          const layer = res.layers[name]
+          buffers[name] = layer.buffer
+          viewLayers[name] = {
+            path: layer.path,
+            width: layer.width,
+            height: layer.height,
+            bytes: layer.bytes
+          }
+        })
+        this._layerBuffers[next.id] = buffers
         this.patchItem(next.id, {
           status: 'pending',
-          layers: res.layers,
+          layers: viewLayers,
           contentSha256: res.contentSha256,
           capturedAt: res.capturedAt || '',
           derivedText: '三层 ' + formatBytes(res.totalBytes),
@@ -385,6 +406,7 @@ Page({
     return uploader
       .uploadAsset({
         item: item,
+        buffers: (this._layerBuffers || {})[item.id],
         token: item.id,
         keys: uploader.makeKeys(),
         resume: item.ticket ? { ticket: item.ticket, etags: item.etags || {} } : null,
@@ -430,6 +452,10 @@ Page({
           this.patchItem(item.id, { progress: 0, etags: {}, ticket: null })
         }
         this.markFailed(item.id, err)
+      })
+      .then(() => {
+        // 成功、失败、abort 都要释放：成功已落库，失败下次会重新转码
+        if (this._layerBuffers) delete this._layerBuffers[item.id]
       })
   },
 
@@ -488,13 +514,14 @@ Page({
    */
   autoDisplayFirst() {
     if (this._autoDisplayTried) return
-    this._autoDisplayTried = true
 
     const head = this.data.items.find(
       (it) => it.id === this._batchHeadId && it.status === 'done' && it.assetId
     )
     const first = head || this.data.items.find((it) => it.status === 'done' && it.assetId)
+    // 首批全失败时不能置位：用户重试成功后仍要自动上屏，否则核心承诺失效
     if (!first) return
+    this._autoDisplayTried = true
 
     command
       .pushDisplay({ assetId: first.assetId })

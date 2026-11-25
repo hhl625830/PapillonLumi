@@ -86,6 +86,12 @@ function ensureDevice(force) {
 function resetCache() {
   deviceCache = null
   devicePromise = null
+  /*
+   * 首页写进 globalData 的那份摘要也要一起作废：它不含刚绑上的新相框，
+   * 留着会让 ensureDevice() 优先命中它、继续选中旧设备 —— 照片就发错相框了。
+   */
+  const app = typeof getApp === 'function' ? getApp() : null
+  if (app && app.globalData) app.globalData.household = null
 }
 
 function normalizePush(res, device) {
@@ -157,7 +163,12 @@ function resolveCode(err) {
   if (err.code && TOAST[err.code]) return err.code
   const s = err.statusCode || 0
   if (s === 401 || s === 403) return 'AUTH'
-  if (s === 404) return 'ASSET_NOT_FOUND'
+  /*
+   * display 是设备维度端点：服务端校验 asset 归属时若照片已删会带 code=ASSET_NOT_FOUND，
+   * 上面按 code 优先已接住。剩下**不带业务 code 的 404 基本都是设备已解绑**，
+   * 旧的兜底把它说成「照片不在相册里」，既不重置设备缓存，用户也会一直点一直失败。
+   */
+  if (s === 404) return 'DEVICE_NOT_FOUND'
   if (s === 429) return 'RATE_LIMITED'
   if (s >= 500) return 'SERVER'
   if (err.code === 'NETWORK' || s === 0) return 'NETWORK'

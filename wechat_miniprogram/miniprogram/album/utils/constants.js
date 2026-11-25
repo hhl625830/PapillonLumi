@@ -226,7 +226,15 @@ const JPEG_QUALITY_LADDER = [0.82, 0.72, 0.62, 0.5]
 /**
  * 相框 BLE 绑定页时序常量（album-ble）。
  *
- * 相框是**一次性** BLE 通道：配对成功后固件延迟 2s 重启回收 NimBLE 内存，之后不再广播。
+ * 相框的 BLE 只在「需要配对的那一轮启动」里存在。app_main.c:187：
+ *     need_ble = (net_init 返回 INVALID_STATE) || !net_is_paired()
+ * 已绑定的机器上电直接跳过 ble_init（stage_skip name=ble reason=configured），
+ * 35KB 整块还给麦克风 —— 所以**已绑定的相框根本不广播，扫不到是正常的**。
+ * 配对成功后 on_pair_bound 起 pair_reboot 任务，PAIR_REBOOT_DELAY_MS=2000 后
+ * esp_restart()，重启时 net_is_paired() 已为真，这次重启就是 BLE 的终点。
+ * 注意别和组件内部行为混淆：app_ble.c 的 on_sync 确实无条件 advertise、断链后
+ * 也会重播，但那是「已经被调起来之后」的行为，管不了「要不要起来」。
+ * 排查「搜不到相框」的第一步就该确认：这台机器此前是否已经配对成功过。
  * 这组值只给绑定页编排用；UUID / MTU / STAGE / CODE 在 utils/ble-protocol.js 的 ALBUM_* 段。
  */
 const ALBUM_BLE = {
@@ -236,7 +244,7 @@ const ALBUM_BLE = {
   STATUS_WAIT_MS: 3000,
   /** createBLEConnection 的 timeout，与 album/utils/ble.js 的 CONNECT_TIMEOUT_MS 同值 */
   CONNECT_TIMEOUT_MS: 12000,
-  /** 设备收到 BOUND 后重启回收 BLE 的宽限期（只作说明，页面不据此开重连定时器） */
+  /** 固件在 EV_PAIR_BOUND 后 2s 重启回收 NimBLE（PAIR_REBOOT_DELAY_MS）；页面不据此开重连定时器 */
   REBOOT_GRACE_MS: 2000
 }
 

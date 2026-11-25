@@ -52,6 +52,9 @@ node --check miniprogram/pages/index/index.js
 node --check miniprogram/pages/nest-provision/index.js
 node scripts/verify-split.js
 node scripts/verify-ble-connection.js
+node scripts/verify-album-ble.js
+node scripts/verify-album-ble-connect.js   # 建链状态机时序（含负对照，抓 connected:true 误判）
+node scripts/verify-bind-claim.js          # 绑定页认「这一台」：sn 精确匹配 + 基线兜底
 ```
 
 BLE、定位授权、手机 Wi-Fi 读取和 OTA 必须使用真机或微信开发者工具真机调试。

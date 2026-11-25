@@ -149,19 +149,54 @@ function createSession() {
   let statusCb = null
   /** @type {Function|null} 断链回调 */
   let lostCb = null
+  /**
+   * 扫描诊断计数。必须区分三件事，因为它们在界面上都表现为「空列表」，
+   * 但排查方向相反：
+   *   callbacks === 0  → 一个广播都没收到：适配器/系统权限/相框没通电
+   *   devices > 0 且 matched === 0 → 收到广播但判据都不认：广播内容或 UUID 不匹配
+   *   matched > 0 却仍空列表 → 页面层问题，不是 BLE 层
+   */
+  const scanStats = {
+    callbacks: 0,
+    devices: 0,
+    matched: 0,
+    /** 附近其他设备的名字样本，用来判断「是不是压根没到相框那一步」 */
+    unknownNames: []
+  }
   /** @type {Set<Function>} readInfo 的一次性 waiter，close() 时全撤 */
   const valueWaiters = new Set()
 
   const onFound = (res) => {
     if (!foundCb) return
     const list = (res && res.devices) || []
+    scanStats.callbacks += 1
     for (let i = 0; i < list.length; i += 1) {
+      scanStats.devices += 1
       const parsed = parseDevice(list[i])
-      if (parsed) foundCb(parsed)
+      if (parsed) {
+        scanStats.matched += 1
+        foundCb(parsed)
+      } else if (scanStats.unknownNames.length < 6) {
+        // 留几个名字样本：真机上「附近一个设备都没有」和「有一堆设备但不是相框」
+        // 是两种完全不同的故障，不记录就只能靠猜
+        const n = (list[i] && (list[i].name || list[i].localName)) || ''
+        if (n && scanStats.unknownNames.indexOf(n) < 0) scanStats.unknownNames.push(n)
+      }
     }
   }
 
   const onConnectionLost = (res) => {
+    // wx.onBLEConnectionStateChange 在「连上」和「断开」时都会回调，用 res.connected 区分。
+    // 早期版本漏了这个判断：createBLEConnection 成功后系统推送 connected:true，被这里
+    // 当成断链清空 connectedId → connect() 的 150ms 观察窗必然判「被顶掉」→ 3 次重连
+    // 全部失败 → 抛 10006「连接失败」，表现为蓝牙连接永远连不上。
+    // 蝴蝶/Nest 侧 page-ble.js 的 handleConnectionStateChange 一直有 if (!res.connected)，
+    // album 移植时漏掉了这一句。
+    if (res && res.connected) {
+      console.info('[album-ble][diag] onConnectionStateChange connected=true（建连成功，忽略）',
+        'deviceId=', res.deviceId, 'timestamp=', Date.now())
+      return
+    }
     console.info('[album-ble][diag] onConnectionLost connectedId=', connectedId || '空',
       'res.deviceId=', res && res.deviceId, 'timestamp=', Date.now())
     // 内部清连接状态：否则页面以为「还连着」，后续写特征全部报 10006
@@ -183,10 +218,14 @@ function createSession() {
     wx.onBLEConnectionStateChange(onConnectionLost)
   }
 
-  /** 开始搜索。services 限定 0020 能显著减少周边无关设备的回调噪声 */
+  /** 开始搜索 */
   async function startScan(onFoundDevice, onError) {
     await openAdapter()
     foundCb = onFoundDevice
+    scanStats.callbacks = 0
+    scanStats.devices = 0
+    scanStats.matched = 0
+    scanStats.unknownNames.length = 0
     if (adapterStateCb) {
       wx.offBluetoothAdapterStateChange(adapterStateCb)
       adapterStateCb = null
@@ -197,8 +236,18 @@ function createSession() {
     }
     // 上一次搜索没停干净时 startBluetoothDevicesDiscovery 会返回 already discovering
     await call(wx.stopBluetoothDevicesDiscovery).catch(() => {})
+    /**
+     * 刻意**不传 services**。
+     * 原先传 [ALBUM_SVC_UUID] 想靠系统过滤降噪，但它是「全有或全无」的开关：
+     *   - iOS 侧该过滤不生效，等于没传；
+     *   - Android 侧对 128 位 UUID 走字符串/字节匹配，大小写或格式稍有差异
+     *     （小程序常量是小写，系统回的是大写）就会把设备静默滤掉，
+     *     onBluetoothDeviceFound 一次都不回调 —— 表现为「附近明明有相框却搜不到」，
+     *     而且 parseDevice 里「UUID 或名字前缀」的双路兜底根本没机会执行。
+     * parseDevice 的判据已经足够严格（复合 UUID 或「相册-」前缀），无需系统级预过滤。
+     * 代价只是多几次回调，换来的是不漏设备。
+     */
     await call(wx.startBluetoothDevicesDiscovery, {
-      services: [ALBUM_SVC_UUID],
       allowDuplicatesKey: true,
       interval: 0
     })
@@ -470,7 +519,10 @@ function createSession() {
     onDisconnect,
     close,
     isConnected: () => !!connectedId,
-    currentChunk: () => chunkSize
+    currentChunk: () => chunkSize,
+    /** 扫描诊断快照，供页面在「搜不到」时给出可执行的提示 */
+    scanStats: () =>
+      Object.assign({}, scanStats, { unknownNames: scanStats.unknownNames.slice() })
   }
 }
 

@@ -253,6 +253,8 @@ function safeCall(fn, ...args) {
  *
  * @param {object} opts
  * @param {object} opts.item          含 name / layers / contentSha256 / capturedAt
+ * @param {object} [opts.buffers]     { L0,L1,L2 } 已剥离的字节，由页面持有到上传完成；
+ *                                    不传则回退按路径读文件（续传场景）
  * @param {function} opts.onProgress  (percent, doneBytes, totalBytes)
  * @param {string} opts.token         中止令牌，一般用 item.id
  * @param {object} opts.keys          { ticket, confirm } 幂等键，重试时复用
@@ -263,7 +265,7 @@ function safeCall(fn, ...args) {
  * @param {Array<string>} [opts.tags]  可选用户手填标签；服务端按 12 条 / 单条 32 码点校验
  */
 async function uploadAsset(opts) {
-  const { item, onProgress, token, keys, resume: rsm, onTicket, onLayerDone, caption, tags } = opts
+  const { item, buffers, onProgress, token, keys, resume: rsm, onTicket, onLayerDone, caption, tags } = opts
   const total = totalBytes(item)
   let best = 0
 
@@ -335,7 +337,12 @@ async function uploadAsset(opts) {
         break
       }
 
-      const buf = await exif.readAll(meta.path)
+      /*
+       * 优先用转码时交到页面手里的剥离字节。不能重新按路径读：
+       * exif 的路径缓存有淘汰上限，连选两批照片时排队项的缓存可能已被清掉，
+       * 那会把未剥离的原图 PUT 上去（EXIF 泄漏 + 与 sha256/bytes 不符）。
+       */
+      const buf = (buffers && buffers[layer]) || (await exif.readAll(meta.path))
       try {
         const etag = await putWithRetry(put, buf, token)
         if (!etag) {

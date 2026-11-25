@@ -24,6 +24,7 @@ const {
   WIFI_PASSWORD_MAX_BYTES
 } = require('../../../utils/wifi-cred')
 const ble = require('../../utils/ble')
+const command = require('../../utils/command')
 const { ALBUM_STAGE, ALBUM_CODE } = require('../../../utils/ble-protocol')
 
 /** 轮询确认绑定的间隔：相框提交后 1~2s 内落库，3s 足够快又不至于打爆接口 */
@@ -111,6 +112,10 @@ Page({
   /** generate 幂等守卫（原降级逻辑保留） */
   _requesting: false,
   _info: null,
+  /** 本次要绑的这台相框的 SN（BLE INFO 上报）。为空说明走的是拿不到 INFO 的降级路 */
+  _bindSn: '',
+  /** 开始绑定前家里已有的 device_id 列表；没有 SN 时靠「新增一台」认设备 */
+  _baselineIds: null,
 
   /* ------------------------------------------------------------ 生命周期 */
 
@@ -181,6 +186,9 @@ Page({
   async beginScan() {
     if (this._leaving) return
     this.cleanupBle()
+    // 新的一轮连接：上一台的 SN 与基线一律作废，否则会拿旧身份去确认新相框
+    this._bindSn = ''
+    this._baselineIds = null
     this._session = ble.createSession()
     this.startScan()
   },
@@ -193,9 +201,8 @@ Page({
     this.setData({ scene: 'scan', devices: [], scanning: true, scanHint: '', errorText: '', codeHint: '' })
 
     this._hintTimer = setTimeout(() => {
-      if (!this._leaving && this.data.scene === 'scan' && this.data.devices.length === 0) {
-        this.setData({ scanHint: '还没找到相框。请确认相框已通电，并且手机离它近一些。' })
-      }
+      if (this._leaving || this.data.scene !== 'scan' || this.data.devices.length > 0) return
+      this.setData({ scanHint: this.scanHintFromStats() })
     }, ALBUM_BLE.SCAN_HINT_MS)
 
     try {
@@ -206,6 +213,25 @@ Page({
       const hint = friendlyError(err, 'bluetooth')
       this.useCodeInstead(hint === '操作失败，请重试' ? '蓝牙不可用，已切换到配对码方式' : hint)
     }
+  },
+
+  /**
+   * 把「搜不到」翻译成一句能照着做的话。
+   * 三种情况在界面上都是空列表，但下一步完全不同：
+   * 没收到广播（手机/相框侧）、收到了但认不出（判据/广播内容）、认出却没上列表（页面层）。
+   */
+  scanHintFromStats() {
+    const stats =
+      this._session && typeof this._session.scanStats === 'function' ? this._session.scanStats() : null
+    console.info('[bind][diag] 扫描诊断', stats)
+    if (!stats || stats.callbacks === 0) {
+      return '一个蓝牙广播都没收到：请确认手机蓝牙已打开、相框已通电，并把手机靠近相框 1 米内'
+    }
+    if (stats.matched === 0) {
+      const sample = stats.unknownNames.length ? `（附近有「${stats.unknownNames[0]}」等设备，但都不是相框）` : ''
+      return `收到 ${stats.devices} 个蓝牙设备${sample}，没有识别到相框：请确认相框已通电且在配对状态`
+    }
+    return '已经识别到相框但列表没刷新，请点「重新搜索」'
   },
 
   onFound(d) {
@@ -262,6 +288,12 @@ Page({
         throw new Error('相框返回的信息无法识别，请升级相框固件后重试')
       }
       this._info = info
+      this._bindSn = String(info.sn || '')
+      /*
+       * 老固件 INFO 里没有 sn 时，趁 claim 还没发生先把「家里现有设备」记下来：
+       * 之后只能靠「集合里多了一台」确认这次绑的是哪台。放到 claim 之后记就晚了。
+       */
+      if (!this._bindSn) this.ensureBaseline()
 
       if (info.paired) {
         // 已绑定：可能是本账号之前绑过，也可能是别人的相框。两种都不该在这里写码
@@ -316,12 +348,22 @@ Page({
     const household = await get(API.householdMe).catch(() => null)
     if (this._leaving) return
     const devices = (household && household.devices) || []
-    const serial = info.sn || info.serial_no || ''
-    const mine = devices.filter((d) => (d.serial_no || d.sn || '') === serial)
+    const serial = String((info && info.sn) || '')
+    /*
+     * 只按 SN 精确匹配。原来写成 `devices.length === 0` 的反面（有设备就宣布成功），
+     * 家里已有旧相框时会把别人的设备名当成这台；而匹配字段 serial_no/sn 后端根本没返回，
+     * 于是又必走「绑了别的账号」的不可重试死路。
+     */
+    const mine = serial ? devices.filter((d) => String(d.sn || '') === serial) : []
     if (mine.length > 0) {
       // 云端确认归属后才宣布成功：BLE 用完即断
       this.cleanupBle()
       this.setData({ scene: 'bound', stepText: '', deviceName: mine[0].name || '相框' })
+      return
+    }
+    if (!serial) {
+      // 没有 SN 就没有判据。别套用「绑了别的账号」，那句话会把用户引向错误的排查方向
+      this.fail('相框没有上报序列号，无法确认归属。请升级相框固件后重试。', true)
       return
     }
     this.fail('这台相框已经绑定了别的账号。请在相框上解除绑定，再回来连接。', false)
@@ -517,10 +559,49 @@ Page({
 
   /* ------------------------------------------------------------ 云端确认（BLE 与降级共用） */
 
+  /**
+   * 记录「开始绑定前家里有哪些设备」。
+   * 只在拿不到 SN 的降级路径有意义：相框触屏输码后小程序没有任何设备侧信息，
+   * 唯一能确认「这次绑的是哪台」的证据就是云端列表里多出来的一台。
+   */
+  async ensureBaseline(attempt) {
+    if (this._bindSn || this._baselineIds) return
+    const n = attempt || 0
+    const household = await get(API.householdMe).catch(() => null)
+    if (this._leaving) return
+    if (household && Array.isArray(household.devices)) {
+      this._baselineIds = household.devices.map((d) => d.device_id)
+      return
+    }
+    // 网络抖一下别直接判死：再试一次，仍失败就交给上层决定（出码前会拦）
+    if (n < 1) await this.ensureBaseline(n + 1)
+  },
+
+  /**
+   * 从云端设备列表里认出「这次绑定的那一台」，认不出返回 null。
+   * 有 SN 按 SN 精确匹配；没有 SN 按「相对基线新增」。
+   * **绝不退回 devices[0]**：那正好是 ORDER BY bound_at 里最老的一台。
+   */
+  pickBoundDevice(devices) {
+    const list = devices || []
+    if (list.length === 0) return null
+    if (this._bindSn) {
+      for (let i = 0; i < list.length; i += 1) {
+        if (String(list[i].sn || '') === this._bindSn) return list[i]
+      }
+      return null
+    }
+    const base = this._baselineIds
+    if (!base) return null
+    for (let i = 0; i < list.length; i += 1) {
+      if (base.indexOf(list[i].device_id) < 0) return list[i]
+    }
+    return null
+  },
+
   /** 清旧轮询 → 置起点 → 立即查一次 → 起 3s 轮询；云端是唯一判定者 */
   awaitBound() {
     if (this._leaving || this._bound) return
-    this._bound = false
     if (this._poll) {
       clearInterval(this._poll)
       this._poll = null
@@ -542,8 +623,9 @@ Page({
       const household = await get(API.householdMe)
       // 请求在途时页面可能已隐藏，回调不得再改 UI 或重置场景
       if (this._leaving) return
-      const devices = (household && household.devices) || []
-      if (devices.length === 0) return
+      const hit = this.pickBoundDevice((household && household.devices) || [])
+      // 认不出就继续等：claim 可能还没落库，也可能列表里那台根本不是这次的
+      if (!hit) return
 
       // 一旦确认就停轮询：多打一次就可能读到「刚解绑」的中间态
       this._bound = true
@@ -552,7 +634,7 @@ Page({
       this.setData({
         scene: 'bound',
         stepText: '',
-        deviceName: devices[0].name || '相框'
+        deviceName: hit.name || '相框'
       })
     } catch (err) {
       // 网络抖一下就把用户从「等着」打成「失败」是最烦人的体验，下一轮再试
@@ -603,15 +685,25 @@ Page({
     this.enterCodeScene(hint)
   },
 
-  enterCodeScene(hint) {
-    this.setData({
-      scene: 'code',
-      codeHint: hint || '',
-      expired: false,
-      errorText: '',
-      stalled: false,
-      waitingText: '正在等相框输入…'
-    })
+  async enterCodeScene(hint) {
+    this.setData({ codeHint: hint || '' })
+    /*
+     * 出码前先记基线。码一显示相框随时可能 claim 完成，之后再记就等于把
+     * 「新绑的这台」写进了基线，之后永远认不出来（会一直等到超时）。
+     * ensureBaseline 在有 SN 时直接返回，不影响 BLE 主路径。
+     * 先拿判据再切场景，否则会闪一下没有数字的「码」页。
+     */
+    await this.ensureBaseline()
+    if (this._leaving) return
+    if (!this._bindSn && !this._baselineIds) {
+      // 既没有 SN 也没有基线 → 没有任何判据能确认「这次绑的是哪台」，宁可不给码
+      this.setData({
+        scene: 'error',
+        errorCanRetry: true,
+        errorText: '网络异常，请稍后重试'
+      })
+      return
+    }
     return this.generate()
   },
 
@@ -742,6 +834,8 @@ Page({
      * 保留原 redirectTo：绑定页已完成使命，留在栈里返回会看到「码已用过」的过期页；
      * upload 也不是 tab 页，不能用 switchTab。
      */
+    // 换相框后清掉旧的 device 摘要，否则上传完的自动上屏会发给上一台设备
+    command.resetCache()
     wx.redirectTo({ url: '/album/pages/upload/upload' })
   }
 })

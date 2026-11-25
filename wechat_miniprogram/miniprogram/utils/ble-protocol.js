@@ -374,8 +374,11 @@ const AD_TYPE_UUID_16 = 0x02
 const AD_TYPE_UUID_16_PARTIAL = 0x01
 const AD_TYPE_UUID_32 = 0x04
 const AD_TYPE_UUID_32_PARTIAL = 0x03
-const AD_TYPE_UUID_128 = 0x06
-const AD_TYPE_UUID_128_PARTIAL = 0x07
+/* 蓝牙规范：0x06 = Incomplete List of 128-bit UUIDs，0x07 = Complete List。
+ * 早期这两行写反了（与 pages/nest-provision/index.js 的定义相反），因为解析时两者
+ * 都接受所以没暴露问题；固件 fields.uuids128_is_complete=1 实际发的是 0x07。 */
+const AD_TYPE_UUID_128 = 0x07
+const AD_TYPE_UUID_128_PARTIAL = 0x06
 
 function bytesToHex(bytes) {
   let hex = ''

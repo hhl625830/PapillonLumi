@@ -15,17 +15,45 @@
  * GPS / 设备标识 / 拍摄参数的**主要剥离**发生在 canvas 重编码时（重编码只保留像素）。
  * 但 iOS 真机实测：canvas 输出仍会带一个只含色彩空间/尺寸的 APP1 段（无害但触发 exifFree 断言）。
  * 因此本模块额外提供 stripApp1()：在字节层物理删除所有 APP1 段，不依赖平台编码器行为；
- * 剥离后再由 transcode 重算 sha256 与 exifFree 校验，保证出端字节与哈希一致。
+ * 剥离结果留在内存缓存（wxfile://tmp/ 的临时文件在 iOS 上只读，写回必然 permission denied），
+ * 由 readAll()/statSize() 优先命中。transcode 随后重算 sha256 与 exifFree 校验，
+ * uploader PUT 时也读同一份字节 —— 出端字节、申报体积、哈希三者一致。
  */
 
 /** 只读文件头这么多字节；Exif APP1 段几乎总是紧跟在 SOI 之后 */
 const HEAD_BYTES = 128 * 1024
+
+/**
+ * 剥离后的字节缓存在内存里，**不回写临时文件**。
+ *
+ * 真机实测（2026-11-25）：iOS 上 wx.canvasToTempFilePath 产出的 wxfile://tmp/ 文件
+ * 是只读的，FileSystemManager.writeFile 一律 `permission denied`。所以剥离结果
+ * 不能靠覆盖文件传递，只能留在内存里，由 readAll()/statSize() 优先命中。
+ *
+ * key 是临时文件路径，同一批上传内有效（transcode → uploader 都在同一 JS 上下文）。
+ * 容量上限防止连续多批上传把缓存堆起来；超出时淘汰最早的一半（Map 保持插入序）。
+ */
+const strippedBytes = new Map()
+const STRIP_CACHE_MAX = 40
+
+function rememberStripped(filePath, buffer) {
+  if (strippedBytes.size >= STRIP_CACHE_MAX) {
+    let i = 0
+    for (const key of strippedBytes.keys()) {
+      if (i++ >= STRIP_CACHE_MAX / 2) break
+      strippedBytes.delete(key)
+    }
+  }
+  strippedBytes.set(filePath, buffer)
+}
 
 function getFs() {
   return wx.getFileSystemManager()
 }
 
 function statSize(filePath) {
+  const cached = strippedBytes.get(filePath)
+  if (cached) return Promise.resolve(cached.byteLength)
   return new Promise((resolve) => {
     getFs().stat({
       path: filePath,
@@ -50,8 +78,14 @@ function readRange(filePath, position, length) {
   })
 }
 
-/** 整文件读入 ArrayBuffer，用于算 sha256 */
+/**
+ * 整文件读入 ArrayBuffer，用于算 sha256 / 上传。
+ * 已剥离的层优先走内存缓存 —— 这里返回的字节必须与 ticket 的 bytes、sha256
+ * 以及最终 PUT 的字节是同一份，不能一处读缓存、一处读原文件。
+ */
 function readAll(filePath) {
+  const cached = strippedBytes.get(filePath)
+  if (cached) return Promise.resolve(cached)
   return new Promise((resolve, reject) => {
     getFs().readFile({
       filePath,
@@ -230,18 +264,6 @@ function parse(buffer) {
   }
 }
 
-/** 把整块 buffer 写入文件（覆盖模式，用于剥离后回写） */
-function writeAll(filePath, buffer) {
-  return new Promise((resolve, reject) => {
-    getFs().writeFile({
-      filePath,
-      data: buffer,
-      success: () => resolve(),
-      fail: (err) => reject(err)
-    })
-  })
-}
-
 /**
  * 字节级剥离 JPEG 的所有 APP1 段（Exif / XMP）。
  *
@@ -292,15 +314,27 @@ function stripApp1Segments(buffer) {
 }
 
 /**
- * 读文件 → 剥 APP1 → 覆盖写回。返回 { removed, removedBytes }。
+ * 读文件 → 剥 APP1 → 结果留在内存缓存（不写回文件）。返回 { removed, removedBytes, failed? }。
  * 非 JPEG 或结构异常时原样不动，返回 removed=0，不抛错。
+ *
+ * ⚠️ 为什么不写回文件：iOS 上 wxfile://tmp/ 的 canvas 导出文件是只读的，
+ * writeFile 必然 `permission denied`（2026-11-25 真机 Console 实证）。写回失败
+ * 曾让整张照片转码失败，用户只看到「照片信息损坏，无法读取」。
+ * 现在剥离结果进 strippedBytes，readAll()/statSize() 优先命中，保证
+ * sha256、ticket.bytes、PUT 字节三者一致且都无 EXIF。
+ * 读文件失败仍降级为「保留原文件继续上传」，不让增强能力挡住上传本身。
  */
 async function stripApp1(filePath) {
-  const buf = await readAll(filePath)
-  const result = stripApp1Segments(buf)
-  if (!result) return { removed: 0, removedBytes: 0 }
-  await writeAll(filePath, result.buffer)
-  return { removed: result.removed, removedBytes: result.removedBytes }
+  try {
+    const buf = await readAll(filePath)
+    const result = stripApp1Segments(buf)
+    if (!result) return { removed: 0, removedBytes: 0 }
+    rememberStripped(filePath, result.buffer)
+    return { removed: result.removed, removedBytes: result.removedBytes }
+  } catch (e) {
+    console.warn('[exif] stripApp1 读文件失败，保留原文件继续上传', filePath, (e && e.errMsg) || e)
+    return { removed: 0, removedBytes: 0, failed: true }
+  }
 }
 
 /** 读文件头并解析。文件不存在 / 非 JPEG / 无 EXIF 都返回可用的空结果，不抛错 */
