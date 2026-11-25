@@ -111,6 +111,13 @@ function ticketBody(item) {
   }
   // captured_at 允许为空：取不到 EXIF 拍摄时间时不传该字段，而不是传 null
   if (item.capturedAt) body.captured_at = item.capturedAt
+  /*
+   * A02 契约透传：media_type 是归一后产物 MIME，perceptual_hash 是 L0 的 64bit dHash。
+   * 与 captured_at 同一口径 —— 没有就不加键，保证老调用方的请求体逐字节不变；
+   * 也不改 buffers 优先 / 换票 / 续传的业务逻辑（刚收口的真机修复保持原样）。
+   */
+  if (item.mediaType) body.media_type = item.mediaType
+  if (item.perceptualHash) body.perceptual_hash = item.perceptualHash
   return body
 }
 
@@ -252,7 +259,8 @@ function safeCall(fn, ...args) {
  * 上传一张照片（含三层）。
  *
  * @param {object} opts
- * @param {object} opts.item          含 name / layers / contentSha256 / capturedAt
+ * @param {object} opts.item          含 name / layers / contentSha256 / capturedAt，
+ *                                    可选 mediaType / perceptualHash（A02 契约，有值才透传）
  * @param {object} [opts.buffers]     { L0,L1,L2 } 已剥离的字节，由页面持有到上传完成；
  *                                    不传则回退按路径读文件（续传场景）
  * @param {function} opts.onProgress  (percent, doneBytes, totalBytes)

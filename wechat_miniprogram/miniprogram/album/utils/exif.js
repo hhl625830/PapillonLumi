@@ -24,6 +24,22 @@
 const HEAD_BYTES = 128 * 1024
 
 /**
+ * A02 EXIF 白名单：只保留 L0 派生副本真正需要的字段（契约先行，常量不落 DB）。
+ *
+ * 只列派生副本真正需要的三项：拍摄时间（两级来源）与方向。定位指针只在既有
+ * parse() 里读「有没有」用于剥离留痕，不进白名单、不解析、不落到任何副本或契约。
+ * 其余 EXIF（设备标识、镜头参数、缩略图等）一律不读不传：剥离仍由 canvas
+ * 重编码 + stripApp1() 完成，下面的常量不改变任何既有解析/缓存行为
+ * （iOS 内存缓存逻辑保持原样）。
+ */
+const EXIF_ALLOWLIST = Object.freeze({
+  date_time_original: 0x9003,
+  date_time: 0x0132,
+  orientation: 0x0112,
+  copy_to_derived: Object.freeze([0x9003, 0x0132, 0x0112])
+})
+
+/**
  * 剥离后的字节缓存在内存里，**不回写临时文件**。
  *
  * 真机实测（2026-11-25）：iOS 上 wx.canvasToTempFilePath 产出的 wxfile://tmp/ 文件
@@ -358,6 +374,7 @@ async function readExif(filePath) {
 
 module.exports = {
   HEAD_BYTES,
+  EXIF_ALLOWLIST,
   parse,
   readExif,
   readAll,
