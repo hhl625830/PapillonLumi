@@ -237,6 +237,8 @@ function createSession() {
     const hitSvc = (svc.services || []).find((s) => {
       return normalizeUuid(s.uuid) === normalizeUuid(ALBUM_SVC_UUID)
     })
+    console.info('[album-ble][diag] services=', JSON.stringify((svc.services || []).map((s) => s.uuid)),
+      'hit=', hitSvc ? hitSvc.uuid : 'null')
     if (!hitSvc) throw normalize({ errCode: 10004 })
     discoveredSvcId = hitSvc.uuid
 
@@ -249,6 +251,8 @@ function createSession() {
       discoveredChr[normalizeUuid(c.uuid)] = c.uuid
     })
     const need = [ALBUM_INFO_UUID, ALBUM_CRED_UUID, ALBUM_STATUS_UUID, ALBUM_PAIR_UUID]
+    console.info('[album-ble][diag] characteristics=', JSON.stringify((chr.characteristics || []).map((c) => c.uuid)),
+      'need=', JSON.stringify(need.map((n) => (n + '=' + (discoveredChr[normalizeUuid(n)] ? 'OK' : 'MISS')))))
     for (let i = 0; i < need.length; i += 1) {
       if (!discoveredChr[normalizeUuid(need[i])]) throw normalize({ errCode: 10005 })
     }
