@@ -12,8 +12,10 @@
  *   - 不解析完整 EXIF（含缩略图，可能上百 KB）。只读文件头 128KB
  *   - 不依赖 EXIF Orientation 做方向归一 —— 用 wx.getImageInfo 的 orientation 更可靠
  *
- * GPS / 设备标识 / 拍摄参数的**实际剥离**发生在 canvas 重编码时（重编码只保留像素），
- * 本模块只负责读取与事后校验。
+ * GPS / 设备标识 / 拍摄参数的**主要剥离**发生在 canvas 重编码时（重编码只保留像素）。
+ * 但 iOS 真机实测：canvas 输出仍会带一个只含色彩空间/尺寸的 APP1 段（无害但触发 exifFree 断言）。
+ * 因此本模块额外提供 stripApp1()：在字节层物理删除所有 APP1 段，不依赖平台编码器行为；
+ * 剥离后再由 transcode 重算 sha256 与 exifFree 校验，保证出端字节与哈希一致。
  */
 
 /** 只读文件头这么多字节；Exif APP1 段几乎总是紧跟在 SOI 之后 */
@@ -228,6 +230,79 @@ function parse(buffer) {
   }
 }
 
+/** 把整块 buffer 写入文件（覆盖模式，用于剥离后回写） */
+function writeAll(filePath, buffer) {
+  return new Promise((resolve, reject) => {
+    getFs().writeFile({
+      filePath,
+      data: buffer,
+      success: () => resolve(),
+      fail: (err) => reject(err)
+    })
+  })
+}
+
+/**
+ * 字节级剥离 JPEG 的所有 APP1 段（Exif / XMP）。
+ *
+ * 纯函数，不碰 wx —— 可在 node 里直接单测。按 JPEG 段结构遍历：
+ * SOI(FFD8) 之后是一串 [FF marker len-hi len-lo payload] 段，SOS(FFDA) 之后是压缩数据。
+ * 只删 marker=E1 的段，其余逐字节原样保留（不重编码、不改质量、不破坏像素）。
+ *
+ * @returns {{buffer:ArrayBuffer, removed:number, removedBytes:number}|null}
+ *          null 表示非 JPEG / 结构异常 / 无 APP1（无需改动）
+ */
+function stripApp1Segments(buffer) {
+  if (!buffer || buffer.byteLength < 4) return null
+  const u8 = new Uint8Array(buffer)
+  const dv = new DataView(buffer)
+  if (u8[0] !== 0xFF || u8[1] !== 0xD8) return null // 非 JPEG
+
+  // 第一遍：收集待删除的 [start, end) 区间
+  const cuts = []
+  let off = 2
+  while (off + 4 <= u8.length) {
+    if (u8[off] !== 0xFF) { off += 1; continue }
+    const marker = u8[off + 1]
+    if (marker === 0xFF) { off += 1; continue } // 填充字节
+    if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD9)) { off += 2; continue }
+    if (marker === 0xDA) break // SOS：后面是压缩数据，无元数据段
+    const segLen = dv.getUint16(off + 2)
+    if (segLen < 2) break
+    const segEnd = off + 2 + segLen
+    if (segEnd > u8.length) break // 结构异常，保守停止
+    if (marker === 0xE1) cuts.push([off, segEnd])
+    off = segEnd
+  }
+  if (!cuts.length) return null
+
+  // 第二遍：跳过待删区间，逐段拷贝
+  let total = u8.length
+  for (let i = 0; i < cuts.length; i++) total -= (cuts[i][1] - cuts[i][0])
+  const out = new Uint8Array(total)
+  let src = 0
+  let dst = 0
+  for (let i = 0; i < cuts.length; i++) {
+    const n = cuts[i][0] - src
+    if (n > 0) { out.set(u8.subarray(src, cuts[i][0]), dst); dst += n }
+    src = cuts[i][1]
+  }
+  if (src < u8.length) out.set(u8.subarray(src), dst)
+  return { buffer: out.buffer, removed: cuts.length, removedBytes: u8.length - total }
+}
+
+/**
+ * 读文件 → 剥 APP1 → 覆盖写回。返回 { removed, removedBytes }。
+ * 非 JPEG 或结构异常时原样不动，返回 removed=0，不抛错。
+ */
+async function stripApp1(filePath) {
+  const buf = await readAll(filePath)
+  const result = stripApp1Segments(buf)
+  if (!result) return { removed: 0, removedBytes: 0 }
+  await writeAll(filePath, result.buffer)
+  return { removed: result.removed, removedBytes: result.removedBytes }
+}
+
 /** 读文件头并解析。文件不存在 / 非 JPEG / 无 EXIF 都返回可用的空结果，不抛错 */
 async function readExif(filePath) {
   const empty = {
@@ -252,5 +327,7 @@ module.exports = {
   parse,
   readExif,
   readAll,
-  statSize
+  statSize,
+  stripApp1,
+  stripApp1Segments
 }

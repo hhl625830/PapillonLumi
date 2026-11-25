@@ -11,9 +11,11 @@
  *   1. 方向只归一一次，避免两次独立变换产生细微差异
  *   2. L0 已经是干净的 JPEG，裁切路径不需要再处理旋转
  *
- * 为什么整条链路只用 canvas 重编码来剥元数据：
- *   小程序没有「删 EXIF 字段」的 API，而 canvas 输出的 JPEG 只含像素，
- *   是最彻底也最难出错的做法。剥离效果由 `exifFree` 字段事后校验。
+ * 剥离 METADATA 分两步（缺一不可）：
+ *   1. canvas 重编码掉原图的 GPS / 设备标识 / 拍摄参数；
+ *   2. exif.stripApp1() 在字节层删掉编码器自己写回的 APP1 段（iOS 必留，
+ *      只含色彩空间/尺寸，无害但会让 exifFree 断言为 false）。
+ * 第 2 步必须在算 content_sha256 之前完成，保证哈希与出端字节逐字节一致。
  *
  * 失败码严格限定在契约的 5 类内（开发文档 §6.2），不新造：
  *   HEIC_DECODE_FAIL / EXIF_INVALID / TOO_LARGE / UPLOAD_TIMEOUT / NETWORK
@@ -246,16 +248,28 @@ async function transcode(file, canvas, onStage) {
     stage('L0')
     drawOriented(canvas, img, l0w, l0h, orientation, rotate)
     const l0Path = await toTempFile(canvas, l0w, l0h, quality)
-    const l0Bytes = await exif.statSize(l0Path)
-    if (!l0Bytes) throw fail('EXIF_INVALID', 'l0 empty')
+    const l0Pre = await exif.statSize(l0Path)
+    if (!l0Pre) throw fail('EXIF_INVALID', 'l0 empty')
 
     stage('L1')
     const l1Path = await passCrop(canvas, l0Path, LAYERS.L1.width, LAYERS.L1.height, quality)
-    const l1Bytes = await exif.statSize(l1Path)
+    const l1Pre = await exif.statSize(l1Path)
 
     stage('L2')
     const l2Path = await passCrop(canvas, l0Path, LAYERS.L2.width, LAYERS.L2.height, quality)
-    const l2Bytes = await exif.statSize(l2Path)
+    const l2Pre = await exif.statSize(l2Path)
+
+    // 字节级剥离编码器写回的 APP1（iOS canvas 必留），三层都要剥。
+    // 必须在 hash 前完成：content_sha256 必须对「出端字节」计算。
+    stage('strip')
+    await exif.stripApp1(l0Path)
+    await exif.stripApp1(l1Path)
+    await exif.stripApp1(l2Path)
+
+    // 剥离只删字节，不会变大；stat 失败（返回 0）时保留剥离前大小，不误判空文件
+    const l0Bytes = await exif.statSize(l0Path) || l0Pre
+    const l1Bytes = await exif.statSize(l1Path) || l1Pre
+    const l2Bytes = await exif.statSize(l2Path) || l2Pre
 
     const totalBytes = l0Bytes + l1Bytes + l2Bytes
     result = {
@@ -280,8 +294,8 @@ async function transcode(file, canvas, onStage) {
   const contentSha256 = sha256Hex(l0Buf)
 
   /*
-   * 合规断言：canvas 重编码产出的 JPEG 不应再含 APP1/Exif 段。
-   * 正常情况下恒为 true；一旦为 false 说明剥离失效（换了编码器或平台行为变更），
+   * 合规断言：经「canvas 重编码 + stripApp1 字节剥离」后，L0 不应再含任何 APP1/Exif。
+   * 正常情况下恒为 true；一旦为 false 说明剥离失效（编码器行为变更或 stripApp1 失败），
    * 属于必须立刻上报的问题，因此这里打 error 级日志。
    * 不阻断上传 —— 元数据问题不该让用户传不了照片，但必须留痕可追。
    */
