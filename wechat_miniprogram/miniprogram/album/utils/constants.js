@@ -80,7 +80,7 @@ function getApiBase() {
  * 现在的做法：进来先并发探 `/healthz`（后端健康检查，无需鉴权），谁通用谁。
  * 换网络后 Mac 的 IP 变了，只要往这里加一条，或继续用覆盖键强制指定。
  */
-const DEV_LAN_CANDIDATES = ['http://192.168.1.17:8000']
+const DEV_LAN_CANDIDATES = ['http://192.168.1.29:8000', 'http://192.168.1.17:8000']
 
 /** 探测超时。900ms 够局域网往返，又不至于让首屏白等 */
 const PROBE_MS = 900
