@@ -276,3 +276,133 @@
   width: 10px;
   height: 10px;
 }
+
+/* A01 构图模式：完整适配默认，填满才启用主体保护 */
+.compose-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 24rpx;
+  padding: 20rpx 24rpx;
+  background-color: var(--bg-card);
+  border-radius: 16rpx;
+}
+.compose-label { font-size: 28rpx; color: var(--text-secondary); }
+.compose-opts { display: flex; gap: 12rpx; }
+.compose-opt {
+  padding: 12rpx 20rpx;
+  border-radius: 12rpx;
+  font-size: 26rpx;
+  color: var(--text-secondary);
+  background-color: var(--bg-grouped);
+}
+.compose-opt.is-active {
+  color: var(--accent);
+  background-color: var(--accent-soft);
+  font-weight: 600;
+}
+
+.crop-action {
+  padding: 8rpx 0 8rpx 16rpx;
+  font-size: 24rpx;
+  line-height: 34rpx;
+}
+
+/* ================= 手动裁切 ================= */
+.crop-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 1000;
+  background-color: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32rpx;
+}
+.crop-dialog {
+  width: 100%;
+  max-width: 560px;
+  padding: 28rpx;
+  border-radius: 28rpx;
+  background-color: var(--bg-card);
+}
+.crop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24rpx;
+}
+.crop-title {
+  font-size: 34rpx;
+  line-height: 48rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.crop-close {
+  padding: 8rpx 0 8rpx 24rpx;
+  font-size: 28rpx;
+  color: var(--text-secondary);
+}
+.crop-frame {
+  position: relative;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 12rpx;
+  background-color: var(--bg-grouped);
+  touch-action: none;
+}
+.crop-image {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.crop-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 4rpx solid #FFFFFF;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.48);
+}
+.crop-handle {
+  position: absolute;
+  right: -18rpx;
+  bottom: -18rpx;
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: 50%;
+  background-color: #FFFFFF;
+  border: 6rpx solid var(--accent);
+}
+.crop-tip {
+  display: block;
+  margin-top: 24rpx;
+  font-size: 24rpx;
+  line-height: 36rpx;
+  color: var(--text-secondary);
+  text-align: center;
+}
+.crop-actions {
+  display: flex;
+  gap: 20rpx;
+  margin-top: 28rpx;
+}
+.crop-btn {
+  flex: 1;
+  height: 88rpx;
+  border-radius: 16rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28rpx;
+  font-weight: 500;
+}
+.crop-btn-secondary {
+  color: var(--accent);
+  background-color: var(--accent-soft);
+}
+.crop-btn-primary {
+  color: var(--btn-primary-text);
+  background-color: var(--btn-primary-bg);
+}

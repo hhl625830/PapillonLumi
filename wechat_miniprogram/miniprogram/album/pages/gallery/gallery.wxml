@@ -6,6 +6,15 @@
 -->
 <view class="page">
 
+  <!-- A03 六个固定规则视图：规则只在云端，用户零配置 -->
+  <scroll-view class="album-scroll" scroll-x>
+    <view class="album-bar">
+      <view class="album-chip {{activeTemplate === '' ? 'is-active' : ''}}" data-id="" bindtap="switchTemplate">全部</view>
+      <view wx:for="{{templates}}" wx:key="template_id" class="album-chip {{activeTemplate === item.template_id ? 'is-active' : ''}}" data-id="{{item.template_id}}" bindtap="switchTemplate">{{item.name}}</view>
+    </view>
+  </scroll-view>
+  <view wx:if="{{items.length > 0}}" class="dup-entry" bindtap="openDuplicates">检查重复照片</view>
+
   <!-- ============ 加载中：骨架 ============ -->
   <block wx:if="{{scene === 'loading'}}">
     <view class="grid">

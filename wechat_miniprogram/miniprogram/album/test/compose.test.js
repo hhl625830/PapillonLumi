@@ -1,0 +1,75 @@
+/**
+ * compose.test.js — A01 构图 / A06 dHash 纯函数门禁。
+ * 只 require 纯函数，不起小程序、不连真机。
+ */
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { planComposition, subjectFromGray } = require('../utils/compose')
+const { dhash64FromGray } = require('../utils/dhash')
+
+test('contain：完整适配、零裁切、中性留边', () => {
+  const p = planComposition(4000, 3000, 800, 480)
+  assert.equal(p.mode, 'contain')
+  assert.equal(p.usedSubject, false)
+  assert.deepEqual([p.sx, p.sy, p.sw, p.sh], [0, 0, 4000, 3000])
+  assert.ok(Math.abs(p.dw - 640) < 1e-6)
+  assert.ok(Math.abs(p.dh - 480) < 1e-6)
+  assert.ok(Math.abs(p.dx - 80) < 1e-6)
+  assert.ok(Math.abs(p.dy) < 1e-6)
+})
+
+test('fill：有显著区时以主体为中心；无显著区必须回退 contain', () => {
+  const withSubject = planComposition(1000, 1000, 800, 480, { mode: 'fill', subject: { x: 100, y: 100, w: 200, h: 200 } })
+  assert.equal(withSubject.mode, 'fill-subject')
+  assert.equal(withSubject.usedSubject, true)
+  assert.equal(withSubject.dw, 800)
+  assert.equal(withSubject.dh, 480)
+  const fallback = planComposition(1000, 1000, 800, 480, { mode: 'fill' })
+  assert.equal(fallback.mode, 'contain')
+  assert.equal(fallback.usedSubject, false)
+})
+
+test('manual：手动裁切框优先，越界自动夹紧', () => {
+  const p = planComposition(1000, 800, 800, 480, { mode: 'manual', manualCrop: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 } })
+  assert.equal(p.mode, 'manual')
+  assert.equal(p.sx, 100)
+  assert.equal(p.sy, 80)
+  assert.ok(Math.abs(p.sw / p.sh - 800 / 480) < 1e-6, '手动框必须规整到目标比例，不能拉伸')
+  const clamped = planComposition(1000, 800, 800, 480, { mode: 'manual', manualCrop: { x: 0.9, y: 0.9, w: 0.9, h: 0.9 } })
+  assert.ok(clamped.sx >= 0 && clamped.sy >= 0)
+  assert.ok(clamped.sx + clamped.sw <= 1000.01)
+  assert.ok(clamped.sy + clamped.sh <= 800.01)
+})
+
+test('非法尺寸直接抛 EXIF_INVALID，不静默产空图', () => {
+  assert.throws(() => planComposition(0, 100, 800, 480), { code: 'EXIF_INVALID' })
+  assert.throws(() => planComposition(100, 100, 0, 480), { code: 'EXIF_INVALID' })
+})
+
+test('subjectFromGray：空/低对比返回 null，明显边缘返回区域', () => {
+  assert.equal(subjectFromGray(null, 9, 8), null)
+  const flat = new Uint8ClampedArray(32 * 32).fill(128)
+  assert.equal(subjectFromGray(flat, 32, 32), null)
+  const gray = new Uint8ClampedArray(32 * 32).fill(20)
+  for (let y = 8; y < 24; y += 1) for (let x = 8; x < 24; x += 1) gray[y * 32 + x] = 240
+  const s = subjectFromGray(gray, 32, 32)
+  assert.ok(s)
+  assert.ok(s.x >= 0 && s.y >= 0 && s.w > 0 && s.h > 0)
+  assert.ok(s.confidence >= 0 && s.confidence <= 1)
+})
+
+test('dhash64FromGray：全黑/全白/渐变确定，输出 16 位 hex', () => {
+  const black = new Uint8ClampedArray(9 * 8).fill(0)
+  const white = new Uint8ClampedArray(9 * 8).fill(255)
+  assert.equal(dhash64FromGray(black, 9, 8), '0000000000000000')
+  assert.equal(dhash64FromGray(white, 9, 8), '0000000000000000')
+  const grad = new Uint8ClampedArray(9 * 8)
+  for (let y = 0; y < 8; y += 1) for (let x = 0; x < 9; x += 1) grad[y * 9 + x] = (8 - x) * 28
+  assert.equal(dhash64FromGray(grad, 9, 8), 'ffffffffffffffff')
+  assert.match(dhash64FromGray(grad, 9, 8), /^[0-9a-f]{16}$/)
+})
+
+test('dhash64FromGray：非法输入抛错，不静默返回假哈希', () => {
+  assert.throws(() => dhash64FromGray(null, 9, 8), { code: 'EXIF_INVALID' })
+  assert.throws(() => dhash64FromGray(new Uint8ClampedArray(2), 9, 8), { code: 'EXIF_INVALID' })
+})

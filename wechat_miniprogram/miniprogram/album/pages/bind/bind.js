@@ -1,10 +1,11 @@
 /**
- * bind.js — 连接相框（BLE 一站式优先 / 配对码降级）
+ * bind.js — 连接相框（扫码一次配网优先 / BLE 一站式 / 配对码降级）
  *
- * 主路径：靠近 → 选相框 →（选 Wi-Fi）→ 等 STATUS 推进 → 出码写给设备 → 云端确认。
- * 降级路：任何一环失败（蓝牙 / 隐私 / 定位 / 超时）底部都能切到「改用配对码」，
- *         走原来的「小程序出码、相框触屏输码」流程 —— 国产 ROM 关掉定位就扫不到 BLE，
- *         没有这条路用户会卡死在第一屏。
+ * 主路径：扫设备二维码 → 填家庭 Wi-Fi → 云端换一次性码 → 连设备热点 →
+ *         本地 /provision 一次下发 → 连回家庭 Wi-Fi → 云端确认。
+ * BLE 路：靠近 → 选相框 →（选 Wi-Fi）→ 等 STATUS 推进 → 出码写给设备 → 云端确认。
+ * 降级路：任何一环失败（扫码 / 蓝牙 / 隐私 / 定位 / 超时）都能切到「改用配对码」，
+ *         走原来的「小程序出码、相框触屏输码」流程。
  *
  * 三条必须守住的点：
  *   1. 归属只由服务端判。小程序只 POST claim-code 出码、GET households/me 轮询确认；
@@ -25,6 +26,8 @@ const {
 } = require('../../../utils/wifi-cred')
 const ble = require('../../utils/ble')
 const command = require('../../utils/command')
+const provisionQr = require('../../utils/provision-qr')
+const provision = require('../../utils/provision')
 const { ALBUM_STAGE, ALBUM_CODE } = require('../../../utils/ble-protocol')
 
 /** 轮询确认绑定的间隔：相框提交后 1~2s 内落库，3s 足够快又不至于打爆接口 */
@@ -78,6 +81,12 @@ Page({
     wifiPskTruncated: false,
     /** 由 canSubmitWifi 驱动，视图不得自造长度规则 */
     canSubmit: false,
+    /** A08 扫码主路径；BLE 路径恒为 false */
+    scanMode: false,
+    qrBusy: false,
+    qrSn: '',
+    qrApSsid: '',
+    scanError: '',
 
     /** pairing 阶段进度 */
     stepText: '',
@@ -116,6 +125,9 @@ Page({
   _bindSn: '',
   /** 开始绑定前家里已有的 device_id 列表；没有 SN 时靠「新增一台」认设备 */
   _baselineIds: null,
+  /** 扫码异步链令牌：页面重进或切路径后，旧回调不得继续改 UI */
+  _bindRunId: 0,
+  _apConnected: false,
 
   /* ------------------------------------------------------------ 生命周期 */
 
@@ -132,8 +144,13 @@ Page({
       this.startTimers()
     } else if (scene === 'scan' || scene === 'connecting' || scene === 'wifi' || scene === 'pairing') {
       // onHide 已把 BLE 会话整个撤掉；回来必须重新走手势入口，不能对着死连接继续操作
+      this._bindRunId += 1
       this.cleanupBle()
-      this.setData({ scene: 'entry', devices: [], scanning: false, scanHint: '' })
+      this.cleanupQrWifi()
+      this.setData({
+        scene: 'entry', devices: [], scanning: false, scanHint: '',
+        scanMode: false, qrSn: '', qrApSsid: '', scanError: ''
+      })
     }
   },
 
@@ -146,9 +163,17 @@ Page({
 
   onUnload() {
     this._leaving = true
+    this._bindRunId += 1
     this.stopScan()
     this.stopTimers()
     this.cleanupBle()
+    this.cleanupQrWifi()
+  },
+
+  /** 断开设备热点；只做连接清理，不决定用户接下来回到哪个页面。 */
+  cleanupQrWifi() {
+    this._apConnected = false
+    provision.disconnectWifi()
   },
 
   /** 撤 STATUS 订阅 + 断 BLE；幂等，可在任意失败分支重复调用 */
@@ -183,12 +208,81 @@ Page({
     )
   },
 
+  /** A08 入口：扫码也必须在用户 tap 的同步调用栈里完成隐私授权。 */
+  startQrScan() {
+    return ensureAuthorized().then(
+      () => this.beginQrScan(),
+      (err) => {
+        if (this._leaving) return
+        const hint = friendlyError(err, 'camera')
+        this.useCodeInstead(hint === '操作失败，请重试' ? '未同意隐私授权，已切换到配对码方式' : hint)
+      }
+    )
+  },
+
+  async beginQrScan() {
+    if (this._leaving || this.data.qrBusy) return
+    const runId = ++this._bindRunId
+    this.stopTimers()
+    this.cleanupBle()
+    this._session = null
+    this._bindSn = ''
+    this._baselineIds = null
+    this._bound = false
+    this._pairing = false
+    this.setData({ qrBusy: true, scanError: '', codeHint: '' })
+
+    try {
+      const res = await new Promise((resolve, reject) => {
+        wx.scanCode({
+          scanType: ['qrCode'],
+          success: resolve,
+          fail: (err) => {
+            const msg = (err && err.errMsg) || ''
+            if (/cancel/i.test(msg)) {
+              resolve(null)
+              return
+            }
+            reject(err)
+          }
+        })
+      })
+      if (this._leaving || runId !== this._bindRunId) return
+      if (!res || !res.result) return
+      const payload = provisionQr.decode(res.result.trim())
+      this._bindSn = payload.sn
+      this.setData({
+        qrBusy: false,
+        scanMode: true,
+        qrSn: payload.sn,
+        qrApSsid: payload.ap_ssid,
+        scene: 'wifi',
+        ssid: '',
+        psk: '',
+        pskVisible: false,
+        wifiSsidTruncated: false,
+        wifiPskTruncated: false,
+        canSubmit: false,
+        scanError: ''
+      })
+      this.fillCurrentWifi()
+    } catch (err) {
+      if (this._leaving || runId !== this._bindRunId) return
+      console.error('[bind] 扫码失败', err)
+      this.setData({ qrBusy: false })
+      this.useCodeInstead('二维码无法识别，请确认扫的是相框屏幕上的配网码')
+    }
+  },
+
   async beginScan() {
     if (this._leaving) return
+    this._bindRunId += 1
     this.cleanupBle()
+    this.cleanupQrWifi()
     // 新的一轮连接：上一台的 SN 与基线一律作废，否则会拿旧身份去确认新相框
     this._bindSn = ''
     this._baselineIds = null
+    this.setData({ scanMode: false, qrSn: '', qrApSsid: '', scanError: '' })
     this._session = ble.createSession()
     this.startScan()
   },
@@ -422,10 +516,14 @@ Page({
   async submitWifi() {
     const ssid = (this.data.ssid || '').trim()
     const psk = this.data.psk || ''
-    if (!canSubmitWifi(ssid, psk) || !this._session || this._leaving) {
+    if (!canSubmitWifi(ssid, psk) || this._leaving) {
       wx.showToast({ title: '请填写 Wi-Fi 名称和密码（至少 8 位）', icon: 'none' })
       return
     }
+    if (this.data.scanMode) {
+      return this.submitWifiScan(ssid, psk)
+    }
+    if (!this._session) return
     const session = this._session
 
     this.setData({ wifiBusy: true, scene: 'pairing', stepIndex: 0, stepText: '正在发送 Wi‑Fi 信息…' })
@@ -448,6 +546,80 @@ Page({
       if (this._leaving) return
       this.setData({ wifiBusy: false })
       this.fail(friendlyError(err, 'bluetooth'), true)
+    }
+  },
+
+  /**
+   * A08 扫码主路径。关键顺序不可换：
+   * 1) 手机还在家庭网络时先换一次性码；
+   * 2) 再切到设备热点，本地 POST /provision；
+   * 3) 最后连回家庭 Wi-Fi，云端轮询才是有效判据。
+   */
+  async submitWifiScan(ssid, psk) {
+    if (this.data.wifiBusy || !this.data.qrApSsid) return
+    const runId = ++this._bindRunId
+    this._bound = false
+    this.setData({
+      wifiBusy: true,
+      scene: 'pairing',
+      stepIndex: 0,
+      stepText: '正在获取一次性配对码…',
+      scanError: ''
+    })
+
+    try {
+      // 必须在家用网络里完成：claim-code 是 SessionGuard 接口，设备热点没有出网路由。
+      const claim = await post(API.deviceClaimCode, {})
+      if (this._leaving || runId !== this._bindRunId) return
+      const claimCode = (claim && claim.code) || ''
+      if (!/^\d{6}$/.test(claimCode)) {
+        throw Object.assign(new Error('配对码格式异常'), { code: 'BAD_CODE' })
+      }
+
+      this.setData({ stepIndex: 1, stepText: '正在连接相框热点…' })
+      await provision.connectWifi(this.data.qrApSsid, '')
+      if (this._leaving || runId !== this._bindRunId) return
+      this._apConnected = true
+
+      this.setData({ stepIndex: 2, stepText: '正在把 Wi‑Fi 和配对信息送给相框…' })
+      const body = provision.encodeProvisionBody(ssid, psk, claimCode)
+      await provision.postProvision(body)
+      if (this._leaving || runId !== this._bindRunId) return
+
+      this.setData({ stepIndex: 3, stepText: '信息已送达，正在连回家里 Wi‑Fi…' })
+      await provision.disconnectWifi()
+      this._apConnected = false
+      try {
+        await provision.connectWifi(ssid, psk)
+      } catch (wifiErr) {
+        // 设备侧已经接受凭据；手机连回失败不等于绑定失败。保留轮询，网络恢复后继续确认。
+        console.warn('[bind] 手机连回家庭 Wi-Fi 失败，继续等待云端确认', wifiErr)
+        this.setData({ stepText: '相框已收到配网信息，请把手机连回家里 Wi‑Fi' })
+      }
+      if (this._leaving || runId !== this._bindRunId) return
+      this.awaitBound()
+    } catch (err) {
+      if (this._leaving || runId !== this._bindRunId) return
+      console.error('[bind] 扫码配网失败', err)
+      // 已连设备热点时先撤掉；否则下一步连云端换码会一直超时。
+      if (this._apConnected) {
+        await provision.disconnectWifi()
+        this._apConnected = false
+        try {
+          await provision.connectWifi(ssid, psk)
+        } catch (restoreErr) {
+          console.warn('[bind] 无法自动连回家庭 Wi-Fi', restoreErr)
+        }
+      }
+      if (this._leaving || runId !== this._bindRunId) return
+      const text = err && err.code === 'PROVISION_REJECTED'
+        ? '相框没有接受信息，请检查 Wi-Fi 名称和密码后重试'
+        : friendlyError(err, 'bluetooth')
+      this.setData({
+        scene: 'wifi',
+        wifiBusy: false,
+        scanError: text === '操作失败，请重试' ? '发送失败，已保留 Wi-Fi 信息，请重试' : text
+      })
     }
   },
 
@@ -652,9 +824,11 @@ Page({
 
   fail(text, canRetry) {
     if (this._leaving) return
+    this._bindRunId += 1
     this.stopScan()
     this.stopTimers()
     this.cleanupBle()
+    this.cleanupQrWifi()
     this.setData({
       scene: 'error',
       errorText: text,
@@ -667,21 +841,44 @@ Page({
   retry() {
     this.stopTimers()
     this.cleanupBle()
+    this.cleanupQrWifi()
     this._session = null
     this._bound = false
     this._pairing = false
+    if (this.data.scanMode) {
+      // 重新扫码必须留在 tap 调用栈里完成隐私授权
+      this.startQrScan()
+      return
+    }
     // startBle 在 tap 调用栈里同步做隐私授权
     this.startBle()
   },
 
   /* ------------------------------------------------------------ 降级 / 反向切换 */
 
-  useCodeInstead(hint) {
+  async useCodeInstead(hint) {
+    this._bindRunId += 1
     this.stopTimers()
     this.cleanupBle()
     this._session = null
     this._bound = false
     this._pairing = false
+    // 配对码要走云端出码；如果手机还在设备热点，先尽力连回家庭 Wi-Fi。
+    if (this._apConnected || this.data.scanMode) {
+      const ssid = (this.data.ssid || '').trim()
+      const psk = this.data.psk || ''
+      await provision.disconnectWifi()
+      this._apConnected = false
+      if (ssid && psk) {
+        try {
+          await provision.connectWifi(ssid, psk)
+        } catch (err) {
+          console.warn('[bind] 降级前连回家庭 Wi-Fi 失败', err)
+        }
+      }
+    }
+    if (this._leaving) return
+    this.setData({ scanMode: false, qrApSsid: '', scanError: '' })
     this.enterCodeScene(hint)
   },
 
@@ -713,12 +910,14 @@ Page({
    * 走 startBle() 是为了让「用蓝牙连接」这个 tap 也处在上报授权的手势里。
    */
   useBleInstead() {
+    this._bindRunId += 1
     this.stopTimers()
     this.cleanupBle()
+    this.cleanupQrWifi()
     this._session = null
     this._bound = false
     this._pairing = false
-    this.setData({ codeHint: '' })
+    this.setData({ codeHint: '', scanMode: false, qrSn: '', qrApSsid: '', scanError: '' })
     this.startBle()
   },
 

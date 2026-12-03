@@ -3,7 +3,7 @@
  *
  * 流水线：
  *   读方向 → 方向归一（只归一一次）→ L0(长边 ≤1024，保比例)
- *   → 从 L0 中心裁切出 L1(800×480) / L2(320×192)
+ *   → 从 L0 生成 L1(800×480) / L2(320×192)，默认完整适配，显式模式才裁切
  *   → 重编码即剥离 GPS / 设备标识 / 拍摄参数
  *   → 对归一后 L0 算 content_sha256
  *
@@ -23,6 +23,8 @@
 const { LAYERS, LIMITS, JPEG_QUALITY_LADDER } = require('./constants')
 const exif = require('./exif')
 const { sha256Hex } = require('./sha256')
+const { planComposition, estimateSubjectCanvas } = require('./compose')
+const { dhashFromCanvas } = require('./dhash')
 
 /** EXIF orientation → 旋转弧度 */
 const RAD = {
@@ -133,32 +135,74 @@ function drawOriented(canvas, img, w, h, orientation, rotate) {
 }
 
 /**
- * 从已归一化的图源中心裁切到 dw×dh（cover 语义，不拉伸、不留黑边）。
- * L1 / L2 都是 5:3，而手机照片多为 4:3，必然要裁掉一部分 —— 相框是 800×480，
- * 让画面填满比保留全部画面更重要；完整画面由 L0 承载，索引不受影响。
+ * A01 构图：默认完整适配（contain，中性留边、零裁切）；仅 fill 模式启用主体启发式，
+ * 估计失败/置信不足一律回退 contain。manual 模式使用归一化手动裁切框。
+ * L1 / L2 尺寸冻结，设备端仍零二次缩放。
  */
-async function passCrop(canvas, srcPath, dw, dh, quality) {
+/**
+ * 为手动裁切生成方向归一的本地预览。坐标与随后 transcode 的 L0 完全一致，
+ * 避免 EXIF 旋转后「屏幕上框这里、设备上裁那里」。预览不上传。
+ */
+async function createNormalizedPreview(canvas, srcPath, name) {
+  if (!canvas) throw fail('EXIF_INVALID', 'canvas not ready')
+  let info
+  try {
+    info = await getImageInfo(srcPath)
+  } catch (e) {
+    throw fail(isHeicExt(extOf(name)) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'image info failed')
+  }
+  let img
+  try {
+    img = await loadImage(canvas, srcPath)
+  } catch (e) {
+    throw fail(isHeicExt(extOf(name)) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'decode failed')
+  }
+  const orientation = info.orientation || 'up'
+  const srcW = info.width
+  const srcH = info.height
+  if (!srcW || !srcH || !img.width || !img.height) throw fail('EXIF_INVALID', 'empty image')
+  const quarter = !!QUARTER[orientation]
+  const autoOriented = quarter && srcW !== srcH && img.width === srcH && img.height === srcW
+  let dispW
+  let dispH
+  let rotate
+  if (autoOriented) {
+    dispW = img.width
+    dispH = img.height
+    rotate = false
+  } else if (quarter) {
+    dispW = srcH
+    dispH = srcW
+    rotate = true
+  } else {
+    dispW = srcW
+    dispH = srcH
+    rotate = true
+  }
+  const scale = Math.min(1, LAYERS.L0.maxLongSide / Math.max(dispW, dispH))
+  const width = Math.max(1, Math.round(dispW * scale))
+  const height = Math.max(1, Math.round(dispH * scale))
+  drawOriented(canvas, img, width, height, orientation, rotate)
+  const path = await toTempFile(canvas, width, height, JPEG_QUALITY_LADDER[0])
+  return { path, width, height, orientation, autoOriented }
+}
+
+async function passCompose(canvas, srcPath, dw, dh, quality, options) {
   const img = await loadImage(canvas, srcPath)
   const iw = img.width
   const ih = img.height
   if (!iw || !ih) throw fail('EXIF_INVALID', 'empty image')
 
-  const ar = dw / dh
-  let sw = iw
-  let sh = iw / ar
-  if (sh > ih) {
-    sh = ih
-    sw = ih * ar
-  }
-  const sx = (iw - sw) / 2
-  const sy = (ih - sh) / 2
+  const opts = options || { mode: 'contain' }
+  const subject = opts.mode === 'fill' ? estimateSubjectCanvas(canvas, img) : null
+  const plan = planComposition(iw, ih, dw, dh, Object.assign({}, opts, { subject }))
 
   canvas.width = dw
   canvas.height = dh
   const ctx = canvas.getContext('2d')
-  ctx.fillStyle = '#FFFFFF'
+  ctx.fillStyle = plan.padColor
   ctx.fillRect(0, 0, dw, dh)
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh)
+  ctx.drawImage(img, plan.sx, plan.sy, plan.sw, plan.sh, plan.dx, plan.dy, plan.dw, plan.dh)
 
   return toTempFile(canvas, dw, dh, quality)
 }
@@ -169,9 +213,10 @@ async function passCrop(canvas, srcPath, dw, dh, quality) {
  * @param {Object} file    { path, size, name }
  * @param {Object} canvas  canvas 2d 节点（由页面通过 selectorQuery 取得）
  * @param {Function} [onStage] 阶段回调，参数为 'meta' | 'L0' | 'L1' | 'L2' | 'hash'
+ * @param {Object} [options] A01 构图：{ mode: 'contain'|'fill'|'manual', manualCrop:{x,y,w,h} }
  * @returns {Promise<Object>} 见文件末尾 return 结构
  */
-async function transcode(file, canvas, onStage) {
+async function transcode(file, canvas, onStage, options) {
   const stage = typeof onStage === 'function' ? onStage : () => {}
   if (!file || !file.path) throw fail('EXIF_INVALID', 'missing file path')
   if (!canvas) throw fail('EXIF_INVALID', 'canvas not ready')
@@ -251,12 +296,16 @@ async function transcode(file, canvas, onStage) {
     const l0Pre = await exif.statSize(l0Path)
     if (!l0Pre) throw fail('EXIF_INVALID', 'l0 empty')
 
+    // A06：对方向归一后的 L0 算 64bit dHash；随后 canvas 会被 passCompose 重绘。
+    const l0Img = await loadImage(canvas, l0Path)
+    const perceptualHash = dhashFromCanvas(canvas, l0Img)
+
     stage('L1')
-    const l1Path = await passCrop(canvas, l0Path, LAYERS.L1.width, LAYERS.L1.height, quality)
+    const l1Path = await passCompose(canvas, l0Path, LAYERS.L1.width, LAYERS.L1.height, quality, options)
     const l1Pre = await exif.statSize(l1Path)
 
     stage('L2')
-    const l2Path = await passCrop(canvas, l0Path, LAYERS.L2.width, LAYERS.L2.height, quality)
+    const l2Path = await passCompose(canvas, l0Path, LAYERS.L2.width, LAYERS.L2.height, quality, options)
     const l2Pre = await exif.statSize(l2Path)
 
     // 字节级剥离编码器写回的 APP1（iOS canvas 必留），三层都要剥。
@@ -324,6 +373,9 @@ async function transcode(file, canvas, onStage) {
   return {
     layers: result.layers,
     contentSha256,
+    /** A02/A06：归一后产物 MIME 与 L0 的 64bit dHash，由 uploader 透传 tickets */
+    mediaType: 'image/jpeg',
+    perceptualHash,
     capturedAt: meta.capturedAt,
     /** 原图是否带 GPS：仅用于留痕，产物已剥离 */
     sourceHadGps: meta.hasGps,
@@ -341,5 +393,6 @@ async function transcode(file, canvas, onStage) {
 }
 
 module.exports = {
-  transcode
+  transcode,
+  createNormalizedPreview
 }

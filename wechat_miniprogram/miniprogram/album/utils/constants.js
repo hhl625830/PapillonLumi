@@ -137,6 +137,13 @@ const API = {
   refresh: '/v1/auth/refresh',
   householdMe: '/v1/households/me',
   assets: '/v1/assets',
+  /** A03 六个固定规则视图；设备端只消费有序 asset_id，规则只在云端 */
+  albumTemplates: '/v1/albums/templates',
+  albumItems: (templateId) => `/v1/albums/${templateId}/items`,
+  /** A02 收藏状态唯一写入口 */
+  assetFavorite: (id) => `/v1/assets/${id}/favorite`,
+  /** A06 感知哈希候选组：只读候选，确认删除仍走 assetDelete */
+  duplicateCandidates: '/v1/assets/duplicate-candidates',
   /**
    * 软删一张照片。服务端同时作废所有指向它的未执行展示命令 ——
    * 否则相框上线后会先拉到那条命令、取图 404，白跑一趟还把屏刷成错误态。
@@ -209,7 +216,8 @@ const LIMITS = {
  *
  * L0：索引源。保原始比例，长边不超过 1024 且**不放大**（插值不增加信息，只增体积，
  *     还会让 content_sha256 依赖插值实现）。
- * L1：相框展示图。必须精确 800×480，设备端零二次缩放；比例 5:3，因此从 L0 **中心裁切**。
+ * L1：相框展示图。必须精确 800×480，设备端零二次缩放；默认完整适配留边，
+ *     用户显式选填满或手动裁切时才按 5:3 裁切。
  * L2：结果列表缩略图。比例同 L1，0.4 倍。
  *
  * 三档统一压成 JPEG，重编码本身就是剥离 GPS / 设备标识 / 拍摄参数的唯一可靠手段。

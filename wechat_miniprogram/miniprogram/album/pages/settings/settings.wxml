@@ -67,13 +67,17 @@
       </view>
     </view>
 
-    <!-- 破坏性操作单独成组：与普通设置拉开距离，避免误触 -->
+    <!-- 转赠与解除都会让相框回到未配对状态，单独成组避免误触 -->
     <view class="group">
+      <view class="row row-center" hover-class="row-hover" bindtap="onGift">
+        <text class="row-label">转赠相框</text>
+        <view class="chev"></view>
+      </view>
       <view class="row row-center row-last row-danger" hover-class="row-hover" bindtap="onUnbind">
         <text class="row-label">解除绑定</text>
       </view>
     </view>
-    <text class="group-hint">解除后相框回到未配对状态。屏幕上的照片会保留，但要重新输入配对码才能继续收照片。</text>
+    <text class="group-hint">转赠或解除后相框回到未配对状态。照片仍留在当前家庭，重新连接后才能继续收照片。</text>
 
     <view class="group">
       <view class="row row-last" hover-class="row-hover" bindtap="openPrivacy">

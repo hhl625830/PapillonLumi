@@ -12,17 +12,15 @@
  *     屏上那张会一直留到推下一张 —— 文案必须照实说，否则用户会以为屏也黑了。
  */
 const { API } = require('../../utils/constants')
-const { get, del } = require('../../utils/request')
+const { get, post, del } = require('../../utils/request')
 const { resolveAssetBadge, formatRelative } = require('../../utils/format')
 const command = require('../../utils/command')
 const store = require('../../utils/store')
+const { planDuplicateRemoval } = require('../../utils/duplicate')
 const { openPreview } = require('../../utils/preview-nav')
 
 /** 一页 30：3 列网格正好 10 行，超一屏再触发加载，不会空着一大片 */
 const PAGE_SIZE = 30
-
-/** 长按菜单项：破坏性动作放最后，且不用 itemColor（那是全局色，会把两项都染红） */
-const ACTIONS = ['设为相框当前照片', '从相册删除']
 
 Page({
   data: {
@@ -30,7 +28,10 @@ Page({
     scene: 'loading',
     items: [],
     noMore: false,
-    loadingMore: false
+    loadingMore: false,
+    /** A03 六个固定规则视图；空字符串 = 全部照片 */
+    templates: [],
+    activeTemplate: ''
   },
 
   _cursor: null,
@@ -41,6 +42,7 @@ Page({
   _pushing: false,
 
   onLoad() {
+    this.loadTemplates().catch(() => {})
     this.refresh()
   },
 
@@ -54,13 +56,26 @@ Page({
 
   /* ------------------------------------------------------------ 加载 */
 
+  async loadTemplates() {
+    const res = await get(API.albumTemplates)
+    this.setData({ templates: (res && res.items) || [] })
+  },
+
+  switchTemplate(e) {
+    const id = e.currentTarget.dataset.id || ''
+    if (id === this.data.activeTemplate) return
+    this._cursor = null
+    this.setData({ activeTemplate: id, items: [], scene: 'loading', noMore: false }, () => this.refresh())
+  },
+
   async refresh() {
     if (this._loading) return
     this._loading = true
     this.setData({ scene: this.data.items.length ? this.data.scene : 'loading' })
 
     try {
-      const res = await get(API.assets, { limit: PAGE_SIZE })
+      const path = this.data.activeTemplate ? API.albumItems(this.data.activeTemplate) : API.assets
+      const res = await get(path, { limit: PAGE_SIZE })
       const list = this.decorate((res && res.items) || [])
       this._cursor = (res && res.next_cursor) || null
       this.setData({
@@ -85,7 +100,8 @@ Page({
     this.setData({ loadingMore: true })
 
     try {
-      const res = await get(API.assets, { limit: PAGE_SIZE, cursor: this._cursor })
+      const path = this.data.activeTemplate ? API.albumItems(this.data.activeTemplate) : API.assets
+      const res = await get(path, { limit: PAGE_SIZE, cursor: this._cursor })
       const more = this.decorate((res && res.items) || [])
       this._cursor = (res && res.next_cursor) || null
       this.setData({
@@ -108,8 +124,9 @@ Page({
       const badge = resolveAssetBadge(item)
       return Object.assign({}, item, {
         badgeKey: badge.key,
-        badgeText: badge.text,
-        timeText: formatRelative(item.created_at)
+        // 规则相册 DTO 只有 capture_time/upload_time，没有索引状态；不伪造「索引中」
+        badgeText: this.data.activeTemplate ? '' : badge.text,
+        timeText: formatRelative(item.created_at || item.upload_time)
       })
     })
   },
@@ -155,13 +172,80 @@ Page({
     const item = this.data.items[index]
     if (!item) return
 
+    const actions = ['设为相框当前照片', item.favorite ? '取消收藏' : '收藏', '从相册删除']
     wx.showActionSheet({
-      itemList: ACTIONS,
+      itemList: actions,
       success: (res) => {
         if (res.tapIndex === 0) this.pushDisplay(item)
-        else if (res.tapIndex === 1) this.confirmDelete(item)
+        else if (res.tapIndex === 1) this.toggleFavorite(item)
+        else if (res.tapIndex === 2) this.confirmDelete(item)
       },
       fail: () => {}
+    })
+  },
+
+  async toggleFavorite(item) {
+    if (!item || !item.asset_id) return
+    const favorite = !item.favorite
+    try {
+      await post(API.assetFavorite(item.asset_id), { favorite })
+      const items = this.data.items.map((it) => (it.asset_id === item.asset_id ? Object.assign({}, it, { favorite }) : it))
+      this.setData({ items })
+      if (this.data.activeTemplate === 'favorite' && !favorite) this.dropItem(item.asset_id)
+    } catch (err) {
+      wx.showToast({ title: '收藏失败，请重试', icon: 'none' })
+    }
+  },
+
+  /** A06 候选组确认入口：只建议、不自动删；用户逐组确认后复用既有 DELETE */
+  async openDuplicates() {
+    try {
+      const res = await get(API.duplicateCandidates)
+      const groups = (res && res.groups) || []
+      if (!groups.length) {
+        wx.showToast({ title: '没有发现重复照片', icon: 'none' })
+        return
+      }
+      this.confirmDuplicateGroup(groups, 0)
+    } catch (err) {
+      wx.showToast({ title: '重复候选加载失败', icon: 'none' })
+    }
+  },
+
+  confirmDuplicateGroup(groups, index) {
+    const group = groups[index]
+    if (!group) return
+    // 后端 keep_advice 是完整排序，第一项才是最建议保留的一张；不能把整组都当保留集。
+    const ids = group.asset_ids || []
+    const plan = planDuplicateRemoval(group)
+    const remove = plan.remove
+    if (!remove.length) {
+      this.confirmDuplicateGroup(groups, index + 1)
+      return
+    }
+    wx.showModal({
+      title: '发现重复照片',
+      content: `这 ${ids.length} 张可能重复。建议保留 1 张，删除其余 ${remove.length} 张？`,
+      confirmText: '删除其余',
+      confirmColor: '#D70015',
+      success: async (res) => {
+        if (!res.confirm) return
+        let failed = 0
+        for (const id of remove) {
+          try {
+            await del(API.assetDelete(id))
+          } catch (err) {
+            failed += 1
+          }
+        }
+        if (failed < remove.length) store.markAssetsChanged()
+        wx.showToast({
+          title: failed ? `已删除 ${remove.length - failed} 张，${failed} 张失败` : '已删除重复照片',
+          icon: 'none'
+        })
+        this.refresh()
+        this.confirmDuplicateGroup(groups, index + 1)
+      }
     })
   },
 

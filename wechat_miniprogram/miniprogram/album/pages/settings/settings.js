@@ -93,12 +93,26 @@ Page({
       confirmText: '解除',
       confirmColor: '#D70015',
       success: (res) => {
-        if (res.confirm) this.doUnbind()
+        if (res.confirm) this.doUnbind(false)
       }
     })
   },
 
-  async doUnbind() {
+  /** 转赠不是改归属：先从当前家庭解除，再由新用户扫码/蓝牙重新绑定。 */
+  onGift() {
+    if (this._unbinding) return
+    wx.showModal({
+      title: '转赠相框',
+      content: `转赠后「${this.data.deviceName}」会回到未配对状态。照片仍留在当前家庭，新用户需要重新连接这台相框。`,
+      confirmText: '继续转赠',
+      confirmColor: '#D70015',
+      success: (res) => {
+        if (res.confirm) this.doUnbind(true)
+      }
+    })
+  },
+
+  async doUnbind(gift) {
     if (this._unbinding || !this.data.deviceId) return
     this._unbinding = true
     wx.showLoading({ title: '正在解除', mask: true })
@@ -108,11 +122,14 @@ Page({
       // 模块级设备摘要缓存 5min，不清掉会在 5min 内重绑新相框时把命令发给旧 device_id
       command.resetCache()
       wx.hideLoading()
-      wx.showToast({ title: '已解除绑定', icon: 'none', duration: 1500 })
+      wx.showToast({ title: gift ? '已转赠' : '已解除绑定', icon: 'none', duration: 1500 })
       // 用 reLaunch 而不是 navigateBack：首页 onShow 有 30s 刷新节流，
       // 退回去很可能还显示着「在线」的旧卡片，用户会以为解绑失败。
+      // 转赠直接进连接页，让接收人可以在当前手机上完成重新绑定。
       // eslint-disable-next-line no-undef
-      this._relaunchTimer = setTimeout(() => wx.reLaunch({ url: '/album/pages/home/home' }), 600)
+      this._relaunchTimer = setTimeout(() => wx.reLaunch({
+        url: gift ? '/album/pages/bind/bind' : '/album/pages/home/home'
+      }), 600)
     } catch (err) {
       wx.hideLoading()
       console.error('[settings] 解绑失败', err)

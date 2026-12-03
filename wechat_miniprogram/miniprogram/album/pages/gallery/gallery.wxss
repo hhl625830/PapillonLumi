@@ -144,3 +144,24 @@
 .bottom-gap {
   height: 48rpx;
 }
+
+/* A03 规则视图 / A06 候选入口 */
+.album-scroll { white-space: nowrap; margin-bottom: 16rpx; }
+.album-bar { display: flex; gap: 12rpx; padding: 8rpx 32rpx; }
+.album-chip {
+  display: inline-block;
+  padding: 14rpx 24rpx;
+  border-radius: 999rpx;
+  font-size: 26rpx;
+  color: var(--text-secondary);
+  background-color: var(--bg-grouped);
+}
+.album-chip.is-active { color: var(--accent); background-color: var(--accent-soft); font-weight: 600; }
+.dup-entry {
+  margin: 0 32rpx 24rpx;
+  padding: 20rpx 24rpx;
+  border-radius: var(--radius-s);
+  font-size: 28rpx;
+  color: var(--accent);
+  background-color: var(--accent-soft);
+}
