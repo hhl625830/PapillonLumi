@@ -164,6 +164,26 @@ test('H7 后端回了 200 但不是 JSON（地址指向别的应用）：必须�
   assert.match(p.data.errHint, /无法识别|不是相册后端/, '要给出可执行的排查方向，实际：' + p.data.errHint)
 })
 
+test('H12 4xx 与 5xx 的健康检查失败必须是两条不同正文（排查动作不同）', async () => {
+  /* 主理人口径：4xx → 端口被占/地址填错；5xx → 后端起来了但自己坏了。
+   * 合成一句就会把用户送去错的方向（查端口 vs 看日志）。 */
+  requestImpl = (opts) => opts.success({ statusCode: 503, data: { ok: false } })
+  const p5xx = fresh()
+  await quiet(() => p5xx.load(true))
+
+  requestImpl = (opts) => opts.success({ statusCode: 404 })
+  const p4xx = fresh()
+  await quiet(() => p4xx.load(true))
+
+  assert.equal(p5xx.data.scene, 'error')
+  assert.equal(p4xx.data.scene, 'error')
+  assert.notEqual(p4xx.data.errDesc, p5xx.data.errDesc, '两条正文不能一样')
+  assert.match(p4xx.data.errDesc, /占用|填错/, '4xx 要说端口占用/地址填错，实际：' + p4xx.data.errDesc)
+  assert.match(p5xx.data.errDesc, /健康检查|后端/, '5xx 要说健康检查没过，实际：' + p5xx.data.errDesc)
+  assert.ok(p4xx.data.errDesc.indexOf('确认已启动') < 0)
+  assert.ok(p5xx.data.errDesc.indexOf('确认已启动') < 0)
+})
+
 test('H8 applyData 黑盒：字符串 household → error，不得进 unbound/ready', () => {
   ;['<!doctype html>', 'plain text', 123, null, []].forEach((bad) => {
     const p = instance()
