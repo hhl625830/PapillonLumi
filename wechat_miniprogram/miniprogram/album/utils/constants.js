@@ -42,6 +42,9 @@ const ENV = detectEnv()
 /** 真机调试用的接口地址覆盖键（见 getApiBase） */
 const API_BASE_OVERRIDE_KEY = 'api_base_override'
 
+/** 追加局域网候选地址的存储键（见 readExtraCandidates） */
+const API_BASE_CANDIDATES_KEY = 'api_base_candidates'
+
 /**
  * 取接口根地址。**每次调用都重新解析**，不缓存 —— 真机调试改完覆盖地址不该重启才生效。
  *
@@ -78,9 +81,18 @@ function getApiBase() {
  * 在开发者工具里设的不会带过去 —— 真机第一次跑必然是「网络中断」。
  *
  * 现在的做法：进来先并发探 `/healthz`（后端健康检查，无需鉴权），谁通用谁。
- * 换网络后 Mac 的 IP 变了，只要往这里加一条，或继续用覆盖键强制指定。
+ *
+ * ⚠️ 这张表**必然会过期**：DHCP 换租约后 Mac 的 IP 一变，这里就成了整表死地址，
+ * 而症状和「后端根本没启动」完全一样（都是「网络中断」）。2026-12-03 就是这么坏的：
+ * 表里还是 .29 / .17，机器实际已经是 .10。所以：
+ *   1. 这里只放**最近一次确认可用**的地址（不确定时留空数组也能工作，靠回环 + 覆盖键）；
+ *   2. 首选不动源码的覆盖方式：
+ *        wx.setStorageSync('api_base_override', 'http://192.168.x.x:8000')   // 强制指定
+ *        wx.setStorageSync('api_base_candidates', ['http://192.168.x.x:8000']) // 追加候选
+ *   3. 全表探不通时不再假装「网络中断」，抛 BACKEND_UNREACHABLE 并列出试过的每个地址，
+ *      见 makeUnreachableError 与 home 页的提示。
  */
-const DEV_LAN_CANDIDATES = ['http://192.168.1.29:8000', 'http://192.168.1.17:8000']
+const DEV_LAN_CANDIDATES = ['http://192.168.1.10:8000']
 
 /** 探测超时。900ms 够局域网往返，又不至于让首屏白等 */
 const PROBE_MS = 900
@@ -89,45 +101,235 @@ const PROBE_MS = 900
 let s_resolved = ''
 let s_probing = null
 
+/**
+ * 规整成 `http://host:port[path]` 形式。不合法的返回 ''（视为没设）。
+ *
+ * 三处刻意的清洗：
+ *   · 去尾部斜杠 —— `base + '/healthz'` 拼出 `//healthz`，有些服务端会 404；
+ *   · 剥掉误填的 `/healthz` 后缀 —— 覆盖键最常见的填错就是整条健康检查 URL
+ *     复制进来。不剥的话探测会打到 `/healthz/healthz` 上拿 404，于是每次都被判
+ *     `BACKEND_UNHEALTHY`：错误倒是会报出来（不会静默），但报的是「后端异常」，
+ *     而真正的原因是「地址后缀填多了」——文案指向错的方向，等于白报；
+ *   · 协议归一成小写 —— `HTTP://h` 与 `http://h` 是同一个地址，不归一会让
+ *     覆盖键和候选表里的同一条被当成两条分别探测。
+ * 只剥 `/healthz` 这一种 path，不剥任意 path：反向代理把服务挂在 `/album` 子路径下
+ * 是合法部署，把 path 一律抹平会连正常配置一起弄坏。
+ *
+ * 实现上按「协议 / host / path」三段拆解，而不是对整串做 replace：后者会把主机名
+ * 恰好叫 healthz 的地址（`http://healthz`）误削成 `http:`。
+ */
+function normalizeBase(v) {
+  if (!v || typeof v !== 'string') return ''
+  /* 按「协议 + host + path」三段拆，而不是拿正则到处 replace：
+   * 直接对整个字符串剥 `/healthz` 会误伤主机名恰好叫 healthz 的地址
+   * （`http://healthz` 会被削成 `http:`），拆开写就不会。 */
+  const m = /^(https?):\/\/([^/?#]+)(\/.*)?$/i.exec(v.trim())
+  if (!m) return ''
+  const scheme = m[1].toLowerCase()
+  const host = m[2]
+  /* 没有 host 的地址必然连不上，唯一效果是往 tried 清单里塞噪声 */
+  if (!host || host.charAt(0) === ':') return ''
+  let path = (m[3] || '').replace(/\/+$/, '')
+  /* 剥掉误填的健康检查路径；其它 path 保留（反代挂子路径是合法部署），
+   * 保留也只会拼成 /album/healthz，不会出现双重 /healthz */
+  if (/^\/healthz$/i.test(path)) path = ''
+  return scheme + '://' + host + path
+}
+
+/**
+ * 读额外候选地址（仅开发版）。支持数组与逗号分隔字符串。
+ *
+ * 存在的理由：源码里的候选表必然会过期（DHCP 换租约），而改源码再重启开发者工具
+ * 是最慢的一条路。给一个存储入口，至少能不动代码把地址补上。
+ *
+ * 注意真机的存储和开发者工具是**两份**，所以在工具里设的对真机无效 ——
+ * 真机需要靠「真机调试」时在 Console 里设，或直接改源码候选表。
+ * 正式版一律不读：存储里一条遗留键就能把线上流量引到别处，这个口子不能开。
+ */
+function readExtraCandidates() {
+  if (ENV === 'prod') return []
+  try {
+    const raw = wx.getStorageSync(API_BASE_CANDIDATES_KEY)
+    const arr = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : []
+    return arr.map(normalizeBase).filter(Boolean)
+  } catch (e) {
+    return []
+  }
+}
+
+/**
+ * 拼出要探测的地址表（纯函数，便于离线测试）。
+ *
+ * 优先级：显式覆盖 > 存储追加的候选 > 源码候选表 > 本机回环。
+ * 去重保序 —— 排前面的代表用户意图更强，命中它就等于尊重用户的选择。
+ */
+function buildCandidateList(override, extra, seeds, loopback) {
+  const out = []
+  const push = (v) => {
+    const b = normalizeBase(v)
+    if (b && out.indexOf(b) < 0) out.push(b)
+  }
+  const groups = [override].concat(extra || [], seeds || [], [loopback])
+  groups.forEach(push)
+  return out
+}
+
+/**
+ * 探一个地址，并确认它**就是相册后端**。
+ *
+ * 判据 = HTTP 2xx **且** 响应体是对象 **且** `data.ok === true`
+ * （后端 /healthz 实测返回 `{"ok":true,"db":"pglite","storage":"local",...}`）。
+ *
+ * 为什么不能只看「有人应答」：端口被别的服务占着时，它可能对一切路径回 404，
+ * 也可能回 200 但内容是一张 HTML 页面。只凭状态码会把这类服务当成后端选中，
+ * 业务请求随后拿到一串看不懂的 404 —— 比「没找到后端」更难查，等于把这次的
+ * 修复意义打对折。宁可多一次 body 校验，也不要把诊断价值让出去。
+ *
+ * `reachable` 保留但**不参与选址**：它只用来区分「后端有响应但健康检查没过」
+ * 和「压根没人应答」这两种错误，对应的下一步动作完全不同。
+ */
 function probe(base) {
   return new Promise((resolve) => {
     wx.request({
       url: base + '/healthz',
       method: 'GET',
       timeout: PROBE_MS,
-      success: (res) => resolve(res.statusCode >= 200 && res.statusCode < 300),
-      fail: () => resolve(false)
+      success: (res) => {
+        const code = res && typeof res.statusCode === 'number' ? res.statusCode : 0
+        const body = res && res.data
+        /* 假服务回 HTML 时 data 是字符串；回 JSON 数组时也不是我们约定的形状 */
+        const isObject = !!body && typeof body === 'object' && !Array.isArray(body)
+        resolve({
+          base,
+          code,
+          reachable: code > 0,
+          healthy: code >= 200 && code < 300 && isObject && body.ok === true
+        })
+      },
+      fail: () => resolve({ base, code: 0, reachable: false, healthy: false })
     })
   })
+}
+
+/** 并发探测整张表。probeFn 可注入，测试用 */
+function probeAll(list, probeFn) {
+  const fn = typeof probeFn === 'function' ? probeFn : probe
+  return Promise.all((list || []).map(fn))
+}
+
+/**
+ * 从探测结果里挑一个可用地址（纯函数）。没有 healthy 的返回 ''。
+ *
+ * **只认 healthy**：非 healthy 的地址一律不当候选。理由是「有响应」远不等于
+ * 「是相册后端」—— 端口被别的服务占着时，把请求全打过去只会得到一串 404，
+ * 比明说「没找到后端」更难定位。多个 healthy 按候选顺序取第一个（覆盖键在前，
+ * 等于尊重用户的显式指定）。
+ */
+function pickResolvedBase(results) {
+  const rows = (results || []).filter((r) => r && r.base)
+  const healthy = rows.filter((r) => r.healthy)[0]
+  return healthy ? healthy.base : ''
+}
+
+/**
+ * 压根没人应答时的错误。
+ *
+ * 以前这种情况是返回 127.0.0.1 让请求自己失败，用户只看到「网络中断」——
+ * 「后端没启动」「Mac 的 IP 变了」「手机不在同一个 Wi-Fi」三种原因被压成一句，
+ * 排查只能靠猜。现在带上试过的地址清单，由页面给出可执行的下一步。
+ */
+function makeUnreachableError(tried) {
+  const list = (tried || []).slice()
+  const err = new Error('后端未响应，已尝试 ' + list.length + ' 个地址：' + list.join('、'))
+  err.code = 'BACKEND_UNREACHABLE'
+  err.statusCode = 0
+  err.tried = list
+  return err
+}
+
+/**
+ * 有人在应答、但健康检查没过时的错误。
+ *
+ * 与 BACKEND_UNREACHABLE 分开是刻意的：前者该去「启动后端」，后者该去「看后端
+ * 日志 / 查数据库」或者「查这个端口是不是被别的应用占了」—— 一个说自己没起，
+ * 一个说自己起坏了，混成一句就是把用户往错误方向送。
+ *
+ * `alien` 是其中回 4xx 的地址（端口被别的应用占用最典型的形态）。它只是**附加线索**，
+ * 主文案保持稳定，避免不同分支两句话把同一件事说成两件。
+ */
+function makeUnhealthyError(tried, reached, alien) {
+  const list = (tried || []).slice()
+  const reachedList = (reached || []).slice()
+  const alienList = (alien || []).slice()
+  const err = new Error(
+    '后端有响应但健康检查未通过：' +
+      (reachedList.length ? reachedList.join('、') : list.join('、')) +
+      (alienList.length ? '（' + alienList.join('、') + ' 疑似被其它服务占用）' : '')
+  )
+  err.code = 'BACKEND_UNHEALTHY'
+  err.statusCode = 0
+  err.tried = list
+  /** 有 HTTP 响应但不 healthy 的地址：页面据此提示查后端日志/端口占用 */
+  err.reached = reachedList
+  /** 其中回 4xx 的：更像是端口被别的应用占了，而不是后端自己坏 */
+  err.alien = alienList
+  return err
+}
+
+/**
+ * 作废本次冷启动选定的地址。
+ * 网络层连不上时调用：后端换端口重启、Mac 换了 IP 之后，下拉重试才能重新探测，
+ * 否则整个进程生命周期都钉在第一条死地址上。
+ */
+function resetResolvedBase() {
+  s_resolved = ''
 }
 
 /**
  * 取一个**真的连得上**的接口根地址。网络层一律用这个，不要用 getApiBase()。
  *
- * 优先级：正式版固定 prod > 本地覆盖键 > 探测命中的候选 > 127.0.0.1。
- * 结果在本次冷启动内缓存；全部探测失败时**不缓存**，下次请求会再试一轮。
+ * 优先级：正式版固定 prod > 覆盖键 / 候选表 / 回环 的探测命中。
+ * 命中结果在本次冷启动内缓存；**全部失败时不缓存、也不返回假地址**，直接 reject：
+ * 一个死地址被缓存到进程结束，用户下拉重试永远打在同一处，只能杀进程重进。
  */
 function resolveApiBase() {
   if (ENV === 'prod') return Promise.resolve(API_BASE.prod)
 
-  const override = readOverride()
-  if (override) return Promise.resolve(override)
-
   if (s_resolved) return Promise.resolve(s_resolved)
   if (s_probing) return s_probing
 
-  const list = DEV_LAN_CANDIDATES.concat([API_BASE.dev])
-  s_probing = Promise.all(list.map(probe)).then((oks) => {
-    s_probing = null
-    const hit = list.filter((_, i) => oks[i])[0]
-    if (hit) {
+  /* 覆盖键先规整再参与比较：`http://x:8000/healthz` 与 `http://x:8000` 是同一个地址，
+   * 不规整就会在它明明可用时打出「覆盖地址不可达，改用…」的假告警 —— 一句假话
+   * 足以把排查引到错方向，比不报还糟。 */
+  const override = normalizeBase(readOverride())
+  const list = buildCandidateList(override, readExtraCandidates(), DEV_LAN_CANDIDATES, API_BASE.dev)
+
+  s_probing = probeAll(list).then(
+    (results) => {
+      s_probing = null
+      const hit = pickResolvedBase(results)
+      if (!hit) {
+        /* 有人应答但都不 healthy → BACKEND_UNHEALTHY；全都没应答 → BACKEND_UNREACHABLE。
+         * 两者的排查方向不同，不能合成一个「没找到后端」。 */
+        const reached = results.filter((r) => r && r.reachable).map((r) => r.base)
+        const alien = results.filter((r) => r && r.code >= 400 && r.code < 500).map((r) => r.base)
+        throw reached.length ? makeUnhealthyError(list, reached, alien) : makeUnreachableError(list)
+      }
+      /* 覆盖地址不可达但别的地址通了：说明覆盖键是旧的。改用命中的那个，
+       * 只 warn 不拦 —— 用户要的是页面能用，不是被自己的旧配置钉死。 */
+      if (override && hit !== override) {
+        console.warn('[album] 覆盖地址 ' + override + ' 不可达，改用 ' + hit)
+      }
       s_resolved = hit
       console.log('[album] api base =', hit)
       return hit
+    },
+    (err) => {
+      // probeAll 理论上不会 reject；真 reject 也要清掉 in-flight 标记，否则永久卡住
+      s_probing = null
+      throw err
     }
-    // 全都不通：先按本机回环收尾，错误信息里会带上这个地址
-    return API_BASE.dev
-  })
+  )
   return s_probing
 }
 
@@ -262,8 +464,17 @@ module.exports = {
   API_BASE,
   getApiBase,
   resolveApiBase,
+  resetResolvedBase,
+  /* 纯函数 / 可注入版本，供离线单测使用（见 test/api-base.test.js） */
+  buildCandidateList,
+  pickResolvedBase,
+  probeAll,
+  makeUnreachableError,
+  makeUnhealthyError,
+  normalizeBase,
   DEV_LAN_CANDIDATES,
   API_BASE_OVERRIDE_KEY,
+  API_BASE_CANDIDATES_KEY,
   API,
   UPLOAD_ERROR_TEXT,
   UPLOAD_ERROR_RETRYABLE,

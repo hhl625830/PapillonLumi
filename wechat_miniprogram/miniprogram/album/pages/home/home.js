@@ -25,10 +25,33 @@ function describeError(err) {
   if (err.code === 'NETWORK') {
     return err.baseUrl ? '连不上 ' + err.baseUrl : '网络中断'
   }
+  /*
+   * 地址探测全灭：这不是「网络中断」，而是「没找到后端」。
+   * 把试过的地址全列出来，用户/开发者一眼就能判断是「后端没启动」还是「IP 变了」，
+   * 下一步动作也只有两个：启动后端，或改覆盖地址。
+   */
+  if (err.code === 'BACKEND_UNREACHABLE') {
+    const tried = err.tried || []
+    if (!tried.length) return '没找到后端服务'
+    return '没找到后端：' + tried.join(' / ') + ' 均无响应'
+  }
+  /*
+   * 有人在应答但健康检查没过。和「没找到后端」必须分开讲：这时候让用户去启动后端
+   * 是错的方向 —— 后端起了，坏的是它自己（或这个端口被别的应用占了）。
+   */
+  if (err.code === 'BACKEND_UNHEALTHY') {
+    const reached = err.reached || err.tried || []
+    return '后端有响应但健康检查未通过：' + reached.join(' / ')
+  }
   if (err.statusCode) {
     return String(err.statusCode) + (err.code ? ' ' + err.code : '')
   }
   return err.message || ''
+}
+
+/** 普通对象判定：null / 数组 / 字符串 / 数字 都不算（用来挡住 HTML 错误页与原始文本） */
+function isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v)
 }
 
 Page({
@@ -37,6 +60,8 @@ Page({
     scene: 'loading',
     /** 仅开发版的错误诊断（真实地址 / 错误码），正式版恒为空 */
     errHint: '',
+    /** 错误态正文。正式版恒为通用文案，开发版按原因区分 */
+    errDesc: '网络或服务异常，下拉可重试',
     deviceName: '',
     online: false,
     coverUrl: '',
@@ -84,9 +109,25 @@ Page({
       this.applyData(household, assets)
     } catch (err) {
       console.error('[home] 加载失败', err)
+      /* 正式版只给通用文案：用户没有「启动后端」这个选项，给可执行提示等于误导。
+       * 开发版才把「没找到后端」和「网络中断」分开讲。 */
+      const isDev = ENV !== 'prod'
+      const code = (err && err.code) || ''
+      const noBackend = isDev && code === 'BACKEND_UNREACHABLE'
+      const badBackend = isDev && code === 'BACKEND_UNHEALTHY'
+      /* 回 4xx 的多半是端口被别的应用占着，4xx-less 的多半是后端自己坏了 ——
+       * 两种排查动作不同（查端口占用 vs 看后端日志/数据库），正文就分开说。 */
+      const occupied = badBackend && (err.alien || []).length > 0
       this.setData({
         scene: 'error',
-        errHint: ENV === 'prod' ? '' : describeError(err)
+        errDesc: noBackend
+          ? '连不上后端服务，确认已启动'
+          : badBackend
+          ? occupied
+            ? '该端口被其它服务占用，或地址填错'
+            : '后端有响应，但健康检查未通过'
+          : '网络或服务异常，下拉可重试',
+        errHint: isDev ? describeError(err) : ''
       })
     } finally {
       this._loading = false
@@ -94,6 +135,27 @@ Page({
   },
 
   applyData(household, assets) {
+    /*
+     * 形状校验必须排在一切判断之前。
+     *
+     * 为什么会拿到非对象：`/v1/households/me` 回了 200，但对面根本不是相册后端 ——
+     * 端口被别的应用占着（catch-all 回一张 HTML 页面），或者中间有代理/网关的错误页。
+     * 此时 `household` 是字符串，`(household && household.devices) || []` 得到空数组，
+     * 界面就显示「还没有连接相框 / 去连接」——**把「地址错了」说成「你去配对设备」**。
+     * 用户按提示去配对，当然配不上，而且再也回不到真正的原因。
+     *
+     * 这里不抛异常：抛出去会被 load 的 catch 当成网络错误，错误分类又错一层。
+     * 直接在原地定成 error 态并返回。
+     */
+    if (!isPlainObject(household) || !isPlainObject(assets)) {
+      this.setData({
+        scene: 'error',
+        errDesc: '网络或服务异常，下拉可重试',
+        errHint: ENV !== 'prod' ? '后端返回了无法识别的数据，请确认地址指向相册后端' : ''
+      })
+      return
+    }
+
     /*
      * 把摘要写进 globalData —— utils/command.js 早就在读这个位置（「复用首页已拉到的缓存」），
      * 但从来没有人写，那个缓存一直是 null，等于每次下发命令都白打一次 /households/me。

@@ -6,7 +6,7 @@
  *   2. 写接口必须带 Idempotency-Key，重放返回首次结果
  *   3. token 过期自动续期，只重试一次
  */
-const { resolveApiBase } = require('./constants')
+const { resolveApiBase, resetResolvedBase } = require('./constants')
 const auth = require('./auth')
 
 const FORBIDDEN_KEYS = ['household_id', 'householdId']
@@ -47,7 +47,9 @@ function doRequest(options) {
   )
 
   /* 地址要先探测再发请求：真机上 127.0.0.1 是手机自己，直连必然失败。
-   * resolveApiBase() 只在本次冷启动的第一次请求上真正探测，之后走缓存。 */
+   * resolveApiBase() 只在本次冷启动的第一次请求上真正探测，之后走缓存。
+   * 全部地址都探不通时它会 reject（code=BACKEND_UNREACHABLE，带 tried 列表），
+   * 这里直接放行该错误 —— 它不是「网络中断」，而是「没找到后端」。 */
   return resolveApiBase().then((base) => new Promise((resolve, reject) => {
     wx.request({
       url: base + path,
@@ -70,6 +72,9 @@ function doRequest(options) {
         /* 把实际用的地址带出去：以前只有一句「网络中断」，分不清是后端没起、
          * IP 变了，还是手机不在同一网络 —— 三种原因的排查方向完全不同。 */
         e.baseUrl = base
+        /* 探测时通、真请求时不通：后端可能刚重启、或换了端口/IP。
+         * 作废缓存地址，下一次（下拉重试）重新探一轮，而不是钉在死地址上。 */
+        resetResolvedBase()
         if (s_hintedBase !== base) {
           s_hintedBase = base
           console.warn(

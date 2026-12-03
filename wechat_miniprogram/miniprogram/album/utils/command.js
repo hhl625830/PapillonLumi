@@ -146,6 +146,17 @@ const TOAST = {
   INVALID_ARGUMENT: '设置失败，请重试',
   AUTH: '登录已失效，请重新进入小程序',
   NETWORK: '网络中断，请重试',
+  /*
+   * 地址探测全灭：这不是「网络中断」。全候选都没人应答，切网重试毫无意义，
+   * 说成「网络中断」会把人送去反复开关 Wi-Fi —— 而那从来不是成因。
+   * 首页用的是同一套判据，两处文案必须一致，否则同一个故障两种说法。
+   */
+  BACKEND_UNREACHABLE: '没找到后端服务，确认已启动',
+  /*
+   * 有人在应答但健康检查没过（后端自己坏了，或该端口被别的应用占着）。
+   * 和上面分开：一个要「去启动」，一个要「去看后端日志 / 查端口占用」。
+   */
+  BACKEND_UNHEALTHY: '后端服务异常，请稍后再试',
   SERVER: '服务暂时不可用，请稍后再试',
   UNKNOWN: '设置失败，请重试'
 }
@@ -154,6 +165,8 @@ const TOAST = {
 const RETRYABLE = {
   RATE_LIMITED: true,
   NETWORK: true,
+  BACKEND_UNREACHABLE: true,
+  BACKEND_UNHEALTHY: true,
   SERVER: true,
   UNKNOWN: true
 }

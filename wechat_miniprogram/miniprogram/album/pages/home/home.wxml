@@ -31,7 +31,7 @@
   <block wx:elif="{{scene === 'error'}}">
     <view class="card center-block">
       <text class="block-title">加载失败</text>
-      <text class="block-desc">网络或服务异常，下拉可重试</text>
+      <text class="block-desc">{{errDesc}}</text>
       <!--
         开发期诊断：只在这种页面上多一行灰字，正式版 errHint 恒为空。
         「网络或服务异常」这一句把三种完全不同的原因混成了一种（后端没起 / 地址变了 /

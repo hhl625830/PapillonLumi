@@ -1,0 +1,254 @@
+/**
+ * home-error-state.test.js — 首页错误态真的能落到 WXML（QA 独立回归）
+ *
+ * 工程师改了 home.js 的 catch 分支和 home.wxml 的正文绑定，这两处分开看都对，
+ * 合起来却可能"数据设了但模板没接"。所以这里不读代码猜，而是**把真实 home.js
+ * 装进 Node 跑一遍**，抓 Page() 注册的对象，驱动 load()，再断言 data 里的字段；
+ * 同时对 WXML 做静态断言，确认 {{errDesc}} 真的被绑定。
+ *
+ * 覆盖：
+ *   · 开发版三种错误（全表不通 / 探测通但断网 / 业务 5xx）→ errDesc + errHint 分工
+ *   · 正式版（子进程，envVersion=release）→ 只有通用文案，errHint 恒空，请求不出 prod
+ */
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+
+/* ---- wx / Page / getApp 桩 ---- */
+let requestImpl = (opts) => opts.fail(new Error('offline'))
+let requestUrls = []
+
+global.wx = {
+  getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop' } }),
+  getStorageSync: () => '',
+  request: (opts) => {
+    requestUrls.push(opts.url)
+    requestImpl(opts)
+  },
+  showToast: () => {},
+  navigateTo: () => {},
+  stopPullDownRefresh: () => {}
+}
+global.getApp = () => ({ globalData: {} })
+
+let page = null
+global.Page = (obj) => {
+  page = obj
+}
+
+require('../pages/home/home')
+
+/** 把 Page 对象变成可驱动的最小页面实例 */
+function instance() {
+  const p = Object.assign({}, page, { data: Object.assign({}, page.data) })
+  p.setData = function (patch, cb) {
+    Object.assign(this.data, patch)
+    if (typeof cb === 'function') cb()
+  }
+  p._loading = false
+  p._lastLoadAt = 0
+  return p
+}
+
+function quiet(fn) {
+  const { log, warn, error } = console
+  console.log = () => {}
+  console.warn = () => {}
+  console.error = () => {}
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      console.log = log
+      console.warn = warn
+      console.error = error
+    })
+}
+
+const REAL = 'http://192.168.1.10:8000'
+/** 后端 /healthz 真实返回体；桩必须用它，否则「校验响应体」的实现会判不健康 */
+const HEALTHY_BODY = { ok: true, db: 'pglite' }
+
+/* 解析结果在进程内缓存，用例之间必须清掉，否则后一个用例会命中前一个的地址 */
+const { resetResolvedBase } = require('../utils/constants')
+
+function fresh() {
+  requestUrls = []
+  resetResolvedBase()
+  return instance()
+}
+
+test('H0 初始 data 就有非空 errDesc（模板不会先渲染成空白）', () => {
+  assert.equal(typeof page.data.errDesc, 'string')
+  assert.ok(page.data.errDesc.length > 0, 'errDesc 不能是空串')
+  assert.equal(page.data.errHint, '')
+})
+
+test('H1 开发版 + 全地址探不通：正文给出"确认已启动"，灰字列出试过的地址', async () => {
+  requestImpl = (opts) => opts.fail(new Error('offline'))
+  const p = fresh()
+
+  await quiet(() => p.load(true))
+
+  assert.equal(p.data.scene, 'error')
+  assert.equal(p.data.errDesc, '连不上后端服务，确认已启动')
+  assert.match(p.data.errHint, /没找到后端/)
+  assert.ok(p.data.errHint.indexOf(REAL) >= 0, '灰字必须含真实候选地址，实际：' + p.data.errHint)
+  assert.ok(p.data.errHint.indexOf('127.0.0.1:8000') >= 0, '回环兜底也要列出来')
+})
+
+test('H2 开发版 + 探测通但业务断网：正文回落通用文案，灰字给出实际使用的地址', async () => {
+  requestImpl = (opts) => {
+    if (opts.url === REAL + '/healthz') opts.success({ statusCode: 200, data: HEALTHY_BODY })
+    else if (/\/healthz$/.test(opts.url)) opts.fail(new Error('offline'))
+    else opts.fail(new Error('econnreset'))
+  }
+  const p = fresh()
+
+  await quiet(() => p.load(true))
+
+  assert.equal(p.data.scene, 'error')
+  assert.equal(p.data.errDesc, '网络或服务异常，下拉可重试', '这不是"没找到后端"，正文不该说去启动后端')
+  assert.equal(p.data.errHint, '连不上 ' + REAL)
+})
+
+test('H3 开发版 + 业务 5xx：正文通用，灰字带状态码与业务码', async () => {
+  requestImpl = (opts) => {
+    if (opts.url === REAL + '/healthz') opts.success({ statusCode: 200, data: HEALTHY_BODY })
+    else if (/\/healthz$/.test(opts.url)) opts.fail(new Error('offline'))
+    else opts.success({ statusCode: 500, data: { code: 'SERVER', message: 'db down' } })
+  }
+  const p = fresh()
+
+  await quiet(() => p.load(true))
+
+  assert.equal(p.data.scene, 'error')
+  assert.equal(p.data.errDesc, '网络或服务异常，下拉可重试')
+  assert.match(p.data.errHint, /500/)
+  assert.match(p.data.errHint, /SERVER/)
+})
+
+test('H6 开发版 + 有响应但不是相册后端：正文不能说「去启动后端」', async () => {
+  /* 4xx 假服务占着端口时，让用户「启动后端」是错的方向 —— 后端可能正跑在别的端口。
+   * 这里锁的是「文案方向必须与故障方向一致」这个业务要求，具体用哪个错误码由实现定。 */
+  requestImpl = (opts) => opts.success({ statusCode: 404, data: '<html>nope</html>' })
+  const p = fresh()
+
+  await quiet(() => p.load(true))
+
+  assert.equal(p.data.scene, 'error')
+  assert.ok(p.data.errDesc.length > 0, '正文不能空白')
+  assert.ok(
+    p.data.errDesc.indexOf('确认已启动') < 0,
+    '端口被别的服务占着时不能提示「确认已启动」，实际：' + p.data.errDesc
+  )
+  assert.ok(p.data.errHint.length > 0, '开发版必须给出诊断灰字')
+  assert.ok(p.data.errHint.indexOf(REAL) >= 0, '灰字里要有那个地址，实际：' + p.data.errHint)
+})
+
+test('H7 后端回了 200 但不是 JSON（地址指向别的应用）：必须报错，不能显示「还没有连接相框」', async () => {
+  /* 这是最毒的一种错：household 是 HTML 字符串 → devices=[] → 界面让用户「去连接」，
+   * 用户按提示去配对永远配不上，而且再也回不到真正的原因（地址错了）。 */
+  requestImpl = (opts) => {
+    if (opts.url === REAL + '/healthz') opts.success({ statusCode: 200, data: HEALTHY_BODY })
+    else if (/\/healthz$/.test(opts.url)) opts.fail(new Error('offline'))
+    else opts.success({ statusCode: 200, data: '<html><body>other app</body></html>' })
+  }
+  const p = fresh()
+
+  await quiet(() => p.load(true))
+
+  assert.notEqual(p.data.scene, 'unbound', '地址错了不能被说成「还没有连接相框」')
+  assert.equal(p.data.scene, 'error')
+  assert.ok(p.data.errDesc.length > 0)
+  assert.match(p.data.errHint, /无法识别|不是相册后端/, '要给出可执行的排查方向，实际：' + p.data.errHint)
+})
+
+test('H8 applyData 黑盒：字符串 household → error，不得进 unbound/ready', () => {
+  ;['<!doctype html>', 'plain text', 123, null, []].forEach((bad) => {
+    const p = instance()
+    p.applyData(bad, { items: [] })
+    assert.equal(p.data.scene, 'error', JSON.stringify(bad) + ' 应进 error')
+    assert.ok(p.data.errDesc.length > 0)
+  })
+})
+
+test('H9 applyData 黑盒：assets 不合法、household 合法 → 也是 error（不半渲染）', () => {
+  const p = instance()
+  p.applyData({ devices: [{ device_id: 'd1' }] }, '<html>oops</html>')
+  assert.equal(p.data.scene, 'error')
+})
+
+test('H10 applyData 黑盒：{devices:[]} 仍合法 → unbound（空家庭不是错误）', () => {
+  const p = instance()
+  p.applyData({ devices: [] }, { items: [] })
+  assert.equal(p.data.scene, 'unbound')
+})
+
+test('H11 applyData 黑盒：合法设备 → ready，且摘要写进 globalData', () => {
+  const p = instance()
+  const household = {
+    devices: [
+      {
+        device_id: 'd1',
+        name: '客厅相框',
+        online: true,
+        fw: '1.2.3',
+        cache: { count: 3, bytes: 2048 },
+        now_showing: { thumb_url: 'http://x/t.jpg' }
+      }
+    ]
+  }
+  p.applyData(household, { items: [] })
+  assert.equal(p.data.scene, 'ready')
+  assert.equal(p.data.deviceName, '客厅相框')
+  assert.equal(p.data.coverUrl, 'http://x/t.jpg')
+  assert.equal(p.data.cacheCount, '3 张')
+})
+
+test('H4 WXML 真的绑定了 errDesc，且错误块里不再有硬编码正文', () => {
+  const wxml = fs.readFileSync(path.join(__dirname, '../pages/home/home.wxml'), 'utf8')
+  assert.ok(wxml.indexOf('{{errDesc}}') >= 0, 'home.wxml 必须绑定 {{errDesc}}')
+  assert.ok(wxml.indexOf('{{errHint}}') >= 0)
+
+  const errBlock = wxml.slice(wxml.indexOf("scene === 'error'"), wxml.indexOf('正常', wxml.indexOf("scene === 'error'")))
+  assert.ok(errBlock.indexOf('网络或服务异常，下拉可重试') < 0, '错误块不该再写死正文')
+})
+
+test('H5 正式版：只有通用文案，errHint 恒空，且请求不出 prod 域名', () => {
+  const { spawnSync } = require('node:child_process')
+  const homePath = require.resolve('../pages/home/home')
+  const script = `
+    const urls = []
+    global.wx = {
+      getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release' } }),
+      /* 正式版若误读存储，这条覆盖键就会生效 —— 用它当探针 */
+      getStorageSync: () => 'http://10.9.9.9:8000',
+      request: (o) => { urls.push(o.url); o.fail(new Error('offline')) },
+      showToast: () => {}, navigateTo: () => {}, stopPullDownRefresh: () => {}
+    }
+    global.getApp = () => ({ globalData: {} })
+    let page = null
+    global.Page = (o) => { page = o }
+    require(${JSON.stringify(homePath)})
+    page.setData = function (patch, cb) { Object.assign(this.data, patch); if (cb) cb() }
+    page._loading = false
+    page.load(true).then(() => {
+      process.stdout.write(JSON.stringify({
+        scene: page.data.scene, errDesc: page.data.errDesc, errHint: page.data.errHint, urls
+      }))
+    })
+  `
+  const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  const out = JSON.parse(r.stdout.slice(r.stdout.indexOf('{"scene"')))
+
+  assert.equal(out.scene, 'error')
+  assert.equal(out.errDesc, '网络或服务异常，下拉可重试', '正式版不给"启动后端"这类用户做不到的提示')
+  assert.equal(out.errHint, '', '正式版绝不暴露内部地址/错误码')
+  assert.ok(out.urls.length > 0)
+  assert.ok(
+    out.urls.every((u) => u.indexOf('https://api.example.com') === 0),
+    '正式版请求必须全部落在 prod 域名：' + out.urls.join(',')
+  )
+})
