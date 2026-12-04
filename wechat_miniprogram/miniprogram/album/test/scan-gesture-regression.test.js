@@ -58,3 +58,29 @@ test('beginQrScan 里 wx.scanCode 存在且带 success/fail 回调（零响应�
   assert.match(body, /success\s*:/, '必须有 success 回调')
   assert.match(body, /fail\s*:/, '必须有 fail 回调（取消/失败要能解锁 qrBusy）')
 })
+
+test('beginQrScan 有超时哨兵，真机 wx.scanCode 静默挂起也能解锁并降级', () => {
+  const body = methodBody('beginQrScan')
+  assert.match(body, /setTimeout\s*\(/, '必须有 setTimeout 超时兜底')
+  assert.match(body, /__timeout/, '必须有 __timeout 哨兵值')
+  assert.match(body, /res\.result/, '必须解析扫码结果')
+})
+
+test('beginQrScan 的取消/失败/超时分支都重置 qrBusy（不会永久卡在"正在打开扫码"）', () => {
+  const body = methodBody('beginQrScan')
+  // qrBusy:true 只在入口设置一次；解锁必须覆盖超时、错误、无结果三条出口
+  const unlocks = (body.match(/qrBusy:\s*false/g) || []).length
+  assert.ok(unlocks >= 3, `qrBusy:false 解锁点应 >=3（超时/错误/取消/成功各一处），实际 ${unlocks}`)
+  const noResult = body.indexOf('if (!res || !res.result)')
+  assert.notEqual(noResult, -1, '必须有无结果（取消）分支')
+  const cancelBlock = body.slice(noResult, noResult + 120)
+  assert.match(cancelBlock, /qrBusy:\s*false/, '无结果（取消）分支内必须解锁 qrBusy')
+})
+
+test('beginQrScan 不限定单一码型（真机码型不匹配会无回调）', () => {
+  const body = methodBody('beginQrScan')
+  const scanCall = body.slice(body.indexOf('wx.scanCode'))
+  const scanTypeLine = scanCall.slice(0, scanCall.indexOf('success:'))
+  const types = (scanTypeLine.match(/'[^']+'/g) || [])
+  assert.ok(types.length >= 2, `scanType 应含多个码型，实际 ${JSON.stringify(types)}`)
+})

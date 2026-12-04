@@ -239,46 +239,82 @@ Page({
     this._pairing = false
     this.setData({ qrBusy: true, scanError: '', codeHint: '' })
 
+    /*
+     * wx.scanCode 必须在 tap 同步栈里调用（见 startQrScan 注释），所以把它放进
+     * Promise executor 同步执行，不套任何 .then/await 前置。真机偶发 success/fail/complete
+     * 全不回调（静默挂起）：没有兜底 qrBusy 会永久为 true，按钮永远停在"正在打开扫码…"、
+     * 再点无效。故加 12s 超时哨兵，超时即强制解锁并降级到配对码，保证用户总有出口。
+     */
+    let res
     try {
-      const res = await new Promise((resolve, reject) => {
-        wx.scanCode({
-          scanType: ['qrCode'],
-          success: resolve,
-          fail: (err) => {
-            const msg = (err && err.errMsg) || ''
-            if (/cancel/i.test(msg)) {
-              resolve(null)
-              return
+      res = await new Promise((resolve) => {
+        let settled = false
+        let timer = null
+        const settle = (value) => {
+          if (settled) return
+          settled = true
+          if (timer) clearTimeout(timer)
+          resolve(value)
+        }
+        timer = setTimeout(() => settle({ __timeout: true }), 12000)
+        try {
+          wx.scanCode({
+            /* 不限单一码型：真机上码型不匹配会"一直扫、无回调"（微信社区已知案例） */
+            scanType: ['qrCode', 'barCode', 'wxCode'],
+            success: (r) => settle(r),
+            fail: (err) => {
+              const msg = (err && err.errMsg) || ''
+              if (/cancel/i.test(msg)) {
+                settle(null)
+                return
+              }
+              settle({ __error: msg || 'scanCode failed' })
             }
-            reject(err)
-          }
-        })
+          })
+        } catch (e) {
+          settle({ __error: (e && e.message) || 'scanCode threw' })
+        }
       })
-      if (this._leaving || runId !== this._bindRunId) return
-      if (!res || !res.result) return
-      const payload = provisionQr.decode(res.result.trim())
-      this._bindSn = payload.sn
-      this.setData({
-        qrBusy: false,
-        scanMode: true,
-        qrSn: payload.sn,
-        qrApSsid: payload.ap_ssid,
-        scene: 'wifi',
-        ssid: '',
-        psk: '',
-        pskVisible: false,
-        wifiSsidTruncated: false,
-        wifiPskTruncated: false,
-        canSubmit: false,
-        scanError: ''
-      })
-      this.fillCurrentWifi()
     } catch (err) {
-      if (this._leaving || runId !== this._bindRunId) return
-      console.error('[bind] 扫码失败', err)
-      this.setData({ qrBusy: false })
-      this.useCodeInstead('二维码无法识别，请确认扫的是相框屏幕上的配网码')
+      res = { __error: (err && err.message) || 'scanCode threw' }
     }
+
+    if (this._leaving || runId !== this._bindRunId) return
+    /* 静默挂起超时：解锁 + 可操作提示 + 降级配对码（useCodeInstead 会显示 codeHint） */
+    if (res && res.__timeout) {
+      console.warn('[bind] wx.scanCode 12s 无回调（静默挂起），降级配对码')
+      this.setData({ qrBusy: false })
+      this.useCodeInstead('扫码没有响应，请确认已允许相机权限；已切换到配对码方式')
+      return
+    }
+    if (res && res.__error) {
+      console.warn('[bind] wx.scanCode 失败', res.__error)
+      this.setData({ qrBusy: false })
+      this.useCodeInstead('扫码失败，请确认相机权限，或改用配对码方式')
+      return
+    }
+    if (!res || !res.result) {
+      /* 用户主动取消：安静回到入口，但必须解锁，否则按钮永久"正在打开扫码…" */
+      this.setData({ qrBusy: false })
+      return
+    }
+    const payload = provisionQr.decode(res.result.trim())
+    this._bindSn = payload.sn
+    this.setData({
+      qrBusy: false,
+      scanMode: true,
+      qrSn: payload.sn,
+      qrApSsid: payload.ap_ssid,
+      scene: 'wifi',
+      ssid: '',
+      psk: '',
+      pskVisible: false,
+      wifiSsidTruncated: false,
+      wifiPskTruncated: false,
+      canSubmit: false,
+      scanError: ''
+    })
+    this.fillCurrentWifi()
   },
 
   async beginScan() {
