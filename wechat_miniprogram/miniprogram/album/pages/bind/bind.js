@@ -132,7 +132,7 @@ Page({
   /* ------------------------------------------------------------ 生命周期 */
 
   onLoad() {
-    // 不自动扫描、不自动出码：ensureAuthorized() 必须在 tap 手势里同步调用
+    // 不自动扫描、不自动出码：BLE 授权要走 tap 手势同步栈，扫码则连授权都不需要
     this.setData({ scene: 'entry' })
   },
 
@@ -208,16 +208,23 @@ Page({
     )
   },
 
-  /** A08 入口：扫码也必须在用户 tap 的同步调用栈里完成隐私授权。 */
+  /**
+   * A08 入口：wx.scanCode 必须在用户 tap 的**同步调用栈**里调用。
+   *
+   * 真机取证 2026-12-04：原实现是 ensureAuthorized().then(() => beginQrScan())，
+   * requirePrivacyAuthorize 的 success 是异步回调，把 wx.scanCode 推到微任务里；
+   * 真机上点击手势已被消费，原生扫码界面不弹、success/fail 都不回调，按钮永久停在
+   * "正在打开扫码…"。同页 BLE 入口写法相同却正常，只因蓝牙 API 不挑手势栈。
+   *
+   * 这里刻意**不**做隐私预授权：wx.scanCode 调起的是微信原生扫码界面，不读取相册/
+   * 通讯录等隐私信息，不在 app.json requiredPrivateInfos 里（只有 getFuzzyLocation），
+   * 隐私框架不拦截它。多此一举的 requirePrivacyAuthorize 只会丢手势、把主路径卡死。
+   * 若将来真把扫码纳入隐私管辖，应改为在 tap 同步栈先调 wx.scanCode，
+   * 由 onNeedPrivacyAuthorization（app.js 已注册）弹窗，切勿再套 .then()。
+   */
   startQrScan() {
-    return ensureAuthorized().then(
-      () => this.beginQrScan(),
-      (err) => {
-        if (this._leaving) return
-        const hint = friendlyError(err, 'camera')
-        this.useCodeInstead(hint === '操作失败，请重试' ? '未同意隐私授权，已切换到配对码方式' : hint)
-      }
-    )
+    if (this._leaving || this.data.qrBusy) return
+    this.beginQrScan()
   },
 
   async beginQrScan() {
