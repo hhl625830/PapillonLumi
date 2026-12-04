@@ -25,6 +25,7 @@ const {
   WIFI_PASSWORD_MAX_BYTES
 } = require('../../../utils/wifi-cred')
 const ble = require('../../utils/ble')
+const { parseFrameInfo } = require('../../utils/ble-info')
 const command = require('../../utils/command')
 const provisionQr = require('../../utils/provision-qr')
 const provision = require('../../utils/provision')
@@ -429,12 +430,21 @@ Page({
       const buffer = await session.readInfo()
       if (this._leaving || this._session !== session) return
       const text = this.decodeUtf8(buffer)
-      let info = {}
+      // INFO 解析失败时只报「升级固件」会把传输层截断/读错特征等问题全盖掉。
+      // 真机排查必须能看见原始字节：长度、hex、解码文本三者一起落日志。
+      const bytes = new Uint8Array(buffer || new ArrayBuffer(0))
+      let hex = ''
+      for (let i = 0; i < bytes.length; i += 1) hex += ('0' + bytes[i].toString(16)).slice(-2)
+      console.info('[bind][diag] INFO len=' + bytes.length + ' hex=' + hex + ' text=' + text)
+      let info
       try {
-        info = JSON.parse(text)
+        info = parseFrameInfo(text)
       } catch (err) {
+        console.error('[bind][diag] INFO 解析失败', err && err.message)
         throw new Error('相框返回的信息无法识别，请升级相框固件后重试')
       }
+      console.info('[bind][diag] INFO 解析', info.truncated ? '前缀截断兜底' : '完整 JSON',
+        'paired=' + info.paired + ' wifi=' + info.wifi + ' sn=' + info.sn)
       this._info = info
       this._bindSn = String(info.sn || '')
       /*
