@@ -40,6 +40,8 @@ const DEFAULT_CHUNK = 20
 const CONNECT_TIMEOUT_MS = 12000
 /** 读 INFO 的等待窗口 */
 const INFO_WAIT_MS = 3000
+/** 分片间隔：iOS 微信连续无间隔写多片会 10008，与 nest-provision WRITE_CHUNK_GAP_MS 同值 */
+const WRITE_CHUNK_GAP_MS = 50
 
 /** 把 wx 回调式 API 包成 Promise；失败统一过 normalize() */
 function call(fn, options) {
@@ -480,22 +482,49 @@ function createSession() {
   }
 
   /**
+   * 写单片，失败时按 write ⇄ writeNoResponse 换档重试一次。
+   *
+   * 真机（iOS 微信）坑：同一个特征，微信报的 writeType 支持情况与固件 GATT 属性
+   * 经常对不上——固件 CRED 同时开了 WRITE|WRITE_NO_RSP，但微信 'write' 带响应写
+   * 在 iOS 上常直接 10008「系统异常」（字节根本没出手机）。同项目 page-ble.js /
+   * nest-provision 早就用换档重试兜这个；这里照搬，避免只试一种就判失败。
+   */
+  async function writeOne(cid, buffer) {
+    const opts = {
+      deviceId: connectedId,
+      serviceId: discoveredSvcId,
+      characteristicId: cid
+    }
+    try {
+      await call(wx.writeBLECharacteristicValue, Object.assign({}, opts, {
+        value: buffer, writeType: 'write'
+      }))
+    } catch (err) {
+      // 只有「写类型不匹配 / 系统异常」才换档；断链、未初始化等换档无意义
+      if (!(err && (err.errCode === 10008 || err.errCode === 10007))) throw err
+      console.warn('[album-ble][diag] write 10008/10007 换 writeNoResponse 重试 len=', buffer.byteLength)
+      await call(wx.writeBLECharacteristicValue, Object.assign({}, opts, {
+        value: buffer, writeType: 'writeNoResponse'
+      }))
+    }
+  }
+
+  /**
    * 逐片串行写。value 必须是独立 ArrayBuffer：新版基础库严格校验类型，
    * 传 Uint8Array 视图在 iOS 真机会判 parameter error。
+   * 片间留 WRITE_CHUNK_GAP_MS：iOS 微信连续无间隔写多片也会 10008。
    */
   async function writeChunks(characteristicId, bytes) {
     if (!connectedId) throw normalize({ errCode: 10006 })
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+    const cid = charId(characteristicId)
+    console.info('[album-ble][diag] writeChunks total=', view.length, 'chunk=', chunkSize)
     for (let offset = 0; offset < view.length; offset += chunkSize) {
       const slice = view.subarray(offset, Math.min(offset + chunkSize, view.length))
-      await call(wx.writeBLECharacteristicValue, {
-        deviceId: connectedId,
-        serviceId: discoveredSvcId,
-        characteristicId: charId(characteristicId),
-        value: slice.slice().buffer,
-        writeType: 'write'
-      })
+      await writeOne(cid, slice.slice().buffer)
+      if (offset + chunkSize < view.length) await sleep(WRITE_CHUNK_GAP_MS)
     }
+    console.info('[album-ble][diag] writeChunks done')
   }
 
   /**
