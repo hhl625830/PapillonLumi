@@ -35,6 +35,8 @@
 
     <view class="tip">
       <text class="tip-text">扫码需要相机权限。蓝牙方式适合相框二维码未显示或手机无法扫码的情况。</text>
+      <!-- 诊断版本戳：确认真机是否跑到本次修复包（扫码 v4） -->
+      <text class="tip-text" style="opacity:.45;font-size:20rpx">扫码组件 v4 · 2026-12-04</text>
     </view>
   </block>
 

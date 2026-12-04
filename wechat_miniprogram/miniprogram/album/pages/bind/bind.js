@@ -139,6 +139,17 @@ Page({
   onShow() {
     if (this._leaving) this._leaving = false
     const scene = this.data.scene
+    /*
+     * 扫码可靠兜底：wx.scanCode 弹原生界面会把小程序推到 onHide（JS 上下文暂停，
+     * beginQrScan 里的 setTimeout 不保证触发）。用户取消/扫完返回必定触发 onShow。
+     * 若此时仍停在 entry + qrBusy=true，说明扫码回调没回来（取消或静默失败），
+     * 必须在这里解锁，否则按钮永久"正在打开扫码…"、startQrScan 的 qrBusy 闸门再也点不动。
+     * 这是比定时器更可靠的出口——onShow 是生命周期事件，不依赖被暂停的 JS 定时器。
+     */
+    if (scene === 'entry' && this.data.qrBusy) {
+      this.setData({ qrBusy: false })
+      return
+    }
     if (scene === 'code' && !this.data.expired) {
       // 从后台回来：码还在有效期内才继续等
       this.startTimers()
