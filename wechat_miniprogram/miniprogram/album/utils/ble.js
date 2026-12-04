@@ -424,7 +424,9 @@ function createSession() {
    * 那一帧永久丢失 —— 表现为「读了但没数据，3 秒后超时」，设备侧日志全正常。
    */
   async function readInfo() {
-    // 固件 INFO 已带 NOTIFY：先订阅，否则 iOS 上固件主动推的那份到不了手机。
+    // 顺序是硬约束：先挂 waiter → 再订阅 notify → 最后 read。
+    // 固件在「订阅瞬间」和「read 回调」两处都会推 INFO；waiter 晚挂，第一帧必丢。
+    const waiter = waitValue(ALBUM_INFO_UUID, INFO_WAIT_MS)
     // 订阅失败不致命——read 回调里的直出值仍可能到达，交给 waiter 统一超时。
     await call(wx.notifyBLECharacteristicValueChange, {
       deviceId: connectedId,
@@ -432,10 +434,8 @@ function createSession() {
       characteristicId: charId(ALBUM_INFO_UUID),
       state: true
     }).catch(() => {})
-    const waiter = waitValue(ALBUM_INFO_UUID, INFO_WAIT_MS)
     // read 自身失败不额外抛：交给 waiter 统一超时，避免同一次失败产生两条错误路径。
-    // success 里的 res.value 也要喂给 waiter：iOS 真机上 read 结果可能只从这里返回，
-    // change 事件只有空帧（本次 len=0 的直接原因）。
+    // success 里的 res.value 也喂给 waiter：部分微信版本在这里直出数据。
     const res = await call(wx.readBLECharacteristicValue, {
       deviceId: connectedId,
       serviceId: discoveredSvcId,

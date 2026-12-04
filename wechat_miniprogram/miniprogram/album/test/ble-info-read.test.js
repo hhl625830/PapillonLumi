@@ -42,12 +42,15 @@ test('waitValue 空值不 settle，finish 有 byteLength 门禁', () => {
   assert.match(wv, /promise\.feed\s*=/)
 })
 
-test('readInfo 订阅 INFO notify 且把 success.value 喂给 waiter', () => {
+test('readInfo 先挂 waiter，再订阅 notify，最后 read', () => {
   const ri = body(BLE, 'async function readInfo()')
   assert.match(ri, /notifyBLECharacteristicValueChange/)
   assert.match(ri, /waiter\.feed\(res\.value\)/)
-  // 先挂 waiter 再 read 仍要守住（原契约）
-  assert.ok(ri.indexOf('waitValue(') < ri.indexOf('call(wx.readBLECharacteristicValue'))
+  // 固件在订阅瞬间就推 INFO：waiter 必须最先挂，否则首帧丢失 → 3s 超时
+  assert.ok(ri.indexOf('waitValue(') < ri.indexOf('call(wx.notifyBLECharacteristicValueChange'),
+    'waiter 必须早于 notify 订阅')
+  assert.ok(ri.indexOf('call(wx.notifyBLECharacteristicValueChange') <
+    ri.indexOf('call(wx.readBLECharacteristicValue'), '订阅必须早于 read')
 })
 
 test('toBuffer 不靠 instanceof 判 ArrayBuffer', () => {
@@ -56,9 +59,13 @@ test('toBuffer 不靠 instanceof 判 ArrayBuffer', () => {
   assert.match(tb, /ArrayBuffer\.isView/)
 })
 
-test('固件 INFO 带 NOTIFY 且读回调主动 notify', () => {
+test('固件 INFO 带 NOTIFY、读回调主动 notify、订阅时再推一份', () => {
   const defs = BLE_C.slice(BLE_C.indexOf('static const struct ble_gatt_svc_def'),
     BLE_C.indexOf('/* ---------------------------------------------------------------- 广播 */'))
   assert.match(defs, /BLE_GATT_CHR_F_READ\s*\|\s*BLE_GATT_CHR_F_NOTIFY/)
   assert.match(BLE_C, /ble_gatts_notify_custom\(s_conn, s_h_info, om\)/)
+  assert.match(BLE_C, /BLE_GAP_EVENT_SUBSCRIBE/)
+  // 前面有 gap_event 的前置声明，必须取定义（后面带参数列表和换行大括号）
+  const gap = body(BLE_C, 'static int gap_event(struct ble_gap_event *event, void *arg)\n{')
+  assert.match(gap, /BLE_GAP_EVENT_SUBSCRIBE[\s\S]*info_notify\(\)/)
 })
