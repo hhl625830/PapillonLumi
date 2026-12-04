@@ -12,11 +12,19 @@ const config = require('./compose.config')
 
 const PAD_COLOR = config.PAD_COLOR || '#FFFFFF'
 const MIN_CONF = config.SUBJECT_MIN_CONF == null ? 0.25 : config.SUBJECT_MIN_CONF
+/**
+ * 标定骨架里三个权重都是 null（未标定）。null 绝不能覆盖下面的默认维度，
+ * 否则 edge/contrast/center 被置 0，显著区分数恒为 0、永远回退 contain，
+ * 评测集核验会失真。只合并有限数值，未标定的维度继续用默认值。
+ */
+const CALIBRATED_WEIGHTS = Object.fromEntries(
+  Object.entries(config.SUBJECT_WEIGHTS || {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+)
 const WEIGHTS = {
   edge: 0.5,
   contrast: 0.3,
   center: 0.2,
-  ...(config.SUBJECT_WEIGHTS || {})
+  ...CALIBRATED_WEIGHTS
 }
 
 function clamp(v, lo, hi) {
@@ -111,6 +119,7 @@ function subjectFromGray(gray, width, height, options) {
   const scores = new Float64Array(n)
   let total = 0
   let maxScore = 0
+  let edgeEnergy = 0
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const i = y * width + x
@@ -118,6 +127,7 @@ function subjectFromGray(gray, width, height, options) {
       const right = x + 1 < width ? gray[i + 1] : g
       const down = y + 1 < height ? gray[i + width] : g
       const edge = (Math.abs(g - right) + Math.abs(g - down)) / 2
+      edgeEnergy += edge
       const dx = (x - (width - 1) / 2) / Math.max(1, width / 2)
       const dy = (y - (height - 1) / 2) / Math.max(1, height / 2)
       const center = Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy) / Math.SQRT2)
@@ -127,7 +137,9 @@ function subjectFromGray(gray, width, height, options) {
       if (score > maxScore) maxScore = score
     }
   }
-  if (total <= 0 || maxScore <= 0) return null
+  // 纯色/低对比图没有边缘能量：中心先验不能独自撑起「显著区」，否则会把
+  // 一张纯色图误判为有主体（旧代码靠 center 被误置 0 才恰好没暴露）。
+  if (edgeEnergy <= 0 || total <= 0 || maxScore <= 0) return null
 
   // 高分像素的质心与边界；contrast 用高分像素均值体现，避免额外遍历。
   const threshold = maxScore * 0.55

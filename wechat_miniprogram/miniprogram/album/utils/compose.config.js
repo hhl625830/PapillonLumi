@@ -10,12 +10,17 @@
  * 严禁在这里先填一个「看起来合理」的经验值 —— 那会被误当成评测结论。
  */
 
-/** 显著区权重写回点：T02 标定后填写（如 center / rule_of_thirds / face 等维度） */
+/**
+ * 显著区权重写回点：T02 用评测集标定后填写。
+ * ⚠️ 键名必须与 compose.js 实际消费的 WEIGHTS 维度一致（edge / contrast /
+ * center），否则写回的值不会被读取、标定等于无效。旧骨架的
+ * rule_of_thirds / face / pet 三个键 compose.js 从不读取，已移除；本项目
+ * 不做人脸识别，face/pet 维度无来源，不得凭空标。
+ */
 const SUBJECT_WEIGHTS = Object.freeze({
-  center: null,
-  rule_of_thirds: null,
-  face: null,
-  pet: null
+  edge: null,
+  contrast: null,
+  center: null
 })
 
 /** 留边颜色（主体保护填充色）写回点：T02 用评测集选定后填写，如 '#000000' */

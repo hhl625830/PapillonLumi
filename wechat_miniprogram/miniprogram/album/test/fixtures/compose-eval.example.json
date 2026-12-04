@@ -1,0 +1,14 @@
+{
+  "_readme": "模板示例：verdict 由 QA 对每张真实照片逐张人工判定（fill_ok 主体完整 / contain_fallback 正确回退 / subject_cut 主体被裁），工具绝不替填。id 建议填资产ID或文件名。切勿把本示例写回 compose.config.js。",
+  "eval_set": "示例集（占位，禁止写回）",
+  "calibrated_at": "1970-01-01",
+  "samples": [
+    { "id": "landscape-01", "category": "landscape", "verdict": "fill_ok" },
+    { "id": "portrait-01", "category": "portrait", "verdict": "fill_ok" },
+    { "id": "group-01", "category": "group", "verdict": "fill_ok" },
+    { "id": "edge-01", "category": "edge_subject", "verdict": "fill_ok" },
+    { "id": "pet-01", "category": "pet", "verdict": "fill_ok" },
+    { "id": "lowlight-01", "category": "low_light", "verdict": "fill_ok" },
+    { "id": "exif-01", "category": "exif_rotated", "verdict": "fill_ok" }
+  ]
+}

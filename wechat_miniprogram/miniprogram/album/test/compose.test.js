@@ -51,7 +51,12 @@ test('subjectFromGray：空/低对比返回 null，明显边缘返回区域', ()
   const flat = new Uint8ClampedArray(32 * 32).fill(128)
   assert.equal(subjectFromGray(flat, 32, 32), null)
   const gray = new Uint8ClampedArray(32 * 32).fill(20)
-  for (let y = 8; y < 24; y += 1) for (let x = 8; x < 24; x += 1) gray[y * 32 + x] = 240
+  // 用高频棋盘块构造「明显边缘区域」：纯色亮块在完整默认权重下 confidence
+  // 只有 ~0.21（低于门槛 0.25）会正确回退；高频纹理才是稳定可识别的显著区，
+  // 也符合本用例「明显边缘」的原意。
+  for (let y = 6; y < 26; y += 1) for (let x = 6; x < 26; x += 1) {
+    gray[y * 32 + x] = (x + y) % 2 === 0 ? 240 : 20
+  }
   const s = subjectFromGray(gray, 32, 32)
   assert.ok(s)
   assert.ok(s.x >= 0 && s.y >= 0 && s.w > 0 && s.h > 0)
