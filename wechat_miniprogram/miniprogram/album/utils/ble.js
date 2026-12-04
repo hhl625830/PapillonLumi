@@ -121,7 +121,18 @@ function sortDevices(list) {
 
 function toBuffer(value) {
   if (!value) return new ArrayBuffer(0)
-  return value instanceof ArrayBuffer ? value : new Uint8Array(value).buffer
+  // 真机坑：微信 iOS 的 value 是 ArrayBuffer，但不同 JS 上下文里 instanceof 会失效；
+  // 开发者工具里给的是普通 number[]。两者都按 byteLength/length 判定，不靠 instanceof。
+  if (value.byteLength !== undefined) {
+    if (value instanceof ArrayBuffer) return value
+    // TypedArray / DataView：取它背后的字节，不能整块 buffer（会有偏移）
+    if (ArrayBuffer.isView && ArrayBuffer.isView(value)) {
+      return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)
+    }
+    return new Uint8Array(value).buffer
+  }
+  if (typeof value.length === 'number') return new Uint8Array(value).buffer
+  return new ArrayBuffer(0)
 }
 
 /**
@@ -358,21 +369,37 @@ function createSession() {
     return actual
   }
 
-  /** 等某个特征的一次通知/读回；超时抛错，绝不 resolve undefined */
+  /**
+   * 等某个特征的一次通知/读回；超时抛错，绝不 resolve undefined。
+   *
+   * 真机坑（2026-12-04，INFO len=0）：微信在 readBLECharacteristicValue 时会先推一个
+   * characteristicId 匹配、但 value 为空的 change 事件。原来第一次匹配就 resolve，
+   * 空帧直接变成「INFO 为空」，真值随后到达也没人接。现在空值一律跳过，继续等下一帧；
+   * 同时暴露 feed() 给 read 的 success 回调——部分微信版本把数据直接放在 success 里，
+   * 根本不走 change 事件（见同项目 page-ble.js 的读 CCCD 兼容处理）。
+   */
   function waitValue(characteristicId, timeoutMs) {
-    return new Promise((resolve, reject) => {
+    let feed = null
+    const promise = new Promise((resolve, reject) => {
       const target = normalizeUuid(characteristicId)
       let settled = false
+
+      const finish = (buffer) => {
+        if (settled || !buffer || !buffer.byteLength) return
+        settled = true
+        valueWaiters.delete(handler)
+        wx.offBLECharacteristicValueChange(handler)
+        clearTimeout(timer)
+        resolve(buffer)
+      }
 
       const handler = (res) => {
         if (settled) return
         if (!res || normalizeUuid(res.characteristicId) !== target) return
         if (res.deviceId !== connectedId) return
-        settled = true
-        valueWaiters.delete(handler)
-        wx.offBLECharacteristicValueChange(handler)
-        clearTimeout(timer)
-        resolve(toBuffer(res.value))
+        const buffer = toBuffer(res.value)
+        console.info('[album-ble][diag] value-change', target, 'len=', buffer.byteLength)
+        finish(buffer) // 空值不 settle，继续等真值
       }
 
       const timer = setTimeout(() => {
@@ -383,9 +410,12 @@ function createSession() {
         reject(new Error('相框没有响应，请靠近一点再试'))
       }, timeoutMs)
 
+      feed = (value) => finish(toBuffer(value))
       valueWaiters.add(handler)
       wx.onBLECharacteristicValueChange(handler)
     })
+    promise.feed = (value) => { if (feed) feed(value) }
+    return promise
   }
 
   /**
@@ -394,13 +424,24 @@ function createSession() {
    * 那一帧永久丢失 —— 表现为「读了但没数据，3 秒后超时」，设备侧日志全正常。
    */
   async function readInfo() {
+    // 固件 INFO 已带 NOTIFY：先订阅，否则 iOS 上固件主动推的那份到不了手机。
+    // 订阅失败不致命——read 回调里的直出值仍可能到达，交给 waiter 统一超时。
+    await call(wx.notifyBLECharacteristicValueChange, {
+      deviceId: connectedId,
+      serviceId: discoveredSvcId,
+      characteristicId: charId(ALBUM_INFO_UUID),
+      state: true
+    }).catch(() => {})
     const waiter = waitValue(ALBUM_INFO_UUID, INFO_WAIT_MS)
-    // read 自身失败不额外抛：交给 waiter 统一超时，避免同一次失败产生两条错误路径
-    await call(wx.readBLECharacteristicValue, {
+    // read 自身失败不额外抛：交给 waiter 统一超时，避免同一次失败产生两条错误路径。
+    // success 里的 res.value 也要喂给 waiter：iOS 真机上 read 结果可能只从这里返回，
+    // change 事件只有空帧（本次 len=0 的直接原因）。
+    const res = await call(wx.readBLECharacteristicValue, {
       deviceId: connectedId,
       serviceId: discoveredSvcId,
       characteristicId: charId(ALBUM_INFO_UUID)
-    }).catch(() => {})
+    }).catch(() => null)
+    if (res && res.value) waiter.feed(res.value)
     return waiter
   }
 
