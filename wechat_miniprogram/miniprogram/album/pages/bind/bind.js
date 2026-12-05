@@ -1,18 +1,19 @@
 /**
- * bind.js — 连接相框（扫码一次配网优先 / BLE 一站式 / 配对码降级）
+ * bind.js — 连接相框（蓝牙一键唯一入口 / 配对码降级）
  *
- * 主路径：扫设备二维码 → 填家庭 Wi-Fi → 云端换一次性码 → 连设备热点 →
- *         本地 /provision 一次下发 → 连回家庭 Wi-Fi → 云端确认。
- * BLE 路：靠近 → 选相框 →（选 Wi-Fi）→ 等 STATUS 推进 → 出码写给设备 → 云端确认。
- * 降级路：任何一环失败（扫码 / 蓝牙 / 隐私 / 定位 / 超时）都能切到「改用配对码」，
+ * 主路径：靠近 → 选相框 → 填家庭 Wi-Fi → BLE 写凭据 → 等 STATUS 推进 →
+ *         出配对码写给设备 → 云端确认。
+ * 降级路：蓝牙 / 隐私 / 定位 / 超时任一失败都能切到「改用配对码」，
  *         走原来的「小程序出码、相框触屏输码」流程。
+ * 扫码配网（startQrScan / submitWifiScan）已从 UI 移除，函数保留以免误删引发
+ * 其它引用报错，但不再是任何入口。
  *
  * 三条必须守住的点：
  *   1. 归属只由服务端判。小程序只 POST claim-code 出码、GET households/me 轮询确认；
  *      设备侧消费码的那一步由固件完成，前端绝不插手（设备只能自己匿名 claim）。
  *   2. BOUND 只是「设备说它提交了」，不是成功。收到即断 BLE，之后只认云端。
  *   3. 隐私授权必须在用户 tap 的调用栈里同步触发，所以有 entry 这一屏：
- *      onLoad 不扫描、不出码，点「蓝牙一键连接」才进入 BLE 流程。
+ *      onLoad 不扫描、不出码，点「用蓝牙连接」才进入 BLE 流程。
  */
 const { API, ALBUM_BLE } = require('../../utils/constants')
 const { get, post } = require('../../utils/request')
@@ -599,13 +600,13 @@ Page({
         this._unsubStatus = null
       }
       /*
-       * 顺序按电子蝴蝶（量产稳定）来：**先写凭据，写完再订阅 STATUS**。
+       * 顺序：**先写凭据，写完再订阅 STATUS**。
        *
-       * 原来这里是「先订阅 STATUS notify → 立即写凭据」，恰好踩中官方文档点名的
-       * 10008 触发场景（notify 订阅成功后立刻写特征值，iOS 报「系统异常」、
-       * 字节不出手机）。真机现象完全对得上：两片全 10008，设备侧没有 cred_write。
-       * 写完再订阅不丢状态：subscribeStatus 内部会 read 一次 STATUS 拿当前值，
-       * 固件此刻的 CRED_OK / BAD_CRED 都能读到。
+       * 10008 的根因不在订阅先后，而在写类型与 iOS 句柄缓存：写凭据用带响应写
+       * 'write'（见 ble.js 的 pickWriteType），写前重发现特征表刷新句柄（见
+       * writeChunks → refreshCharacteristics）。写完再订阅不丢状态：
+       * subscribeStatus 内部会 read 一次 STATUS 拿当前值，固件此刻的
+       * CRED_OK / BAD_CRED 都能读到。
        */
       await session.writeCredentials(ssid, psk)
       if (this._leaving || this._session !== session) return

@@ -1,17 +1,21 @@
 /**
- * ble-write-cred.test.js — 写 Wi-Fi 凭据必须扛住 iOS 微信的 10008
+ * ble-write-cred.test.js — 写 Wi-Fi 凭据必须扛住 iOS 微信的 10008 与「静默失败」
  *
- * 真机 2026-12-04：INFO 通了之后，写凭据直接 10008「系统异常」，字节没出手机，
- * 随后手机主动断链（固件 reason=531）。
+ * 真机 2026-12-04~05 排查结论：
+ *   - 10008 = 从机回包 ATT_ERR_INVALID_VALUE_SIZE，出现在「带响应写落到错误句柄」
+ *     时（固件给 INFO 补 NOTIFY 后 ATT 句柄整体位移，iOS 微信缓存了旧句柄表）；
+ *   - 换 writeNoResponse 后 API 报成功但字节不出手机、串口无 cred_write —— 静默失败，
+ *     比报 10008 更难排查。
  *
- * 2026-12-05 定论：官方文档写明 10008 = 从机回包 ATT_ERR_INVALID_VALUE_SIZE，
- * 且「notify 订阅成功后立即写」是该错误的已知触发场景。电子蝴蝶（量产、配网稳定）
- * 的做法是：**先写凭据、写完再订阅状态**，且凭据分片 writeNoResponse 优先。
- * album 原来恰好相反（先订阅 → 立即写、write 优先），这就是根因。
- * 这里静态锁定三件事，防止再改回旧顺序：
- *   1. 写类型按设备实际属性选，noResponse 优先；
- *   2. submitWifi 必须先 writeCredentials 再 subscribeStatus；
- *   3. 片间留间隔。
+ * 修复口径照抄 papillon_nest 终端（量产、配网稳定，pages/nest-provision/index.js:753）：
+ *   凭据分片**带响应写优先**，只有设备「只」声明无响应写时才退 writeNoResponse；
+ *   写前重发现特征表刷新 iOS 句柄缓存。
+ * 这里静态锁定：
+ *   1. pickWriteType 优先 'write'；
+ *   2. writeOne 单次直写、失败即抛，不再退 writeNoResponse 制造"假成功"；
+ *   3. writeChunks 写前重发现特征表（refreshCharacteristics）；
+ *   4. submitWifi 先写凭据再订阅 STATUS（订阅内部 read 拿当前值，不漏 CRED_OK）；
+ *   5. 片间留间隔。
  */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
@@ -43,23 +47,40 @@ test('分片间隔常量存在且与成熟实现同值 50ms', () => {
   assert.match(BLE, /WRITE_CHUNK_GAP_MS\s*=\s*50/)
 })
 
-test('writeOne 按设备实际属性选 writeType（noResponse 优先，照抄蝴蝶）', () => {
+test('pickWriteType 带响应 write 优先（照抄 nest-provision，不再 writeNoResponse 优先）', () => {
   const pick = body(BLE, 'function pickWriteType(')
-  // 电子蝴蝶量产口径：凭据分片 writeNoResponse 优先，其次 write
-  assert.match(pick, /if \(hasNoRsp\) return 'writeNoResponse'/)
+  // papillon_nest 量产口径：带响应写优先，只有「只」声明无响应写时才退 writeNoResponse
   assert.match(pick, /if \(hasWrite\) return 'write'/)
-
-  const wo = body(BLE, 'async function writeOne(')
-  // 写类型来自 pickWriteType，不再硬编码 'write'
-  assert.match(wo, /const primary = pickWriteType\(cid\)/)
-  assert.match(wo, /writeType: primary/)
-  assert.match(wo, /errCode === 10008 \|\| err\.errCode === 10007/)
-  assert.match(wo, /writeType: 'writeNoResponse'/)
-  // 换档只针对写类型异常，不能吞掉断链
-  assert.match(wo, /throw err/)
+  assert.match(pick, /if \(hasNoRsp\) return 'writeNoResponse'/)
+  // 先判 hasWrite，再判 hasNoRsp：顺序不能颠倒（颠倒就是静默失败的旧口径）
+  assert.ok(pick.indexOf('hasWrite') < pick.indexOf('hasNoRsp'), 'hasWrite 分支必须先于 hasNoRsp')
 })
 
-test('submitWifi 先写凭据再订阅 STATUS（避开订阅后立即写触发 10008）', () => {
+test('writeOne 单次直写、失败即抛，不再退 writeNoResponse 制造"假成功"', () => {
+  const wo = body(BLE, 'async function writeOne(')
+  assert.match(wo, /const writeType = pickWriteType\(cid\)/)
+  assert.match(wo, /writeType\s*$|writeType\n/, 'writeType 必须作为 wx 参数传入')
+  // 函数体内不得再出现退档到 writeNoResponse 的写法（那是静默失败）
+  assert.doesNotMatch(wo, /writeType:\s*'writeNoResponse'/)
+  assert.doesNotMatch(wo, /errCode === 10008/, '不再按 10008 退 writeNoResponse')
+})
+
+test('writeChunks 写前重发现特征表刷新 iOS 句柄缓存', () => {
+  const wc = body(BLE, 'async function writeChunks(')
+  assert.match(wc, /await refreshCharacteristics\(\)/)
+  // 重发现在 charId 之前：先刷新 discoveredChr，再取原值 UUID
+  assert.ok(wc.indexOf('refreshCharacteristics()') < wc.indexOf('charId('),
+    'refreshCharacteristics 必须先于 charId')
+})
+
+test('refreshCharacteristics 重发现失败保留 discover 缓存（不判整次写入失败）', () => {
+  const rf = body(BLE, 'async function refreshCharacteristics(')
+  assert.match(rf, /getBLEDeviceCharacteristics/)
+  assert.match(rf, /catch/)
+  assert.match(rf, /discoveredChr = next/)
+})
+
+test('submitWifi 先写凭据再订阅 STATUS（订阅内部 read 拿当前值）', () => {
   const bind = fs.readFileSync(
     path.join(__dirname, '..', 'pages', 'bind', 'bind.js'), 'utf8')
   const submit = bind.slice(bind.indexOf('async submitWifi()'),
@@ -67,7 +88,7 @@ test('submitWifi 先写凭据再订阅 STATUS（避开订阅后立即写触发 1
   const iWrite = submit.indexOf('writeCredentials(')
   const iSub = submit.indexOf('subscribeStatus(')
   assert.ok(iWrite >= 0 && iSub >= 0, '两处调用都要在')
-  assert.ok(iWrite < iSub, '必须先写凭据、后订阅 STATUS；反过来就是官方点名的 10008 场景')
+  assert.ok(iWrite < iSub, '必须先写凭据、后订阅 STATUS')
 })
 
 test('writeChunks 逐片串行 + 片间 sleep + 复用 writeOne', () => {

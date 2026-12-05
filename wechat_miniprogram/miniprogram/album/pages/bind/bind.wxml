@@ -12,31 +12,30 @@
   <block wx:if="{{scene === 'entry'}}">
     <view class="hero">
       <text class="hero-title">连接相框</text>
-      <text class="hero-desc">扫一下相框屏幕上的二维码，Wi‑Fi 和配对信息一次设置好</text>
+      <text class="hero-desc">用蓝牙一键把 Wi‑Fi 和配对信息写进相框</text>
     </view>
 
     <view class="steps">
       <view class="step">
         <view class="step-no"><text class="step-no-text">1</text></view>
-        <text class="step-text">在相框上按 SET 键，让屏幕显示配网二维码</text>
+        <text class="step-text">在相框上按 SET 键，让它进入配对状态</text>
       </view>
       <view class="step">
         <view class="step-no"><text class="step-no-text">2</text></view>
-        <text class="step-text">点下面扫码，填家里 2.4G Wi‑Fi 的名称和密码</text>
+        <text class="step-text">点下面按钮，把手机靠近相框并选中它</text>
       </view>
       <view class="step">
         <view class="step-no"><text class="step-no-text">3</text></view>
-        <text class="step-text">手机会短暂连接相框热点，随后自动连回家里 Wi‑Fi</text>
+        <text class="step-text">填家里 2.4G Wi‑Fi 的名称和密码，一次设置好</text>
       </view>
     </view>
 
-    <view class="btn-primary full-btn {{qrBusy ? 'is-disabled' : ''}}" bindtap="startQrScan">{{qrBusy ? '正在打开扫码…' : '扫码连接（推荐）'}}</view>
-    <view class="btn-secondary full-btn qr-ble-btn" bindtap="startBle">用蓝牙连接</view>
+    <view class="btn-primary full-btn" bindtap="startBle">用蓝牙连接</view>
 
     <view class="tip">
-      <text class="tip-text">扫码需要相机权限。蓝牙方式适合相框二维码未显示或手机无法扫码的情况。</text>
-      <!-- 诊断版本戳：确认真机是否跑到本次修复包（写凭据 noResponse 优先 + 先写后订阅，v5） -->
-      <text class="tip-text" style="opacity:.45;font-size:20rpx">配网组件 v5 · 2026-12-05</text>
+      <text class="tip-text">连接需要蓝牙权限，请允许小程序使用蓝牙，并把手机靠近相框 1 米内。</text>
+      <!-- 诊断版本戳：确认真机是否跑到本次修复包（写凭据带响应写优先 + 写前重发现刷新句柄缓存，v6） -->
+      <text class="tip-text" style="opacity:.45;font-size:20rpx">配网组件 v6 · 2026-12-05</text>
     </view>
   </block>
 

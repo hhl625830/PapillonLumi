@@ -10,9 +10,11 @@
  *   1. 凭据格式 `[总长 u8]SSID\0PASSWORD` **只由 utils/wifi-cred.js 编码**，本文件一行都不复刻；
  *      本文件只做「按当前 chunkSize 切 ArrayBuffer」的传输层分片（15 B 是蝴蝶/Nest 的默认 MTU，
  *      相框 MTU=64 → 单片 61 B，两者不能混用）。
- *   2. 写特征必须逐片串行 await，且 writeType:'write'：并发写会乱序，无响应写在 MTU 边缘
- *      会丢片，症状都是「写成功了但设备没反应」，比直接报错难查得多。
- *   3. 订阅 STATUS 必须在写凭据之前；固件处理很快，反过来会漏掉第一帧 CRED_OK。
+ *   2. 写特征必须逐片串行 await，且 writeType:'write'（带响应）：并发写会乱序，而
+ *      无响应写在 iOS 微信上是**静默失败**（API 报成功、字节不出手机、串口无 cred_write），
+ *      比直接报错难查得多。只有设备「只」声明无响应写时才退 writeNoResponse。
+ *   3. 写凭据前重发现一次特征表刷新 iOS 句柄缓存（INFO 补 NOTIFY 后句柄整体位移）；
+ *      订阅 STATUS 在写之后（subscribeStatus 内部会 read 一次拿当前值，不漏 CRED_OK）。
  *
  * 生命周期：页面持有一个实例，close() 只撤监听 + 断连接，**不关适配器**（蝴蝶页踩过：
  * 关掉再开在 iOS 会进「open/discovery 都 success 但零设备」的假活态）。相框配对成功后
@@ -380,6 +382,41 @@ function createSession() {
   }
 
   /**
+   * 写前重发现特征表，刷新 iOS 微信的 GATT 属性缓存。
+   *
+   * 真机根因（2026-12-05 二查）：固件曾给 INFO 特征补 NOTIFY，ATT 句柄整体位移；
+   * iOS 微信在同一台设备上可能沿用上次缓存的句柄表，导致 write 按旧句柄落到
+   * 错误属性、从机回 ATT_ERR_INVALID_VALUE_SIZE（微信译成 10008）。写凭据前用
+   * 设备原值 serviceId 重取一次特征，把 uuid → 最新句柄的映射重新对齐。
+   *
+   * 只做尽力刷新：重发现失败或缺特征时**保留** discover 时的缓存继续写，不因此判
+   * 整次写入失败 —— 句柄对齐是保险，writeType 才是 10008 主因。
+   */
+  async function refreshCharacteristics() {
+    if (!connectedId || !discoveredSvcId) return
+    try {
+      const chr = await call(wx.getBLEDeviceCharacteristics, {
+        deviceId: connectedId,
+        serviceId: discoveredSvcId
+      })
+      const next = {}
+      ;(chr.characteristics || []).forEach((c) => {
+        next[normalizeUuid(c.uuid)] = { uuid: c.uuid, props: c.properties || {} }
+      })
+      const need = [ALBUM_INFO_UUID, ALBUM_CRED_UUID, ALBUM_STATUS_UUID, ALBUM_PAIR_UUID]
+      const complete = need.every((n) => !!next[normalizeUuid(n)])
+      if (complete) {
+        discoveredChr = next
+        console.info('[album-ble][diag] refreshCharacteristics OK count=', (chr.characteristics || []).length)
+      } else {
+        console.warn('[album-ble][diag] refreshCharacteristics 特征不全，沿用 discover 缓存')
+      }
+    } catch (err) {
+      console.warn('[album-ble][diag] refreshCharacteristics 失败，沿用 discover 缓存', err && err.errCode)
+    }
+  }
+
+  /**
    * 等某个特征的一次通知/读回；超时抛错，绝不 resolve undefined。
    *
    * 真机坑（2026-12-04，INFO len=0）：微信在 readBLECharacteristicValue 时会先推一个
@@ -492,51 +529,34 @@ function createSession() {
   /**
    * 写单片。writeType 按设备「实际声明」的写能力选，不再盲猜：
    *
-   * 官方文档（腾讯云 BLE / 微信社区）明确两点：
-   *   1. iOS 默认优先「带响应写」，Android 优先「无响应写」；
-   *   2. 10008 是**从机回包**的 ATT_ERR_INVALID_VALUE_SIZE（"value's length is invalid"），
-   *      不是本地长度判断——所以 len 只有 7 也报 10008 时，换长度没用。
+   * 真机根因（2026-12-05）：固件 CRED 同时声明 WRITE|WRITE_NO_RSP。iOS 微信对
+   * 这种特征用 writeNoResponse 是**静默失败**——API 报成功、界面显示「已发送」，
+   * 但字节根本不出手机、串口无 cred_write，比直接报 10008 更难排查。
    *
-   * 真机实测（2026-12-05）：固件 CRED 同时声明 WRITE|WRITE_NO_RSP，但 iOS 微信
-   * 直接用 'write' 两片全 10008、设备侧无 cred_write；换 'writeNoResponse' 后 API
-   * 报成功、界面显示「已发送」，设备依旧无 cred_write —— iOS 的无响应写是**静默失败**，
-   * 字节不出手机。所以这里必须先看 properties：设备支持带响应写就只用 'write'
-   * （能确认真正送达），只有它不可用时才退 'writeNoResponse'，且失败必须抛出、
-   * 绝不能静默当成功。
+   * 照抄 papillon_nest 终端（量产、配网稳定，pages/nest-provision/index.js:753）：
+   *   优先带响应写 'write'，只有设备**只**声明了无响应写时才退 'writeNoResponse'。
+   * 带响应写能确认真正送达；失败必须抛出，绝不退到 writeNoResponse 制造"假成功"。
    */
   function pickWriteType(cid) {
     const props = charProps(cid)
     const hasWrite = props.write === true
     const hasNoRsp = props.writeNoResponse === true
-    // 照抄电子蝴蝶（已量产、配网稳定的实现）：凭据分片 noResponse 优先。
-    // 依据 page-ble.js:775 —— wifiCredWriteType = writeNoResponse ? 'writeNoResponse' : 'write'。
-    // 凭据是吞吐优先的多片写，逐片等响应在 iOS 上既慢又容易撞 10008。
-    if (hasNoRsp) return 'writeNoResponse'
+    // 依据 nest-provision:753 —— _credWriteType = writeNoResponse && !write ? 'writeNoResponse' : 'write'
     if (hasWrite) return 'write'
+    if (hasNoRsp) return 'writeNoResponse'
     return 'write'
   }
 
   async function writeOne(cid, buffer) {
-    const opts = {
+    const writeType = pickWriteType(cid)
+    // 单次直写，失败即抛：不在 iOS 上退 writeNoResponse（那是静默失败，见 pickWriteType）。
+    await call(wx.writeBLECharacteristicValue, {
       deviceId: connectedId,
       serviceId: discoveredSvcId,
-      characteristicId: cid
-    }
-    const primary = pickWriteType(cid)
-    try {
-      await call(wx.writeBLECharacteristicValue, Object.assign({}, opts, {
-        value: buffer, writeType: primary
-      }))
-    } catch (err) {
-      // 带响应写被从机拒绝时，才退无响应写；反过来（noResponse 失败）不退回 write，
-      // 因为 noResponse 的失败本来就是静默的，退回只会制造"假成功"
-      if (primary !== 'write') throw err
-      if (!(err && (err.errCode === 10008 || err.errCode === 10007))) throw err
-      console.warn('[album-ble][diag] write 10008/10007 退 writeNoResponse len=', buffer.byteLength)
-      await call(wx.writeBLECharacteristicValue, Object.assign({}, opts, {
-        value: buffer, writeType: 'writeNoResponse'
-      }))
-    }
+      characteristicId: cid,
+      value: buffer,
+      writeType
+    })
   }
 
   /**
@@ -546,6 +566,9 @@ function createSession() {
    */
   async function writeChunks(characteristicId, bytes) {
     if (!connectedId) throw normalize({ errCode: 10006 })
+    // 写前重发现特征表：iOS 微信可能缓存旧句柄表（INFO 补 NOTIFY 后句柄位移），
+    // 旧句柄让 write 落到错误属性 → 10008。刷新失败仍用 discover 缓存继续写。
+    await refreshCharacteristics()
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
     const cid = charId(characteristicId)
     console.info('[album-ble][diag] writeChunks total=', view.length, 'chunk=', chunkSize)
