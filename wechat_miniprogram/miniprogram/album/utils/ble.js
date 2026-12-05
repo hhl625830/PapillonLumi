@@ -8,8 +8,9 @@
  *
  * 与相框固件的三条硬约束（见 firmware/components/app_ble/include/app_ble.h）：
  *   1. 凭据格式 `[总长 u8]SSID\0PASSWORD` **只由 utils/wifi-cred.js 编码**，本文件一行都不复刻；
- *      本文件只做「按当前 chunkSize 切 ArrayBuffer」的传输层分片（15 B 是蝴蝶/Nest 的默认 MTU，
- *      相框 MTU=64 → 单片 61 B，两者不能混用）。
+ *      分片也走同一份 chunkWifiCredentials（首片 16 B = 1 total 头 + 15 B 内容，后续 15 B），
+ *      与蝴蝶/Nest 逐字节同源。凭据分片刻意不用 connect() 里 MTU 协商出的 chunkSize——
+ *      iOS 微信 setBLEMTU 必 fail，20 B 临界片会撞 GATT Prepare Write 队列（10008）。
  *   2. 写特征必须逐片串行 await，且 writeType:'write'（带响应）：并发写会乱序，而
  *      无响应写在 iOS 微信上是**静默失败**（API 报成功、字节不出手机、串口无 cred_write），
  *      比直接报错难查得多。只有设备「只」声明无响应写时才退 writeNoResponse。
@@ -22,7 +23,8 @@
  */
 const {
   encodeWifiCredentials,
-  canSubmitWifi
+  canSubmitWifi,
+  chunkWifiCredentials
 } = require('../../utils/wifi-cred')
 const {
   ALBUM_SVC_UUID,
@@ -549,14 +551,25 @@ function createSession() {
 
   async function writeOne(cid, buffer) {
     const writeType = pickWriteType(cid)
+    const len = (buffer && buffer.byteLength) || 0
+    console.info('[album-ble][diag] writeOne len=', len, 'writeType=', writeType)
     // 单次直写，失败即抛：不在 iOS 上退 writeNoResponse（那是静默失败，见 pickWriteType）。
-    await call(wx.writeBLECharacteristicValue, {
-      deviceId: connectedId,
-      serviceId: discoveredSvcId,
-      characteristicId: cid,
-      value: buffer,
-      writeType
-    })
+    try {
+      await call(wx.writeBLECharacteristicValue, {
+        deviceId: connectedId,
+        serviceId: discoveredSvcId,
+        characteristicId: cid,
+        value: buffer,
+        writeType
+      })
+    } catch (err) {
+      // 10008 是微信兜底码，真正的系统原因在 errMsg（如 GATT PREPARE Q FULL）。
+      // 不把 errMsg 打全，下次真机失败仍只能看到「系统异常」，无法定位。
+      console.error('[album-ble][diag] writeOne 失败 len=', len, 'writeType=', writeType,
+        'errCode=', err && err.errCode,
+        'errMsg=', err && err.raw && err.raw.errMsg)
+      throw err
+    }
   }
 
   /**
@@ -593,7 +606,28 @@ function createSession() {
     }
     const payload = encodeWifiCredentials(s, p)
     if (!payload) throw new Error('Wi‑Fi 名称或密码过长')
-    await writeChunks(ALBUM_CRED_UUID, payload)
+
+    /*
+     * 分片必须走 chunkWifiCredentials（首片 16 B = 1 total 头 + 15 B 内容，后续 15 B），
+     * 与蝴蝶/Nest 逐字节同源，**不能**用 writeChunks 的 20 B 自适应切分。
+     *
+     * 真机根因（2026-12-05 三查）：iOS 微信在 setBLEMTU 失败后（该 API 仅 Android 支持，
+     * iOS 必 fail），writeBLECharacteristicValue 带响应写的 value 上限是 20 B，且贴近
+     * 20 B 时会走 GATT Prepare Write 长包队列；连续 BLE 操作（读 INFO、订阅 notify、
+     * 重发现特征）之后 prepare queue 已满，微信译成 10008（GATT PREPARE Q FULL）。
+     * Nest 用固定 15 B 分片、永远远离 20 B 临界值，所以量产稳定。照抄其分片协议，
+     * 不再让「单片大小」随 MTU 协商结果漂移。
+     */
+    const chunks = chunkWifiCredentials(payload)
+    await refreshCharacteristics()
+    const cid = charId(ALBUM_CRED_UUID)
+    console.info('[album-ble][diag] writeCredentials chunks=', chunks.length,
+      'sizes=', chunks.map((c) => c.byteLength).join(','))
+    for (let i = 0; i < chunks.length; i += 1) {
+      await writeOne(cid, chunks[i])
+      if (i < chunks.length - 1) await sleep(WRITE_CHUNK_GAP_MS)
+    }
+    console.info('[album-ble][diag] writeCredentials done')
   }
 
   /** 下发 6 位配对码（ASCII 数字，不带 NUL） */

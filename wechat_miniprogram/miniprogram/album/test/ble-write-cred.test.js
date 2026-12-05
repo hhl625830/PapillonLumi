@@ -99,6 +99,19 @@ test('writeChunks 逐片串行 + 片间 sleep + 复用 writeOne', () => {
   assert.match(wc, /offset \+ chunkSize < view\.length/)
 })
 
+test('writeCredentials 用 chunkWifiCredentials 分片（15B 对齐蝴蝶/Nest），不走 20B 自适应切分', () => {
+  const wc = body(BLE, 'async function writeCredentials(')
+  assert.match(wc, /chunkWifiCredentials\(payload\)/)
+  assert.match(wc, /await writeOne\(/)
+  // 凭据分片不得再走 writeChunks 的 20B 切分（iOS 微信 20B 临界片撞 GATT Prepare Write 队列 → 10008）
+  assert.doesNotMatch(wc, /writeChunks\(ALBUM_CRED_UUID/)
+})
+
+test('writeOne 失败把 errMsg 打全（10008 的真实原因在 errMsg）', () => {
+  const wo = body(BLE, 'async function writeOne(')
+  assert.match(wo, /err && err\.raw && err\.raw\.errMsg/)
+})
+
 test('固件 WRITE_CHR 有 cred_write 日志，可区分「手机没发」与「固件拼错」', () => {
   assert.match(BLE_C, /APP_LOGI\(TAG, "cred_write"/)
   assert.match(BLE_C, /cred_append\(tmp, len\)/)
