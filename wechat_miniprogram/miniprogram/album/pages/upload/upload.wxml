@@ -6,15 +6,6 @@
     <text class="add-text">从相册选择</text>
   </view>
 
-  <!-- A01 构图：默认完整适配零裁切；填满才启用主体保护，失败自动回退 -->
-  <view class="compose-row">
-    <text class="compose-label">画面</text>
-    <view class="compose-opts">
-      <view class="compose-opt {{composeMode === 'contain' ? 'is-active' : ''}}" data-mode="contain" bindtap="setComposeMode">完整适配</view>
-      <view class="compose-opt {{composeMode === 'fill' ? 'is-active' : ''}}" data-mode="fill" bindtap="setComposeMode">填满（保护主体）</view>
-    </view>
-  </view>
-
   <!-- 续传提示条：重进页面且有未完成 upload_id 时出现（设计稿 §6 变体） -->
   <view wx:if="{{resumeBanner.visible}}" class="resume-banner">
     <text class="resume-text">{{resumeBanner.text}}</text>
@@ -41,12 +32,6 @@
         </view>
 
         <view class="item-status">
-          <text
-            wx:if="{{item.path && item.status !== 'done' && item.status !== 'queued' && item.status !== 'uploading'}}"
-            class="st-action crop-action"
-            data-id="{{item.id}}"
-            bindtap="openCrop"
-          >裁切</text>
           <text wx:if="{{item.status === 'transcoding'}}" class="st-text">转码中</text>
           <text wx:elif="{{item.status === 'pending'}}" class="st-text">待上传</text>
           <text wx:elif="{{item.status === 'queued'}}" class="st-text">排队中</text>
@@ -80,40 +65,8 @@
   >{{btnText}}</view>
 </view>
 
-<!-- 离屏 canvas：三层转码与裁切预览绘制用。不能用 display:none，必须真实布局并移到屏幕外 -->
+<!-- 离屏 canvas：三层转码绘制用。不能用 display:none，必须真实布局并移到屏幕外 -->
 <canvas type="2d" id="tc-canvas" class="tc-canvas"></canvas>
-
-<!-- A01 手动裁切：只在方向归一预览上操作，保存后重做三层派生图 -->
-<view wx:if="{{cropEditor.visible}}" class="crop-mask">
-  <view class="crop-dialog" catchtap="noop">
-    <view class="crop-head">
-      <text class="crop-title">调整画面</text>
-      <text class="crop-close" bindtap="closeCrop">取消</text>
-    </view>
-    <view
-      class="crop-frame"
-      style="width: {{cropEditor.frameWidth}}px; height: {{cropEditor.frameHeight}}px;"
-      catchtouchstart="onCropTouchStart"
-      catchtouchmove="onCropTouchMove"
-      catchtouchend="onCropTouchEnd"
-      catchtouchcancel="onCropTouchEnd"
-    >
-      <image class="crop-image" src="{{cropEditor.previewPath}}" mode="scaleToFill"></image>
-      <view
-        class="crop-box"
-        data-resize="0"
-        style="left: {{cropEditor.crop.x * 100}}%; top: {{cropEditor.crop.y * 100}}%; width: {{cropEditor.crop.w * 100}}%; height: {{cropEditor.crop.h * 100}}%;"
-      >
-        <view class="crop-handle" data-resize="1" catchtouchstart="onCropTouchStart"></view>
-      </view>
-    </view>
-    <text class="crop-tip">拖动方框调整位置，拖右下角缩放。相框画面固定为 5:3。</text>
-    <view class="crop-actions">
-      <view class="crop-btn crop-btn-secondary" bindtap="restoreFullImage">恢复完整画面</view>
-      <view class="crop-btn crop-btn-primary" bindtap="saveCrop">使用这个画面</view>
-    </view>
-  </view>
-</view>
 
 <!-- 隐私授权弹窗：由 utils/privacy.js 在需要时拉起，页面不控制显隐 -->
 <privacy-sheet />

@@ -166,59 +166,10 @@ function drawOriented(canvas, img, w, h, orientation, rotate) {
 }
 
 /**
- * A01 构图：默认完整适配（contain，中性留边、零裁切）；仅 fill 模式启用主体启发式，
- * 估计失败/置信不足一律回退 contain。manual 模式使用归一化手动裁切框。
- * L1 / L2 尺寸冻结，设备端仍零二次缩放。
+ * A01 构图：默认完整适配（contain，中性留边、零裁切）；fill 模式启用主体启发式，
+ * 估计失败/置信不足一律回退 contain。UI 已收敛为「用户只上传照片」，不再暴露
+ * 手动裁切与模式切换，构图固定走 contain。L1 / L2 尺寸冻结，设备端零二次缩放。
  */
-/**
- * 为手动裁切生成方向归一的本地预览。坐标与随后 transcode 的 L0 完全一致，
- * 避免 EXIF 旋转后「屏幕上框这里、设备上裁那里」。预览不上传。
- */
-async function createNormalizedPreview(canvas, srcPath, name) {
-  if (!canvas) throw fail('EXIF_INVALID', 'canvas not ready')
-  // 与 transcode 同一处坑：裁切预览同样要经 createImage，先本地化
-  const localized = await localizePath(srcPath)
-  let info
-  try {
-    info = await getImageInfo(localized)
-  } catch (e) {
-    throw fail(isHeicExt(extOf(name)) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'image info failed')
-  }
-  let img
-  try {
-    img = await loadImage(canvas, localized)
-  } catch (e) {
-    throw fail(isHeicExt(extOf(name)) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'decode failed')
-  }
-  const orientation = info.orientation || 'up'
-  const srcW = info.width
-  const srcH = info.height
-  if (!srcW || !srcH || !img.width || !img.height) throw fail('EXIF_INVALID', 'empty image')
-  const quarter = !!QUARTER[orientation]
-  const autoOriented = quarter && srcW !== srcH && img.width === srcH && img.height === srcW
-  let dispW
-  let dispH
-  let rotate
-  if (autoOriented) {
-    dispW = img.width
-    dispH = img.height
-    rotate = false
-  } else if (quarter) {
-    dispW = srcH
-    dispH = srcW
-    rotate = true
-  } else {
-    dispW = srcW
-    dispH = srcH
-    rotate = true
-  }
-  const scale = Math.min(1, LAYERS.L0.maxLongSide / Math.max(dispW, dispH))
-  const width = Math.max(1, Math.round(dispW * scale))
-  const height = Math.max(1, Math.round(dispH * scale))
-  drawOriented(canvas, img, width, height, orientation, rotate)
-  const path = await toTempFile(canvas, width, height, JPEG_QUALITY_LADDER[0])
-  return { path, width, height, orientation, autoOriented }
-}
 
 async function passCompose(canvas, srcPath, dw, dh, quality, options) {
   const img = await loadImage(canvas, srcPath)
@@ -440,6 +391,5 @@ async function transcode(file, canvas, onStage, options) {
 }
 
 module.exports = {
-  transcode,
-  createNormalizedPreview
+  transcode
 }

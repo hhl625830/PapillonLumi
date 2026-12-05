@@ -12,8 +12,7 @@
 const { UPLOAD_ERROR_TEXT, UPLOAD_ERROR_RETRYABLE, LIMITS } = require('../../utils/constants')
 const { formatBytes } = require('../../utils/format')
 const privacy = require('../../utils/privacy')
-const { transcode, createNormalizedPreview } = require('../../utils/transcode')
-const { initialCrop, normalizeCrop, moveCrop, resizeCrop } = require('../../utils/crop')
+const { transcode } = require('../../utils/transcode')
 const uploader = require('../../utils/uploader')
 const resume = require('../../utils/resume')
 const store = require('../../utils/store')
@@ -32,19 +31,6 @@ Page({
     btnDisabled: true,
     /** noop | upload | finish —— 不靠文案判断点击行为，改文案不会把逻辑改坏 */
     btnMode: 'noop',
-    /** A01 构图默认值：contain 完整适配（默认，零裁切）| fill 主体保护填满 */
-    composeMode: 'contain',
-    /** 手动裁切编辑器；图片为方向归一后的本地预览，坐标与 L0 一致 */
-    cropEditor: {
-      visible: false,
-      itemId: '',
-      previewPath: '',
-      imageWidth: 1,
-      imageHeight: 1,
-      frameWidth: 0,
-      frameHeight: 0,
-      crop: { x: 0, y: 0, w: 1, h: 1 }
-    },
     /** 续传提示条（upload-v1.0.md §6 变体）：{ visible, text } */
     resumeBanner: { visible: false, text: '' }
   },
@@ -220,133 +206,6 @@ Page({
     })
   },
 
-  /** A01 构图默认值：只影响之后新选的照片，已入队照片各自保留模式。 */
-  setComposeMode(e) {
-    const mode = e.currentTarget.dataset.mode === 'fill' ? 'fill' : 'contain'
-    this.setData({ composeMode: mode })
-  },
-
-  /** 打开方向归一预览，避免 EXIF 旋转导致裁切坐标错位。 */
-  async openCrop(e) {
-    if (this._uploading || this._tcRunning) {
-      wx.showToast({ title: '等当前照片处理完再裁切', icon: 'none' })
-      return
-    }
-    const id = e.currentTarget.dataset.id
-    const target = this.data.items.find((it) => it.id === id)
-    if (!target || !target.path || ['done', 'queued', 'uploading'].indexOf(target.status) >= 0) return
-
-    wx.showLoading({ title: '正在准备裁切', mask: true })
-    try {
-      const canvas = await this.getCanvasNode()
-      const preview = await createNormalizedPreview(canvas, target.path, target.name)
-      const info = typeof wx.getWindowInfo === 'function' ? wx.getWindowInfo() : wx.getSystemInfoSync()
-      let frameWidth = Math.min(info.windowWidth - 32, 520)
-      let frameHeight = frameWidth * preview.height / preview.width
-      const maxHeight = Math.max(240, info.windowHeight * 0.56)
-      if (frameHeight > maxHeight) {
-        frameHeight = maxHeight
-        frameWidth = frameHeight * preview.width / preview.height
-      }
-      const imageAspect = preview.width / preview.height
-      const crop = target.composeMode === 'manual' && target.manualCrop
-        ? normalizeCrop(target.manualCrop, imageAspect)
-        : initialCrop(imageAspect)
-      this.setData({
-        cropEditor: {
-          visible: true,
-          itemId: id,
-          previewPath: preview.path,
-          imageWidth: preview.width,
-          imageHeight: preview.height,
-          frameWidth,
-          frameHeight,
-          crop
-        }
-      })
-    } catch (err) {
-      console.error('[upload] 准备裁切预览失败', err)
-      wx.showToast({ title: '无法打开裁切，请重试', icon: 'none' })
-    } finally {
-      wx.hideLoading()
-    }
-  },
-
-  closeCrop() {
-    this._cropTouch = null
-    this.setData({ 'cropEditor.visible': false })
-  },
-
-  noop() {},
-
-  onCropTouchStart(e) {
-    const t = e.touches && e.touches[0]
-    if (!t) return
-    this._cropTouch = {
-      x: t.clientX,
-      y: t.clientY,
-      crop: Object.assign({}, this.data.cropEditor.crop),
-      resize: e.currentTarget.dataset.resize === '1'
-    }
-  },
-
-  onCropTouchMove(e) {
-    const touch = this._cropTouch
-    const t = e.touches && e.touches[0]
-    if (!touch || !t) return
-    const frame = this.data.cropEditor
-    const dx = (t.clientX - touch.x) / frame.frameWidth
-    const dy = (t.clientY - touch.y) / frame.frameHeight
-    const imageAspect = frame.imageWidth / frame.imageHeight
-    const crop = touch.resize
-      ? resizeCrop(touch.crop, dx, dy, imageAspect)
-      : moveCrop(touch.crop, dx, dy, imageAspect)
-    this.setData({ 'cropEditor.crop': crop })
-  },
-
-  onCropTouchEnd() {
-    this._cropTouch = null
-  },
-
-  saveCrop() {
-    const editor = this.data.cropEditor
-    const crop = normalizeCrop(editor.crop, editor.imageWidth / editor.imageHeight)
-    this.applyCrop(editor.itemId, crop, 'manual')
-  },
-
-  restoreFullImage() {
-    const editor = this.data.cropEditor
-    this.applyCrop(editor.itemId, null, 'contain')
-  },
-
-  /** 裁切变化会重做三层派生图；旧票/旧 ETag 必须作废，不能把新图配进旧 upload_id。 */
-  applyCrop(id, crop, mode) {
-    const target = this.data.items.find((it) => it.id === id)
-    if (!target || this._uploading || ['done', 'queued', 'uploading'].indexOf(target.status) >= 0) return
-    if (target.resumeKey) resume.remove(target.resumeKey)
-    delete this._layerBuffers[id]
-    const items = this.data.items.map((it) => it.id === id ? Object.assign({}, it, {
-      status: 'transcoding',
-      composeMode: mode,
-      manualCrop: crop,
-      layers: null,
-      ticket: null,
-      etags: {},
-      contentSha256: '',
-      mediaType: '',
-      perceptualHash: '',
-      capturedAt: '',
-      derivedText: '',
-      progress: 0,
-      errorCode: '',
-      errorText: ''
-    }) : it)
-    this.setData({ items, 'cropEditor.visible': false }, () => {
-      this.refreshButton()
-      this.runTranscode()
-    })
-  },
-
   buildItem(file) {
     seq += 1
     const size = file.size || 0
@@ -373,9 +232,7 @@ Page({
       layers: null,
       derivedText: '',
       contentSha256: '',
-      capturedAt: '',
-      composeMode: this.data.composeMode,
-      manualCrop: null
+      capturedAt: ''
     }
   },
 
@@ -417,12 +274,7 @@ Page({
       .then((canvas) =>
         transcode(
           { path: next.path, size: next.size, name: next.name },
-          canvas,
-          undefined,
-          {
-            mode: next.composeMode || this.data.composeMode,
-            manualCrop: next.manualCrop || null
-          }
+          canvas
         )
       )
       .then((res) => {
