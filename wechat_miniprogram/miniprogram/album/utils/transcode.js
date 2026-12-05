@@ -79,6 +79,37 @@ function getImageInfo(src) {
   })
 }
 
+/**
+ * iOS 真机：canvas 2d 的 createImage() 无法加载 wx.chooseMedia 返回的
+ * `http://tmp/` 临时文件 —— 同一个路径 `<image>` 组件能显示、getImageInfo 能读，
+ * 唯独 createImage 会 onerror，转码于是只能抛 EXIF_INVALID，用户看到
+ * 「照片信息损坏」但文件其实完好（缩略图正常就是证据）。
+ *
+ * 解法：先把临时文件复制进用户目录，得到 `wxfile://usr/` 本地路径，再交给
+ * createImage / getImageInfo（两者都稳定支持本地用户文件）。复制失败退回原路径，
+ * 让后续逻辑按原路径再试一次，绝不因为「增强」而阻断上传。
+ */
+function localizePath(filePath) {
+  if (!filePath || !/^https?:\/\/(tmp|usr)\//.test(filePath)) {
+    return Promise.resolve(filePath)
+  }
+  const extMatch = /\.([a-zA-Z0-9]+)$/.exec(filePath.split('?')[0])
+  const ext = extMatch ? extMatch[1] : 'jpg'
+  const dest = wx.env.USER_DATA_PATH + '/tc_' + Date.now() + '_' +
+    Math.random().toString(36).slice(2, 8) + '.' + ext
+  return new Promise((resolve) => {
+    wx.getFileSystemManager().copyFile({
+      srcPath: filePath,
+      destPath: dest,
+      success: () => resolve(dest),
+      fail: (err) => {
+        console.warn('[transcode] 临时文件本地化失败，退回原路径', filePath, (err && err.errMsg) || err)
+        resolve(filePath)
+      }
+    })
+  })
+}
+
 function loadImage(canvas, src) {
   return new Promise((resolve, reject) => {
     const img = canvas.createImage()
@@ -145,15 +176,17 @@ function drawOriented(canvas, img, w, h, orientation, rotate) {
  */
 async function createNormalizedPreview(canvas, srcPath, name) {
   if (!canvas) throw fail('EXIF_INVALID', 'canvas not ready')
+  // 与 transcode 同一处坑：裁切预览同样要经 createImage，先本地化
+  const localized = await localizePath(srcPath)
   let info
   try {
-    info = await getImageInfo(srcPath)
+    info = await getImageInfo(localized)
   } catch (e) {
     throw fail(isHeicExt(extOf(name)) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'image info failed')
   }
   let img
   try {
-    img = await loadImage(canvas, srcPath)
+    img = await loadImage(canvas, localized)
   } catch (e) {
     throw fail(isHeicExt(extOf(name)) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'decode failed')
   }
@@ -225,13 +258,17 @@ async function transcode(file, canvas, onStage, options) {
 
   const ext = extOf(file.name)
 
+  // iOS 真机 createImage 加载不了 http://tmp 临时文件，先复制到用户目录
+  const srcPath = await localizePath(file.path)
+
   // ---- 1. 读图片信息（宽高 + EXIF 方向） ----
   stage('meta')
   let info
   try {
-    info = await getImageInfo(file.path)
+    info = await getImageInfo(srcPath)
   } catch (e) {
-    // getImageInfo 失败通常是格式不支持或文件损坏
+    // getImageInfo 失败通常是格式不支持或文件损坏；打出 errMsg 便于真机定位
+    console.error('[transcode] getImageInfo 失败', file.path, (e && e.errMsg) || e)
     throw fail(isHeicExt(ext) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'image info failed')
   }
 
@@ -241,13 +278,14 @@ async function transcode(file, canvas, onStage, options) {
   if (!srcW || !srcH) throw fail('EXIF_INVALID', 'zero size')
 
   // ---- 2. 读 EXIF（仅取 captured_at 与 GPS 痕迹，失败不阻断） ----
-  const meta = await exif.readExif(file.path)
+  const meta = await exif.readExif(srcPath)
 
   // ---- 3. 载入原图 ----
   let img
   try {
-    img = await loadImage(canvas, file.path)
+    img = await loadImage(canvas, srcPath)
   } catch (e) {
+    console.error('[transcode] 原图解码失败', srcPath, (e && e.message) || e)
     throw fail(isHeicExt(ext) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'decode failed')
   }
 
@@ -368,6 +406,15 @@ async function transcode(file, canvas, onStage, options) {
       hasExif: verify.hasExif,
       hasGps: verify.hasGps
     })
+  }
+
+  // 原图本地化副本转码后即失效，及时释放用户目录配额（chooseMedia 的临时路径不能删）
+  if (srcPath !== file.path) {
+    try {
+      wx.getFileSystemManager().unlink({ filePath: srcPath, fail: () => {} })
+    } catch (e) {
+      /* 忽略 */
+    }
   }
 
   return {
