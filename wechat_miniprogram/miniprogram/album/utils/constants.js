@@ -92,7 +92,7 @@ function getApiBase() {
  *   3. 全表探不通时不再假装「网络中断」，抛 BACKEND_UNREACHABLE 并列出试过的每个地址，
  *      见 makeUnreachableError 与 home 页的提示。
  */
-const DEV_LAN_CANDIDATES = ['http://192.168.1.25:8000']
+const DEV_LAN_CANDIDATES = ['http://192.168.1.10:8000']
 
 /** 探测超时。900ms 够局域网往返，又不至于让首屏白等 */
 const PROBE_MS = 900
