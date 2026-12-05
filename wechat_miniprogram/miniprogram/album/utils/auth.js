@@ -6,7 +6,7 @@
  *
  * 注意：code 只能发到服务端换 session_key，前端不接触 session_key。
  */
-const { API, resolveApiBase } = require('./constants')
+const { API, resolveApiBase, DEV_FIXED_LOGIN_CODE } = require('./constants')
 
 const STORAGE_KEY = 'session'
 
@@ -43,6 +43,9 @@ function clearSession() {
 }
 
 function wxLogin() {
+  // 联调固定身份：wx.login 的 code 是一次性随机码，后端 mock 据此派生 openid
+  // 会每次登录都变 → 每次新建家庭。填了固定值后同一 code 恒得同一 openid。
+  if (DEV_FIXED_LOGIN_CODE) return Promise.resolve(DEV_FIXED_LOGIN_CODE)
   return new Promise((resolve, reject) => {
     wx.login({
       success: (res) => (res.code ? resolve(res.code) : reject(new Error('wx.login 未返回 code'))),

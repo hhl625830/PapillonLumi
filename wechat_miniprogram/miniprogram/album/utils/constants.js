@@ -39,6 +39,14 @@ function detectEnv() {
 
 const ENV = detectEnv()
 
+/**
+ * 开发固定登录码（默认空 = 走真实 wx.login）。
+ * 后端 mock 的 openid = sha256(code)，而 wx.login 的 code 一次性随机 → 每次登录
+ * openid 都变 → 每次新建家庭 → 已绑设备「看起来」永远在别人家（claim 409）。
+ * 填非空值后同码恒得同一身份、同一家庭，与生产一致。提审/发布前必须置空。
+ */
+const DEV_FIXED_LOGIN_CODE = ''
+
 /** 真机调试用的接口地址覆盖键（见 getApiBase） */
 const API_BASE_OVERRIDE_KEY = 'api_base_override'
 
@@ -460,6 +468,7 @@ const ALBUM_BLE = {
 
 module.exports = {
   ENV,
+  DEV_FIXED_LOGIN_CODE,
   ALBUM_BLE,
   API_BASE,
   getApiBase,
