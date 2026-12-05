@@ -65,7 +65,8 @@ function quiet(fn) {
     })
 }
 
-const REAL = 'http://192.168.1.10:8000'
+/** 真实候选地址从常量表取：DHCP 换 IP 后测试不该假失败 */
+const REAL = require('../utils/constants').DEV_LAN_CANDIDATES[0]
 /** 后端 /healthz 真实返回体；桩必须用它，否则「校验响应体」的实现会判不健康 */
 const HEALTHY_BODY = { ok: true, db: 'pglite' }
 

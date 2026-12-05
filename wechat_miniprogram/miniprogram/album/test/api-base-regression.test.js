@@ -179,7 +179,7 @@ test('A5 存储里追加的候选若是垃圾字符串，不会污染候选表',
 
 test('B1 L-1：候选全回 404（端口被别的服务占着）→ 必须拒绝，且业务请求一条都不发过去', async () => {
   reset()
-  const wrong = 'http://192.168.1.10:8000'
+  const wrong = DEV_LAN_CANDIDATES[0]
   requestImpl = allStatus(404, '<html>not found</html>')
 
   await quiet(async () => {
@@ -285,7 +285,7 @@ test('B6 后端起着但 /healthz 5xx：不得说成「后端没启动」', asyn
 test('B7 混合：一台无响应 + 一台 4xx → 拒绝且地址清单不丢', async () => {
   reset()
   requestImpl = (opts) => {
-    if (opts.url.indexOf('192.168.1.10') >= 0) opts.success({ statusCode: 404 })
+    if (opts.url.indexOf(DEV_LAN_CANDIDATES[0]) >= 0) opts.success({ statusCode: 404 })
     else opts.fail(new Error('offline'))
   }
 
@@ -293,7 +293,7 @@ test('B7 混合：一台无响应 + 一台 4xx → 拒绝且地址清单不丢',
     await assert.rejects(resolveApiBase(), (err) => {
       isBackendError(err)
       const listed = [].concat(err.tried || [], err.reached || [], err.alien || [])
-      assert.ok(listed.indexOf('http://192.168.1.10:8000') >= 0, '有响应的那条必须在清单里')
+      assert.ok(listed.indexOf(DEV_LAN_CANDIDATES[0]) >= 0, '有响应的那条必须在清单里')
       return true
     })
   })
@@ -390,7 +390,7 @@ test('C1 正式版：0 次存储读取、0 次探测请求、固定 prod', () =>
     let probeCalls = 0
     global.wx = {
       getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release' } }),
-      getStorageSync: () => { storageReads += 1; return 'http://192.168.1.10:8000' },
+      getStorageSync: () => { storageReads += 1; return 'http://10.0.0.1:8000' },
       request: () => { probeCalls += 1 }
     }
     const c = require(${JSON.stringify(constantsPath)})
