@@ -352,7 +352,9 @@ function createSession() {
       })
       discoveredChr = {}
       ;(chr.characteristics || []).forEach((c) => {
-        discoveredChr[normalizeUuid(c.uuid)] = c.uuid
+        // 连 properties 一起记：写的时候要按设备「实际声明」的写能力选 writeType，
+        // 盲猜 'write' 在只声明无响应写的固件上会直接 10008。
+        discoveredChr[normalizeUuid(c.uuid)] = { uuid: c.uuid, props: c.properties || {} }
       })
       const allOK = need.every((n) => !!discoveredChr[normalizeUuid(n)])
       console.info('[album-ble][diag] chr attempt=' + attempt,
@@ -366,9 +368,15 @@ function createSession() {
 
   /** 把特征常量换成设备发现阶段回报的原值；discover 前调用会抛 10006 */
   function charId(constant) {
-    const actual = discoveredChr[normalizeUuid(constant)]
-    if (!actual) throw normalize({ errCode: 10005 })
-    return actual
+    const rec = discoveredChr[normalizeUuid(constant)]
+    if (!rec) throw normalize({ errCode: 10005 })
+    return rec.uuid
+  }
+
+  /** 设备对该特征实际声明的写能力；未发现时返回空对象（调用方按默认处理） */
+  function charProps(constant) {
+    const rec = discoveredChr[normalizeUuid(constant)]
+    return (rec && rec.props) || {}
   }
 
   /**
@@ -482,27 +490,49 @@ function createSession() {
   }
 
   /**
-   * 写单片，失败时按 write ⇄ writeNoResponse 换档重试一次。
+   * 写单片。writeType 按设备「实际声明」的写能力选，不再盲猜：
    *
-   * 真机（iOS 微信）坑：同一个特征，微信报的 writeType 支持情况与固件 GATT 属性
-   * 经常对不上——固件 CRED 同时开了 WRITE|WRITE_NO_RSP，但微信 'write' 带响应写
-   * 在 iOS 上常直接 10008「系统异常」（字节根本没出手机）。同项目 page-ble.js /
-   * nest-provision 早就用换档重试兜这个；这里照搬，避免只试一种就判失败。
+   * 官方文档（腾讯云 BLE / 微信社区）明确两点：
+   *   1. iOS 默认优先「带响应写」，Android 优先「无响应写」；
+   *   2. 10008 是**从机回包**的 ATT_ERR_INVALID_VALUE_SIZE（"value's length is invalid"），
+   *      不是本地长度判断——所以 len 只有 7 也报 10008 时，换长度没用。
+   *
+   * 真机实测（2026-12-05）：固件 CRED 同时声明 WRITE|WRITE_NO_RSP，但 iOS 微信
+   * 直接用 'write' 两片全 10008、设备侧无 cred_write；换 'writeNoResponse' 后 API
+   * 报成功、界面显示「已发送」，设备依旧无 cred_write —— iOS 的无响应写是**静默失败**，
+   * 字节不出手机。所以这里必须先看 properties：设备支持带响应写就只用 'write'
+   * （能确认真正送达），只有它不可用时才退 'writeNoResponse'，且失败必须抛出、
+   * 绝不能静默当成功。
    */
+  function pickWriteType(cid) {
+    const props = charProps(cid)
+    const hasWrite = props.write === true
+    const hasNoRsp = props.writeNoResponse === true
+    // 照抄电子蝴蝶（已量产、配网稳定的实现）：凭据分片 noResponse 优先。
+    // 依据 page-ble.js:775 —— wifiCredWriteType = writeNoResponse ? 'writeNoResponse' : 'write'。
+    // 凭据是吞吐优先的多片写，逐片等响应在 iOS 上既慢又容易撞 10008。
+    if (hasNoRsp) return 'writeNoResponse'
+    if (hasWrite) return 'write'
+    return 'write'
+  }
+
   async function writeOne(cid, buffer) {
     const opts = {
       deviceId: connectedId,
       serviceId: discoveredSvcId,
       characteristicId: cid
     }
+    const primary = pickWriteType(cid)
     try {
       await call(wx.writeBLECharacteristicValue, Object.assign({}, opts, {
-        value: buffer, writeType: 'write'
+        value: buffer, writeType: primary
       }))
     } catch (err) {
-      // 只有「写类型不匹配 / 系统异常」才换档；断链、未初始化等换档无意义
+      // 带响应写被从机拒绝时，才退无响应写；反过来（noResponse 失败）不退回 write，
+      // 因为 noResponse 的失败本来就是静默的，退回只会制造"假成功"
+      if (primary !== 'write') throw err
       if (!(err && (err.errCode === 10008 || err.errCode === 10007))) throw err
-      console.warn('[album-ble][diag] write 10008/10007 换 writeNoResponse 重试 len=', buffer.byteLength)
+      console.warn('[album-ble][diag] write 10008/10007 退 writeNoResponse len=', buffer.byteLength)
       await call(wx.writeBLECharacteristicValue, Object.assign({}, opts, {
         value: buffer, writeType: 'writeNoResponse'
       }))

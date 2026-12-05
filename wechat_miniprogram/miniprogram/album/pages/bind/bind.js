@@ -598,10 +598,18 @@ Page({
         this._unsubStatus()
         this._unsubStatus = null
       }
-      // 先订阅状态再写凭据：固件处理很快，反过来会漏掉第一帧 CRED_OK
-      this._unsubStatus = await session.subscribeStatus((s) => this.onStatus(s))
-      if (this._leaving || this._session !== session) return
+      /*
+       * 顺序按电子蝴蝶（量产稳定）来：**先写凭据，写完再订阅 STATUS**。
+       *
+       * 原来这里是「先订阅 STATUS notify → 立即写凭据」，恰好踩中官方文档点名的
+       * 10008 触发场景（notify 订阅成功后立刻写特征值，iOS 报「系统异常」、
+       * 字节不出手机）。真机现象完全对得上：两片全 10008，设备侧没有 cred_write。
+       * 写完再订阅不丢状态：subscribeStatus 内部会 read 一次 STATUS 拿当前值，
+       * 固件此刻的 CRED_OK / BAD_CRED 都能读到。
+       */
       await session.writeCredentials(ssid, psk)
+      if (this._leaving || this._session !== session) return
+      this._unsubStatus = await session.subscribeStatus((s) => this.onStatus(s))
       if (this._leaving || this._session !== session) return
       this.setData({ stepText: 'Wi‑Fi 信息已发送，正在连接…' })
       // 不等通知往下走：CRED_OK / NET_UP / BOUND 都由 onStatus 推
