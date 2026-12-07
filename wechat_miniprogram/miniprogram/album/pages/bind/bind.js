@@ -1190,11 +1190,17 @@ Page({
     await this.ensureBaseline()
     if (this._leaving) return
     if (!this._bindSn && !this._baselineIds) {
-      // 既没有 SN 也没有基线 → 没有任何判据能确认「这次绑的是哪台」，宁可不给码
+      /*
+       * 既没有 SN 也没有基线 → 没有任何判据能确认「这次绑的是哪台」，宁可不给码。
+       *
+       * 但别写成「网络异常」：真实原因是 INFO 里没读到序列号，跟网络无关。照原文案，
+       * 用户点「再试一次」会重新扫描并重读 INFO（往往第二次就拿到了），却因为屏幕上写着
+       * 「网络异常」而以为该去查 Wi-Fi/信号 —— 又是一个指错方向的提示。
+       */
       this.setData({
         scene: 'error',
         errorCanRetry: true,
-        errorText: '网络异常，请稍后重试'
+        errorText: '没能确认这次连的是哪台相框（相框没有上报序列号）。请碰一下相框屏幕唤醒它，再点「再试一次」。'
       })
       return
     }
