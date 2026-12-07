@@ -696,6 +696,8 @@ Page({
     if (mine.length > 0) {
       // 云端确认归属后才宣布成功：BLE 用完即断
       this.cleanupBle()
+      // 这台已经在账号里了，但首页可能还不知道（例如上一次绑定后没刷新过）
+      this.markDeviceChanged()
       this.setData({ scene: 'bound', stepText: '', deviceName: mine[0].name || '相框' })
       return
     }
@@ -1096,10 +1098,10 @@ Page({
        *
        * 首页 onShow 有 30s 节流（home.js:16 REFRESH_THROTTLE），唯一能绕过它的就是
        * store.assetsChangedAfter。bind 以前不是 store 的生产方，于是：绑完回相册页 →
-       * 30s 内仍显示「还没有连接相框 / 去连接」→ 用户点进去 → 又落到配网引导。
-       * 「反复要求配网」的最后一环就是这里。别指望 finish() 补 —— 用户可能直接点返回。
+       * 30s 内仍显示「还没有连接相框 / 去连接」→ 用户以为没绑上，又进连接页。
+       * 「反复要求配网」的最后一环就是这里。别只在 finish() 补 —— 用户可能直接点返回。
        */
-      store.markAssetsChanged()
+      this.markDeviceChanged()
       this.setData({
         scene: 'bound',
         stepText: '',
@@ -1367,6 +1369,20 @@ Page({
     })
   },
 
+  /**
+   * 通知首页「这台设备的绑定状态变了」。
+   *
+   * 判据集中在方法里而不是散落三处 setData({scene:'bound'})：
+   *   - 只有 boundExisting === false 才标 —— 账号里本来就有相框的现状屏什么都没变，
+   *     标记只会让首页白打一次请求；
+   *   - 首页 onShow 的 30s 节流（home.js:16）只有 store.assetsChangedAfter 能绕过，
+   *     不标就会出现「刚绑好 → 回首页 → 仍说『还没有连接相框』」这个谎。
+   */
+  markDeviceChanged() {
+    if (this.data.boundExisting) return
+    store.markAssetsChanged()
+  },
+
   finish() {
     /*
      * 两种来路的「开始传照片」不是同一件事：
@@ -1378,11 +1394,9 @@ Page({
      */
     // 换相框后清掉旧的 device 摘要，否则上传完的自动上屏会发给上一台设备
     command.resetCache()
-    /*
-     * 再标一次「数据变了」：checkBound 之外还有别的确认路径（finishIfAlreadyMine），
-     * 以及「换一台」之后再返回首页的情况。store 的标记是时间戳，重复标只更新时刻，无副作用。
-     */
-    store.markAssetsChanged()
+    // 兜底：用户没点「开始传照片」而是用返回手势离开时，checkBound 那一刻的标记已生效；
+    // 这里再标一次，覆盖 finishIfAlreadyMine 之后立刻 finish 的顺序（幂等，只更新时间戳）
+    this.markDeviceChanged()
     if (this.data.boundExisting) {
       const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : []
       if (pages.length > 1) {
