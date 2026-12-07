@@ -26,7 +26,22 @@ App({
      * 登录交给相册首个请求触发：无 token → 401 → refreshNow() → login()，链路自愈。
      */
     albumPrivacy.init()
+    this.initCloud()
     this.checkUpdate()
+  },
+
+  /**
+   * 云托管只能全局 init 一次。蝴蝶 BLE 页面完全用不到云能力，
+   * 老基础库 / 未开通云开发的环境里 wx.cloud 可能不存在，必须静默跳过，
+   * 绝不能因为一次云初始化失败把整个 App 白屏。
+   */
+  initCloud() {
+    try {
+      if (typeof wx === 'undefined' || !wx || !wx.cloud || typeof wx.cloud.init !== 'function') return
+      wx.cloud.init({ traceUser: true })
+    } catch (e) {
+      console.warn('[app] wx.cloud.init 失败，已跳过云能力', (e && e.errMsg) || e)
+    }
   },
 
   /**

@@ -18,11 +18,14 @@
  *   这样进度是逐张推进的，不会出现「6 个进度条同时卡在 20%」。
  */
 const { API } = require('./constants')
+const { callContainer } = require('./cloud-call')
 const request = require('./request')
 const exif = require('./exif')
 
-/** 单层 PUT 超时：1MB 以内的图在弱网下 120s 足够 */
+/** 单层 PUT 超时：1MB 以内的图在弱网下 120s 足够（wx.request 通道） */
 const PUT_TIMEOUT_MS = 120000
+/** callContainer 平台硬上限 15s：超时按可重试处理，不换票 */
+const CONTAINER_PUT_TIMEOUT_MS = 15000
 /** 票面剩余有效期低于此值就不再开新层的 PUT：签着签着过期比直接换票更糟 */
 const TICKET_SAFETY_MS = 5000
 /** 整个上传最多换票一次：第二次仍失败说明不是过期问题 */
@@ -139,11 +142,80 @@ function remainingMs(ticket) {
   return minExpire * 1000 - (Date.now() - ticket.__fetchedAt)
 }
 
-/** 单层 PUT，返回 ETag */
-function putLayer(url, buf, headers, token) {
+/**
+ * 单层 PUT，返回 ETag。
+ *
+ * 有 put.container_path 时走 callContainer（prod 的默认路径），否则原样回落 wx.request。
+ * 两条通道共用“状态判定 + ETag 提取”，但各自的超时/中止语义不同：
+ *   · 容器通道 15s 硬上限，没有可 abort 的 task，超时按可重试处理（putWithRetry 不动）；
+ *   · wx.request 仍是 120s，abort() 只登记这条路。
+ */
+function putLayer(url, buf, headers, token, put) {
+  const viaContainer = !!(put && put.container_path)
+  const forwarded = Object.assign({}, headers || {}, (put && put.headers) || {})
+  /*
+   * callContainer 的 header 默认 content-type: application/json，会把 ArrayBuffer 序列化成
+   * JSON 字符串，后端验签直接 403。这里必须显式带上票面的 Content-Type（默认 image/jpeg），
+   * 且只保留一个规范写法，避免大小写两份头被网关合并。
+   */
+  Object.keys(forwarded).forEach((k) => {
+    if (String(k).toLowerCase() === 'content-type' && k !== 'Content-Type') delete forwarded[k]
+  })
+  forwarded['Content-Type'] = pickHeader(forwarded, 'content-type') || 'image/jpeg'
+
   return new Promise((resolve, reject) => {
-    let task = null
-    task = wx.request({
+    const onSuccess = (res) => {
+      if (!viaContainer) untrack(token, s_task)
+      const status = res && typeof res.statusCode === 'number' ? res.statusCode : 200
+      if (status >= 200 && status < 300) {
+        /* callContainer 的 res.header 不一定透传 ETag，后端也在 body 里回了一份 */
+        const etag = pickHeader(res && res.header, 'etag') ||
+          ((res && res.data && res.data.etag) ? String(res.data.etag) : '')
+        resolve(etag)
+        return
+      }
+      /*
+       * 401/403/404 几乎只有一个成因：签名过期或策略不匹配。
+       * 重试同一个 URL 不会变好，必须换票 —— 归到内部码 EXPIRED。
+       */
+      const code =
+        status === 401 || status === 403 || status === 404
+          ? EXPIRED
+          : status >= 500
+          ? 'NETWORK'
+          : 'SERVER'
+      const e = fail(code, 'put_http_' + status)
+      e.statusCode = status
+      reject(e)
+    }
+
+    const onFail = (err) => {
+      if (!viaContainer) untrack(token, s_task)
+      const msg = (err && err.errMsg) || (err && err.message) || ''
+      if (/abort/i.test(msg)) {
+        const e = fail('ABORTED', msg)
+        e.aborted = true
+        reject(e)
+        return
+      }
+      const e = fail(/timeout|超时/i.test(msg) ? 'UPLOAD_TIMEOUT' : 'NETWORK', msg)
+      e.errMsg = msg
+      reject(e)
+    }
+
+    let s_task = null
+    if (viaContainer) {
+      // path 原样传（含 %2F / + 的 query），不做二次编码
+      callContainer({
+        path: put.container_path,
+        method: 'PUT',
+        data: buf,
+        header: forwarded
+      }).then(onSuccess, onFail)
+      return
+    }
+
+    s_task = wx.request({
       url,
       method: 'PUT',
       /*
@@ -154,43 +226,11 @@ function putLayer(url, buf, headers, token) {
       // 对象存储 200 的响应体为空，按 json 解析会走一遍无意义的 JSON.parse
       dataType: 'text',
       timeout: PUT_TIMEOUT_MS,
-      header: Object.assign({}, headers),
-      success: (res) => {
-        untrack(token, task)
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          resolve(pickHeader(res.header, 'etag'))
-          return
-        }
-        /*
-         * 401/403/404 几乎只有一个成因：签名过期或策略不匹配。
-         * 重试同一个 URL 不会变好，必须换票 —— 归到内部码 EXPIRED。
-         */
-        const code =
-          res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 404
-            ? EXPIRED
-            : res.statusCode >= 500
-            ? 'NETWORK'
-            : 'SERVER'
-        const e = fail(code, 'put_http_' + res.statusCode)
-        e.statusCode = res.statusCode
-        reject(e)
-      },
-      fail: (err) => {
-        untrack(token, task)
-        const msg = (err && err.errMsg) || ''
-        // abort 造成的 fail 不该被当成网络错误重试
-        if (/abort/i.test(msg)) {
-          const e = fail('ABORTED', msg)
-          e.aborted = true
-          reject(e)
-          return
-        }
-        const e = fail(/timeout|超时/i.test(msg) ? 'UPLOAD_TIMEOUT' : 'NETWORK', msg)
-        e.errMsg = msg
-        reject(e)
-      }
+      header: Object.assign({}, headers || {}),
+      success: onSuccess,
+      fail: onFail
     })
-    track(token, task)
+    track(token, s_task)
   })
 }
 
@@ -199,7 +239,7 @@ async function putWithRetry(put, buf, token) {
   let lastErr = null
   for (let attempt = 0; attempt <= PUT_RETRY; attempt++) {
     try {
-      return await putLayer(put.url, buf, put.headers || {}, token)
+      return await putLayer(put.url, buf, put.headers || {}, token, put)
     } catch (e) {
       lastErr = e
       if (e.aborted) throw e
@@ -441,5 +481,8 @@ module.exports = {
   uploadAsset,
   runPool,
   makeKeys,
-  abort
+  abort,
+  /* 单测可直接驱动一层 PUT（容器 / wx.request 两条分支） */
+  putLayer,
+  CONTAINER_PUT_TIMEOUT_MS
 }

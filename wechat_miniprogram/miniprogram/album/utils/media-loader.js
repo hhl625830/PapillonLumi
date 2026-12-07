@@ -13,6 +13,10 @@
  * 的网络图片限制）把图落到本地临时文件，再把**本地路径**交给 `<image>`。
  * 本地文件没有 host、没有 query、没有签名，`<image>` 只剩「读文件」这一件事。
  *
+ * 云托管补充：prod 下没有合法域名，`wx.downloadFile` 直连绝对 URL 会失败。
+ * 改为从绝对 URL 剥离 origin 得到 path+query（host 不参与签名），走 callContainer
+ * 取 ArrayBuffer，再写进 USER_DATA_PATH；失败仍 resolve('')，兜底语义不变。
+ *
  * 四条硬约束：
  *   1. **绝不阻断渲染**：下载失败返回空串，调用方继续用远程 URL 兜底 ——
  *      `src="{{item.thumb_local || item.thumb_url}}"`。图片可以裂，页面不能空；
@@ -22,6 +26,9 @@
  *   4. **纯逻辑可单测**：并发队列（mapWithLimit）、状态码判定、字段映射都不依赖 wx，
  *      `preload` 支持注入 downloader —— 模块顶层不调用 wx，测试里可以安全 require。
  */
+
+const { ENV } = require('./constants')
+const { callContainer } = require('./cloud-call')
 
 /** 并发上限：6 已能跑满局域网带宽，再多会把同源的接口请求挤在后面 */
 const DEFAULT_CONCURRENCY = 6
@@ -90,6 +97,49 @@ function mapWithLimit(items, limit, worker) {
 }
 
 /**
+ * 绝对 URL → callContainer 的 path（path + query，原样保留编码）。
+ *
+ * 这是 rewriteOrigin 的逆操作，只剥 origin，不解 query —— `%2F` / `+` 一旦被
+ * decodeURIComponent 再拼回去，后端按原始 key 验签就会失败。
+ * 非绝对 http(s) 地址（本地临时文件等）返回空串，由调用方走失败兜底。
+ *
+ * @param {string} url
+ * @returns {string} 以 / 开头的相对路径；不适用时为空串
+ */
+function toContainerPath(url) {
+  if (typeof url !== 'string') return ''
+  /* 已经是相对路径（例如票据直接下发的 container_path）就原样用 */
+  if (url.charAt(0) === '/') return url
+  const m = /^(https?):\/\/([^/?#]+)([\s\S]*)$/i.exec(url)
+  if (!m) return ''
+  /* iOS 上本地临时文件就是 http://tmp/... / http://usr/...，不能发给容器 */
+  if (['tmp', 'usr'].indexOf(m[2].toLowerCase()) >= 0) return ''
+  const rest = m[3] || ''
+  return rest.charAt(0) === '/' ? rest : '/' + rest
+}
+
+/** 把 ArrayBuffer 落进 USER_DATA_PATH 下的唯一文件名，返回本地路径；失败返回空串 */
+function writeLocalImage(buf) {
+  try {
+    const fs = wx.getFileSystemManager && wx.getFileSystemManager()
+    const dir = (wx.env && wx.env.USER_DATA_PATH) || ''
+    if (!fs || typeof fs.writeFile !== 'function' || !dir) return ''
+    const name = 'media_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10) + '.jpg'
+    const filePath = dir.replace(/\/$/, '') + '/' + name
+    return new Promise((resolve) => {
+      fs.writeFile({
+        filePath,
+        data: buf,
+        success: () => resolve(filePath),
+        fail: () => resolve('')
+      })
+    })
+  } catch (e) {
+    return Promise.resolve('')
+  }
+}
+
+/**
  * 下载一个媒体 URL 到本地临时文件。
  *
  * **永远 resolve**：成功给本地路径，失败给 `''`。理由见文件头约束 1 ——
@@ -102,6 +152,33 @@ function downloadToLocal(url) {
   return new Promise((resolve) => {
     if (!url || typeof url !== 'string') {
       resolve('')
+      return
+    }
+    if (ENV === 'prod') {
+      /* prod 没有合法域名：把绝对 URL 的 origin 剥掉，走 callContainer 私有链路取字节 */
+      const containerPath = toContainerPath(url)
+      if (!containerPath) {
+        resolve('')
+        return
+      }
+      callContainer({ path: containerPath, method: 'GET', responseType: 'arraybuffer' }).then(
+        (res) => {
+          const status = res && typeof res.statusCode === 'number' ? res.statusCode : 200
+          const buf = res && res.data
+          const isBinary = typeof ArrayBuffer !== 'undefined' &&
+            (buf instanceof ArrayBuffer || ArrayBuffer.isView(buf))
+          if (!(status >= 200 && status < 300) || !isBinary) {
+            console.error('[media] callContainer 失败', url, 'bad status/body', status)
+            resolve('')
+            return
+          }
+          Promise.resolve(writeLocalImage(buf)).then(resolve, () => resolve(''))
+        },
+        (err) => {
+          console.error('[media] callContainer 失败', url, (err && err.errMsg) || 'download fail', 0)
+          resolve('')
+        }
+      )
       return
     }
     if (typeof wx === 'undefined' || !wx || typeof wx.downloadFile !== 'function') {
@@ -177,6 +254,7 @@ module.exports = {
   DEFAULT_CONCURRENCY,
   localFieldName,
   mapWithLimit,
+  toContainerPath,
   downloadToLocal,
   preload
 }

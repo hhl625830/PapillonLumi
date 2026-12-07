@@ -1,8 +1,18 @@
 /**
  * constants.js — 环境与协议常量
  *
- * 📌 上线前待替换：API_BASE.prod 的真实域名（当前为占位，不可用于生产）
+ * 📌 云托管迁移：正式版不再用 `wx.request` + 备案域名，改走 `wx.cloud.callContainer`。
+ *    prod 的接口基址固定为空串（表示「无 host，走容器通道」）；环境 ID 与服务名在下面两项配置。
  */
+
+/**
+ * 云托管环境 ID（微信云托管控制台 → 环境 → 环境 ID）。
+ * 留空时 callContainer 会报环境不存在 —— 开通后必须填这里，不能在业务代码里散落。
+ */
+const CLOUD_ENV = ''
+
+/** 云托管服务名，即 X-WX-SERVICE 的值（服务管理 → 服务列表） */
+const CLOUD_SERVICE = 'album-backend'
 
 const API_BASE = {
   /**
@@ -15,8 +25,8 @@ const API_BASE = {
    * 所以地址不再写死在唯一位置，而是"候选表 + 探测"，见 resolveApiBase。
    */
   dev: 'http://127.0.0.1:8000',
-  /** TODO 替换为真实域名（必须已备案 + 配进公众平台 request 合法域名） */
-  prod: 'https://api.example.com'
+  /** 空串 = 走 wx.cloud.callContainer，不拼绝对 URL（host 不参与签名） */
+  prod: ''
 }
 
 /**
@@ -301,7 +311,9 @@ function resetResolvedBase() {
  * 一个死地址被缓存到进程结束，用户下拉重试永远打在同一处，只能杀进程重进。
  */
 function resolveApiBase() {
-  if (ENV === 'prod') return Promise.resolve(API_BASE.prod)
+  /* 正式版没有「基址」这个概念：callContainer 只需要 path，平台自己选 host。
+   * 返回空串而不是 URL，避免有人拿它去拼 wx.request（那样又要备案域名）。 */
+  if (ENV === 'prod') return Promise.resolve('')
 
   if (s_resolved) return Promise.resolve(s_resolved)
   if (s_probing) return s_probing
@@ -536,6 +548,11 @@ const ALBUM_BLE = {
 
 module.exports = {
   ENV,
+  CLOUD_ENV,
+  CLOUD_SERVICE,
+  detectEnv,
+  readOverride,
+  readExtraCandidates,
   DEV_FIXED_LOGIN_CODE,
   ALBUM_BLE,
   API_BASE,

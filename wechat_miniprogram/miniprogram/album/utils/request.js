@@ -6,7 +6,8 @@
  *   2. 写接口必须带 Idempotency-Key，重放返回首次结果
  *   3. token 过期自动续期，只重试一次
  */
-const { resolveApiBase, resetResolvedBase } = require('./constants')
+const { resolveApiBase, resetResolvedBase, ENV } = require('./constants')
+const { callContainer } = require('./cloud-call')
 const auth = require('./auth')
 
 const FORBIDDEN_KEYS = ['household_id', 'householdId']
@@ -51,19 +52,37 @@ function doRequest(options) {
    * 全部地址都探不通时它会 reject（code=BACKEND_UNREACHABLE，带 tried 列表），
    * 这里直接放行该错误 —— 它不是「网络中断」，而是「没找到后端」。 */
   return resolveApiBase().then((base) => new Promise((resolve, reject) => {
+    const onResponse = (res) => {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        resolve(res.data)
+        return
+      }
+      reject(buildError(res.statusCode, res.data))
+    }
+
+    /* 正式版走微信私有链路：path 不带 host，resolveApiBase() 返回 '' 只是标记。
+     * JWT 仍由 auth.getToken() 放在 Authorization 头里，平台注入的 X-WX-OPENID 本期不接。
+     * 401 → refreshNow() → 重试一次的契约在 request() 里，完全没动。 */
+    if (ENV === 'prod') {
+      callContainer({ path, method, data, header: headers }).then(onResponse, (err) => {
+        const e = err && err.code ? err : new Error('网络中断')
+        if (!e.code) {
+          e.code = 'NETWORK'
+          e.statusCode = 0
+        }
+        e.baseUrl = 'cloud://' + path
+        reject(e)
+      })
+      return
+    }
+
     wx.request({
       url: base + path,
       method,
       data,
       header: headers,
       timeout: 15000,
-      success: (res) => {
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          resolve(res.data)
-          return
-        }
-        reject(buildError(res.statusCode, res.data))
-      },
+      success: onResponse,
       fail: (err) => {
         const e = new Error('网络中断')
         e.code = 'NETWORK'

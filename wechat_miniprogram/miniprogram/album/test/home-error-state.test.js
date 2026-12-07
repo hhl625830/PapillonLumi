@@ -236,16 +236,24 @@ test('H4 WXML 真的绑定了 errDesc，且错误块里不再有硬编码正文'
   assert.ok(errBlock.indexOf('网络或服务异常，下拉可重试') < 0, '错误块不该再写死正文')
 })
 
-test('H5 正式版：只有通用文案，errHint 恒空，且请求不出 prod 域名', () => {
+test('H5 正式版：只有通用文案，errHint 恒空，且全部走 callContainer（不拼域名）', () => {
   const { spawnSync } = require('node:child_process')
   const homePath = require.resolve('../pages/home/home')
   const script = `
     const urls = []
+    const calls = []
     global.wx = {
       getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release' } }),
       /* 正式版若误读存储，这条覆盖键就会生效 —— 用它当探针 */
       getStorageSync: () => 'http://10.9.9.9:8000',
       request: (o) => { urls.push(o.url); o.fail(new Error('offline')) },
+      cloud: {
+        init: () => {},
+        callContainer: (o) => {
+          calls.push({ path: o.path, service: o.header && o.header['X-WX-SERVICE'], env: o.config && o.config.env })
+          o.fail({ errMsg: 'offline' })
+        }
+      },
       showToast: () => {}, navigateTo: () => {}, stopPullDownRefresh: () => {}
     }
     global.getApp = () => ({ globalData: {} })
@@ -256,7 +264,7 @@ test('H5 正式版：只有通用文案，errHint 恒空，且请求不出 prod 
     page._loading = false
     page.load(true).then(() => {
       process.stdout.write(JSON.stringify({
-        scene: page.data.scene, errDesc: page.data.errDesc, errHint: page.data.errHint, urls
+        scene: page.data.scene, errDesc: page.data.errDesc, errHint: page.data.errHint, urls, calls
       }))
     })
   `
@@ -267,9 +275,11 @@ test('H5 正式版：只有通用文案，errHint 恒空，且请求不出 prod 
   assert.equal(out.scene, 'error')
   assert.equal(out.errDesc, '网络或服务异常，下拉可重试', '正式版不给"启动后端"这类用户做不到的提示')
   assert.equal(out.errHint, '', '正式版绝不暴露内部地址/错误码')
-  assert.ok(out.urls.length > 0)
+  assert.equal(out.urls.length, 0, '正式版不该再用 wx.request 拼绝对地址')
+  assert.ok(out.calls.length > 0, '正式版应走 wx.cloud.callContainer')
   assert.ok(
-    out.urls.every((u) => u.indexOf('https://api.example.com') === 0),
-    '正式版请求必须全部落在 prod 域名：' + out.urls.join(',')
+    out.calls.every((c) => c.path.indexOf('/') === 0 && !/^https?:/.test(c.path)),
+    'callContainer 只传相对 path：' + JSON.stringify(out.calls)
   )
+  assert.ok(out.calls.every((c) => c.service === 'album-backend'), 'X-WX-SERVICE 必须注入')
 })
