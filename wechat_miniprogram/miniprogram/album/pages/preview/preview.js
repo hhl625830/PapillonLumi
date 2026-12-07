@@ -12,6 +12,7 @@
  * 不走 URL 参数：assets 数组塞进 query 会超长，且中文文件名需要反复编解码。
  */
 const command = require('../../utils/command')
+const { resolveMediaUrl } = require('../../utils/media-url')
 
 Page({
   data: {
@@ -24,9 +25,25 @@ Page({
   onLoad() {
     const app = typeof getApp === 'function' ? getApp() : null
     const payload = (app && app.globalData && app.globalData.albumPreview) || {}
-    const list = (payload.list || []).filter((it) => it && it.thumb_url)
+    /* 上游（gallery / home）已经归一化过，这里再做一次是**兜底**而不是重复：
+     * 本页也可能由别的入口装入列表，而 resolveMediaUrl 是幂等的，不会叠加。 */
+    const list = (payload.list || [])
+      .filter((it) => it && it.thumb_url)
+      .map((it) =>
+        Object.assign({}, it, {
+          thumb_url: resolveMediaUrl(it.thumb_url),
+          preview_url: resolveMediaUrl(it.preview_url)
+        })
+      )
     const index = Math.min(Math.max(payload.index || 0, 0), Math.max(list.length - 1, 0))
     this.setData({ list, index })
+  },
+
+  /** `<image>` 加载失败：大图这一层失败时用户看到的是纯白/纯灰，必须留下日志 */
+  onImgError(e) {
+    const ds = (e && e.currentTarget && e.currentTarget.dataset) || {}
+    const errMsg = (e && e.detail && e.detail.errMsg) || 'unknown'
+    console.error('[preview] 图片加载失败 asset=' + (ds.id || '?') + ' err=' + errMsg + ' src=' + (ds.src || ''))
   },
 
   onUnload() {

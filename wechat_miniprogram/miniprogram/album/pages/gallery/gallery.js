@@ -18,6 +18,7 @@ const command = require('../../utils/command')
 const store = require('../../utils/store')
 const { planDuplicateRemoval } = require('../../utils/duplicate')
 const { openPreview } = require('../../utils/preview-nav')
+const { resolveMediaUrl } = require('../../utils/media-url')
 
 /** 一页 30：3 列网格正好 10 行，超一屏再触发加载，不会空着一大片 */
 const PAGE_SIZE = 30
@@ -118,7 +119,14 @@ Page({
     }
   },
 
-  /** 挂上展示字段：胶囊判定顺序是契约，统一走 format.resolveAssetBadge，不在这里另写一套 */
+  /**
+   * 挂上展示字段：胶囊判定顺序是契约，统一走 format.resolveAssetBadge，不在这里另写一套。
+   *
+   * 媒体地址在这里归一化（utils/media-url.js）：后端给的是 **PUBLIC_BASE 绝对 URL**，
+   * 与本机 `resolveApiBase()` 探测出来的接口基址是两份配置，不一致时接口通、图全灰。
+   * 在赋值时改，wxml 里就还是 `src="{{item.thumb_url}}"`（wxml 不支持任意函数调用），
+   * 且预览页拿到的也是归一化后的地址，两处一致。
+   */
   decorate(list) {
     return list.map((item) => {
       const badge = resolveAssetBadge(item)
@@ -126,9 +134,35 @@ Page({
         badgeKey: badge.key,
         // 规则相册 DTO 只有 capture_time/upload_time，没有索引状态；不伪造「索引中」
         badgeText: this.data.activeTemplate ? '' : badge.text,
-        timeText: formatRelative(item.created_at || item.upload_time)
+        timeText: formatRelative(item.created_at || item.upload_time),
+        thumb_url: resolveMediaUrl(item.thumb_url),
+        preview_url: resolveMediaUrl(item.preview_url)
       })
     })
+  },
+
+  /**
+   * `<image>` 加载失败。**必须有**，这是本页唯一的可观测出口：
+   * `<image>` 失败时界面上只是一块灰，没有任何提示，后端也没有 access log ——
+   * 不在这里打一行，真机上「图全灰」就只能靠猜是域名、白名单还是地址不对。
+   * errMsg 在开发者工具里通常带完整 URL，真机上只有一句 load image failed，
+   * 所以把 src 一并打出来。
+   */
+  onImgError(e) {
+    const ds = (e && e.currentTarget && e.currentTarget.dataset) || {}
+    const errMsg = (e && e.detail && e.detail.errMsg) || 'unknown'
+    console.error('[gallery] 图片加载失败 asset=' + (ds.id || '?') + ' err=' + errMsg + ' src=' + (ds.src || ''))
+  },
+
+  /**
+   * 第一张缩略图加载成功时打一行。与上面的失败日志配成一对：
+   * **两条都没有**说明 `<image>` 根本没发起请求（懒加载在零高度容器里不会触发），
+   * 只有失败说明地址不对，有成功说明图片链路已经通了。
+   */
+  onImgLoad() {
+    if (this._imgLoadLogged) return
+    this._imgLoadLogged = true
+    console.log('[gallery] 图片链路正常：缩略图已成功加载')
   },
 
   retry() {

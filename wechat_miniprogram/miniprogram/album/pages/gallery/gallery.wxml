@@ -56,7 +56,23 @@
         bindtap="onPreview"
         bindlongpress="onActions"
       >
-        <image wx:if="{{item.thumb_url}}" class="grid-img" src="{{item.thumb_url}}" mode="aspectFill" lazy-load />
+        <!--
+          src 已在 js 的 decorate 里归一化过（utils/media-url.js）：
+          后端给的是 PUBLIC_BASE 绝对地址，与本机探测到的接口基址未必同源。
+          binderror 是这一页唯一的可观测出口 —— image 失败时界面上只有一块灰，
+          不打日志就等于把「图全灰」的原因彻底丢掉。
+        -->
+        <image
+          wx:if="{{item.thumb_url}}"
+          class="grid-img"
+          src="{{item.thumb_url}}"
+          mode="aspectFill"
+          lazy-load
+          data-id="{{item.asset_id}}"
+          data-src="{{item.thumb_url}}"
+          binderror="onImgError"
+          bindload="onImgLoad"
+        />
         <view wx:else class="grid-img ph"></view>
 
         <!-- 上传失败的格叠蒙版：眼睛扫过就知道这张不能指望 -->

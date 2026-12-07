@@ -7,8 +7,16 @@
 <view class="pv">
   <swiper class="pv-body" current="{{index}}" bindchange="onSwiperChange" duration="220">
     <swiper-item wx:for="{{list}}" wx:key="asset_id">
-      <!-- preview_url 是 L1（800×480，与相框上屏同一档）；老数据没有就退回缩略图 -->
-      <image class="pv-img" src="{{item.preview_url || item.thumb_url}}" mode="aspectFit" />
+      <!-- preview_url 是 L1（800×480，与相框上屏同一档）；老数据没有就退回缩略图。
+           两个字段都在 js 的 onLoad 里归一化过（utils/media-url.js），这里直接渲染。 -->
+      <image
+        class="pv-img"
+        src="{{item.preview_url || item.thumb_url}}"
+        mode="aspectFit"
+        data-id="{{item.asset_id}}"
+        data-src="{{item.preview_url || item.thumb_url}}"
+        binderror="onImgError"
+      />
     </swiper-item>
   </swiper>
 

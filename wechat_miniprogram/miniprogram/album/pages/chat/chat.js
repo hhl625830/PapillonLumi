@@ -12,6 +12,7 @@
 const { API } = require('../../utils/constants')
 const { post } = require('../../utils/request')
 const command = require('../../utils/command')
+const { resolveMediaUrl } = require('../../utils/media-url')
 
 /**
  * 轮次计数器。用对象而不是裸数字：页面可能被重复装载（热重载 / 断言台），
@@ -102,7 +103,14 @@ Page({
 
   normalizeReply(res) {
     const result = (res && res.result) || {}
-    const items = (result.items || []).slice(0, 4)
+    /* 结果缩略图同样是 PUBLIC_BASE 绝对地址，归一化规则与列表页一致，
+     * 否则「检索出来的 4 张全灰」而列表页正常 —— 更让人确认不了到底哪层坏了 */
+    const items = (result.items || []).slice(0, 4).map((it) =>
+      Object.assign({}, it, {
+        thumb_url: resolveMediaUrl(it.thumb_url),
+        preview_url: resolveMediaUrl(it.preview_url)
+      })
+    )
     return {
       status: result.status || 'not_found',
       // degraded 时结果仍展示，只是加提示
@@ -113,6 +121,13 @@ Page({
       pushedAssetId: '',
       pushOffline: false
     }
+  },
+
+  /** `<image>` 加载失败：与其它页同一行格式，便于一眼看出是哪一层断的 */
+  onImgError(e) {
+    const ds = (e && e.currentTarget && e.currentTarget.dataset) || {}
+    const errMsg = (e && e.detail && e.detail.errMsg) || 'unknown'
+    console.error('[chat] 图片加载失败 asset=' + (ds.id || '?') + ' err=' + errMsg + ' src=' + (ds.src || ''))
   },
 
   /** 点缩略图换选中项；已推送那张被重新选中时按钮保持完成态 */

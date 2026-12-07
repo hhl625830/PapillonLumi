@@ -51,7 +51,9 @@
                 mode="aspectFill"
                 data-turn="{{item.id}}"
                 data-id="{{photo.asset_id}}"
+                data-src="{{photo.thumb_url}}"
                 bindtap="selectPhoto"
+                binderror="onImgError"
               />
               <view
                 wx:else

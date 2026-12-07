@@ -9,6 +9,7 @@ const { get } = require('../../utils/request')
 const { formatBytes, resolveAssetBadge } = require('../../utils/format')
 const store = require('../../utils/store')
 const { openPreview } = require('../../utils/preview-nav')
+const { resolveMediaUrl } = require('../../utils/media-url')
 
 /** 切回页面的刷新节流，避免反复 onShow 打爆接口（E-07） */
 const REFRESH_THROTTLE = 30 * 1000
@@ -178,7 +179,11 @@ Page({
       const badge = resolveAssetBadge(item)
       return Object.assign({}, item, {
         badgeKey: badge.key,
-        badgeText: badge.text
+        badgeText: badge.text,
+        /* 媒体地址归一化：见 utils/media-url.js。后端给的是 PUBLIC_BASE 绝对地址，
+         * 与本机探测到的接口基址未必同源；不改 origin 会出现「接口通、图全灰」。 */
+        thumb_url: resolveMediaUrl(item.thumb_url),
+        preview_url: resolveMediaUrl(item.preview_url)
       })
     })
 
@@ -189,7 +194,9 @@ Page({
      * 不是「相框正在显示这张」的声明，所以兜底不会误导人。
      */
     const showing = device.now_showing || null
-    const coverUrl = (showing && showing.thumb_url) || ''
+    /* 封面与网格走同一条归一化：两者的 URL 来自不同字段（now_showing / items），
+     * 漏掉任何一处都会留下一个恒灰的位置。 */
+    const coverUrl = resolveMediaUrl((showing && showing.thumb_url) || '')
 
     this.setData({
       scene: 'ready',
@@ -248,6 +255,18 @@ Page({
       return
     }
     openPreview(this.data.photos, current.asset_id)
+  },
+
+  /**
+   * `<image>` 加载失败（封面与网格共用一个处理函数）。
+   *
+   * 首页同样没有别的可观测出口：图裂了就是一块灰。errMsg 在真机上只有一句
+   * load image failed，所以把 src 一起打出来，才能和「接口基址对不对」对上号。
+   */
+  onImgError(e) {
+    const ds = (e && e.currentTarget && e.currentTarget.dataset) || {}
+    const errMsg = (e && e.detail && e.detail.errMsg) || 'unknown'
+    console.error('[home] 图片加载失败 asset=' + (ds.id || '?') + ' err=' + errMsg + ' src=' + (ds.src || ''))
   },
 
   retry() {

@@ -341,6 +341,21 @@ function resolveApiBase() {
   return s_probing
 }
 
+/**
+ * 取**已经**解析到的接口基址（同步）。还没解析到（首次请求尚未发出、探测全灭、
+ * 或正式版走固定域名）时返回 ''。
+ *
+ * 存在的理由：媒体 URL 归一化（utils/media-url.js）发生在**渲染赋值**这一同步时机，
+ * 那里没法 await 一次探测 —— 也不该为了一张图的渲染去打一轮 /healthz。
+ * 传图/列表页在渲染前必然已经发过请求，`s_resolved` 那时已经就绪。
+ *
+ * 不给正式版兜 `API_BASE.prod`：线上 PUBLIC_BASE 与请求域名本就应当一致，
+ * 硬塞反而会把将来可能出现的 CDN / 独立图片域名改坏。
+ */
+function getResolvedApiBase() {
+  return s_resolved
+}
+
 /** 接口路径（与 docs/电子相册开发文档.md §4.2 一一对应） */
 const API = {
   login: '/v1/auth/wechat/login',
@@ -519,6 +534,8 @@ module.exports = {
   API_BASE,
   getApiBase,
   resolveApiBase,
+  /** 同步读「已解析」的基址（媒体 URL 归一化用），详见函数注释 */
+  getResolvedApiBase,
   resetResolvedBase,
   /* 纯函数 / 可注入版本，供离线单测使用（见 test/api-base.test.js） */
   buildCandidateList,

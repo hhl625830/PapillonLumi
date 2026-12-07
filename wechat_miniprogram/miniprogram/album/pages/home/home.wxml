@@ -48,7 +48,15 @@
     <view class="card status-card" hover-class="card-hover" bindtap="goSettings">
       <view class="status-top">
         <view class="thumb">
-          <image wx:if="{{coverUrl}}" class="thumb-img" src="{{coverUrl}}" mode="aspectFill" />
+          <image
+            wx:if="{{coverUrl}}"
+            class="thumb-img"
+            src="{{coverUrl}}"
+            mode="aspectFill"
+            data-id="cover"
+            data-src="{{coverUrl}}"
+            binderror="onImgError"
+          />
           <view wx:else class="thumb-img ph"></view>
         </view>
         <view class="status-info">
@@ -105,7 +113,16 @@
         bindtap="onPhotoTap"
         hover-class="grid-item-hover"
       >
-        <image wx:if="{{item.thumb_url}}" class="grid-img" src="{{item.thumb_url}}" mode="aspectFill" lazy-load />
+        <image
+          wx:if="{{item.thumb_url}}"
+          class="grid-img"
+          src="{{item.thumb_url}}"
+          mode="aspectFill"
+          lazy-load
+          data-id="{{item.asset_id}}"
+          data-src="{{item.thumb_url}}"
+          binderror="onImgError"
+        />
         <view wx:else class="grid-img ph"></view>
         <view class="badge badge-{{item.badgeKey}}">{{item.badgeText}}</view>
       </view>
