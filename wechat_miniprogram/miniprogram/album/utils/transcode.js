@@ -276,6 +276,14 @@ async function transcode(file, canvas, onStage, options) {
 
   // ---- 5. 三档产出 + 体积校验 ----
   let result = null
+  /*
+   * A06 dHash 必须声明在循环外。曾经它是循环体内的 const，而 return 里按函数作用域
+   * 直接引用 perceptualHash —— 块级作用域使这行必然抛 ReferenceError。转码本身全程
+   * 成功，唯独拼返回值时炸掉；upload.js 又把无 code 的异常兜成 EXIF_INVALID，
+   * 用户于是看到「照片信息损坏，无法读取」，而缩略图明明正常。
+   * 每档质量会重绘 L0，因此取最后采纳那一档的哈希，与出端字节保持一致。
+   */
+  let perceptualHash = ''
   for (let qi = 0; qi < JPEG_QUALITY_LADDER.length; qi++) {
     const quality = JPEG_QUALITY_LADDER[qi]
 
@@ -287,7 +295,7 @@ async function transcode(file, canvas, onStage, options) {
 
     // A06：对方向归一后的 L0 算 64bit dHash；随后 canvas 会被 passCompose 重绘。
     const l0Img = await loadImage(canvas, l0Path)
-    const perceptualHash = dhashFromCanvas(canvas, l0Img)
+    perceptualHash = dhashFromCanvas(canvas, l0Img)
 
     stage('L1')
     const l1Path = await passCompose(canvas, l0Path, LAYERS.L1.width, LAYERS.L1.height, quality, options)

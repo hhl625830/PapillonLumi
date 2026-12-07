@@ -399,7 +399,15 @@ const UPLOAD_ERROR_TEXT = {
    * 既没法续传也没法重传，只能请用户重新选图。
    * 不给它一个明确文案，用户只会看到一张照片凭空消失。
    */
-  SOURCE_LOST: '原图已失效，请重新选择'
+  SOURCE_LOST: '原图已失效，请重新选择',
+  /*
+   * 第 8 类：本地转码基础设施失败（canvas 解码 / 导出 / 节点缺失 / 未知异常）。
+   * 与 EXIF_INVALID 严格区分：后者是「元数据损坏、不可重试」，前者是「这张照片
+   * 本身没问题，只是本机处理失败，可以重试」。此前 upload.js 把所有无码异常都
+   * 兜成 EXIF_INVALID，导致完好的照片被标成「照片信息损坏」且只能移除。
+   * 同 SOURCE_LOST 一样是纯前端态，不上报服务端契约。
+   */
+  DECODE_FAIL: '照片处理失败，请重新选择'
 }
 
 /** 不可重试的错误码：界面给「移除」而非「重试」 */
@@ -411,7 +419,9 @@ const UPLOAD_ERROR_RETRYABLE = {
   NETWORK: true,
   SERVER: true,
   // 本地文件已经没了，重试只会再失败一次
-  SOURCE_LOST: false
+  SOURCE_LOST: false,
+  // 本机转码失败是可恢复的：不重试会把完好照片当成坏图丢掉
+  DECODE_FAIL: true
 }
 
 /** 单张原始图上限 30MB，三层派生图合计上限 2MB（开发文档 §6.2） */

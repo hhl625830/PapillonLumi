@@ -310,11 +310,22 @@ Page({
         }
       })
       .catch((err) => {
-        const code = (err && err.code) || 'EXIF_INVALID'
+        /*
+         * 错误码不能被兜底成 EXIF_INVALID。
+         *
+         * EXIF_INVALID 文案是「照片信息损坏，无法读取」且不可重试——转码基础设施
+         * 的失败（canvas 解码、导出、节点缺失、未知异常）一旦被兜到这个码，用户就
+         * 会把一张完好的照片当成坏图直接移除，排查也永远只会指向「文件损坏」。
+         * 真机证据正是如此：缩略图正常显示，列表却报「照片信息损坏」。
+         * 只有转码链路明确抛出的契约码才原样透传，其余一律归为可重试的本地处理失败。
+         */
+        const raw = (err && err.code) || ''
+        const code = UPLOAD_ERROR_TEXT[raw] ? raw : 'DECODE_FAIL'
+        console.error('[upload] 转码失败', next.name, raw || '(no code)', (err && err.message) || err)
         this.patchItem(next.id, {
           status: 'failed',
           errorCode: code,
-          errorText: UPLOAD_ERROR_TEXT[code] || '照片处理失败',
+          errorText: UPLOAD_ERROR_TEXT[code],
           retryable: UPLOAD_ERROR_RETRYABLE[code] !== false
         })
       })
