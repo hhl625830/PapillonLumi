@@ -97,6 +97,11 @@ Page({
      * 两条出口（蓝牙 / 配对码）都得留着，只是要告诉用户为什么没看到已有相框。
      */
     entryHint: '',
+    /**
+     * 「查不到状态」≠「没绑定」。true 时入口屏主按钮换成「重新确认」，
+     * 不把用户推进配网 —— 他原本想知道的可能是"我这台还在不在"。
+     */
+    entryUnknown: false,
     /** 用户明确要「换一台相框」：配网流程据此知道这是主动换机，不是系统误判 */
     switchIntent: false,
     /**
@@ -133,6 +138,14 @@ Page({
     /** pairing 阶段进度 */
     stepText: '',
     stepIndex: 0,
+    /**
+     * pairing 已等待秒数。
+     *
+     * 界面上这句原来是一句写死的承诺（"只要几秒"）——它在替一个不存在的进度作保：
+     * STATUS 不来时，这句话永远不会结束，用户既不知道等了多久，也不知道该不该继续等。
+     * 改成真实计数后，等待本身变成可见的事实，配合 45s 硬超时才有"等到头"的感觉。
+     */
+    waitSeconds: 0,
 
     deviceName: '',
     errorText: '',
@@ -153,6 +166,8 @@ Page({
   _hintTimer: null,
   /** pairing 硬超时句柄；只在 scene==='pairing' 期间存在 */
   _pairTimer: null,
+  /** pairing 秒表（每 1s 推进 waitSeconds）；与 _pairTimer 同生同灭，只由 stopPairTimeout 清 */
+  _waitTick: null,
   /** 本轮是否由用户主动「换一台相框」进入（onLoad 的 query 或 switchDevice 置位） */
   _switchIntent: false,
   /** 状态查询在途闸门，见 checkExisting */
@@ -277,6 +292,12 @@ Page({
   /**
    * 入口屏的唯一出口。所有「没有可显示的已绑定相框」的路径都从这里进，
    * 避免各分支自己 setData 造成字段残留（比如上一轮 boundDesc 还在）。
+   *
+   * @param {string} [hint] 非空表示**状态未知**（网络/服务/形状异常），
+   *        与「请求成功但确实没绑定」是两件事，界面必须分开：
+   *        - 未绑定 → 主按钮「用蓝牙连接」（用户的目标就是配网）
+   *        - 状态未知 → 主按钮「重新确认」（用户的目标可能是"我这台还在不在"，
+   *          把他推进配网等于让他重做一件可能已经做过的事）
    */
   enterEntry(hint) {
     if (this._leaving) return
@@ -284,11 +305,18 @@ Page({
       scene: 'entry',
       checkText: '',
       entryHint: hint || '',
+      /* 有 hint = 查不到状态。用它决定主按钮是「重新确认」还是「用蓝牙连接」 */
+      entryUnknown: !!hint,
       switchIntent: !!this._switchIntent,
       boundExisting: false,
       boundDesc: '',
       stepText: ''
     })
+  },
+
+  /** 状态未知时主按钮：只重查服务端，不拉起蓝牙扫描（不替用户做配网决定） */
+  recheckExisting() {
+    this.checkExisting()
   },
 
   /**
@@ -721,7 +749,14 @@ Page({
      * 编不存在的手势（比如「VOL- 与 SET 同时按」）等于把用户再骗一次。
      */
     this.fail(
-      '这台相框已绑定在其他账号下。请在相框上长按屏幕 3 秒（或长按 SET 键 3 秒）解除绑定，然后点「再试一次」。',
+      /*
+       * 必须写出「屏幕会弹确认框」这一中间步。
+       *
+       * 固件真实行为是「长按 3 秒 → 弹出『解除绑定？』→ 用户确认后才清凭据」
+       * （app_touch.c / app_key.c）。只写"长按 3 秒解除绑定"会让用户长按完
+       * 抬头看相框还在显示照片，以为手势坏了 —— 他漏掉的正是"确认"这一步。
+       */
+      '这台相框已绑定在其他账号下。请在相框上长按屏幕 3 秒（或长按 SET 键 3 秒），屏幕会弹出「解除绑定？」，点确认之后，再回来点「再试一次」。',
       true
     )
   },
@@ -1288,7 +1323,22 @@ Page({
    */
   enterPairing(stepText) {
     this.stopPairTimeout()
-    this.setData({ scene: 'pairing', stepIndex: 0, stepText })
+    this.setData({ scene: 'pairing', stepIndex: 0, stepText, waitSeconds: 0 })
+    /*
+     * 秒表：只为把「已经等了 N 秒」变成真实数字。
+     *
+     * 必须与 45s 硬超时分开放（一个是每秒刷字，一个是一次性判死），
+     * 但**生命周期完全一致** —— stopPairTimeout 一处清两个，
+     * 这样任何离开 pairing 的路径（fail/retry/onHide/onUnload/成功/降级）
+     * 都不会留下一个还在跑的秒表去改写别的场景的界面。
+     */
+    this._waitTick = setInterval(() => {
+      if (this._leaving || this.data.scene !== 'pairing') {
+        this.stopPairTimeout()
+        return
+      }
+      this.setData({ waitSeconds: this.data.waitSeconds + 1 })
+    }, 1000)
     this._pairTimer = setTimeout(() => {
       this._pairTimer = null
       if (this._leaving) return
@@ -1308,6 +1358,11 @@ Page({
     if (this._pairTimer) {
       clearTimeout(this._pairTimer)
       this._pairTimer = null
+    }
+    /* 秒表与硬超时同生同灭，见 enterPairing 的说明 */
+    if (this._waitTick) {
+      clearInterval(this._waitTick)
+      this._waitTick = null
     }
   },
 

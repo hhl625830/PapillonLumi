@@ -376,10 +376,7 @@
   background-color: var(--accent-soft);
 }
 
-/* 按钮禁用态：值来自 canSubmitWifi，视图只负责呈现，不另写长度规则 */
-.is-disabled {
-  opacity: 0.45;
-}
+/* 按钮禁用态由 styles/page-base.wxss 统一提供（opacity: .45），本页不再重复定义 */
 
 /* ---------- 配对步骤进度 ---------- */
 

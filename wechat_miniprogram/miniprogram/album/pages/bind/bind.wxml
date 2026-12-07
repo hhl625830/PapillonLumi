@@ -55,7 +55,16 @@
       </view>
     </view>
 
-    <view class="btn-primary full-btn" bindtap="startBle">用蓝牙连接</view>
+    <!--
+      状态未知（entryUnknown）时主按钮是「重新确认」，不是「用蓝牙连接」。
+      理由：查不到状态说明不了"没绑定"。把用户推进配网，等于让他重做一件可能
+      已经做过的事（"我刚连好，怎么又让我连"）。主按钮先解决他真正的问题——确认状态；
+      配网降为次按钮，仍然可见可点，不堵死。
+    -->
+    <view wx:if="{{entryUnknown}}" class="btn-primary full-btn" bindtap="recheckExisting">重新确认</view>
+    <view wx:else class="btn-primary full-btn" bindtap="startBle">用蓝牙连接</view>
+
+    <view wx:if="{{entryUnknown}}" class="btn-secondary full-btn" bindtap="startBle">这台是新相框，直接连接</view>
 
     <view class="tip">
       <text class="tip-text">连接需要蓝牙权限，请允许小程序使用蓝牙，并把手机靠近相框 1 米内。</text>
@@ -169,10 +178,15 @@
       <text class="hero-desc">{{stepText}}</text>
     </view>
 
-    <!-- 三步进度：每步耗时不可预测，不用假进度条 -->
+    <!--
+      四个点，第 4 个代表「完成」。
+      原来只有 3 个点而 stepIndex 会到 3，于是 stepIndex=3（文案还是「正在确认绑定结果…」）
+      时三点全亮 —— 视觉上"已完成"，实际还在等云端。界面在替不存在的进度作保。
+      改成 4 个点后，最后一步只亮 3/4，明确表示"还有一步"。
+    -->
     <view class="progress">
       <view
-        wx:for="{{[1,2,3]}}"
+        wx:for="{{[1,2,3,4]}}"
         wx:key="*this"
         class="progress-step {{stepIndex >= item ? 'is-done' : ''}}"
       ></view>
@@ -180,7 +194,12 @@
 
     <view class="waiting">
       <view class="waiting-dot"></view>
-      <text class="waiting-text">这一步通常只要几秒</text>
+      <!--
+        真实等待秒数，不再写死一句"只要几秒"的承诺。
+        45s 硬超时（PAIRING_TIMEOUT_MS）是既有的；这句原来在替不存在的进度作保，
+        STATUS 不来时它永远不结束。waitSeconds 由 enterPairing 起的 1s 计时器推进。
+      -->
+      <text class="waiting-text">已经等了 {{waitSeconds}} 秒</text>
     </view>
   </block>
 
