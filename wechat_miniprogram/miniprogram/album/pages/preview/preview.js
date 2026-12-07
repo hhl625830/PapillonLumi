@@ -22,7 +22,7 @@ const { API } = require('../../utils/constants')
 const { get, post, del } = require('../../utils/request')
 const { resolveMediaUrl } = require('../../utils/media-url')
 const { downloadToLocal } = require('../../utils/media-loader')
-const { decide, MAX_ATTEMPT } = require('../../utils/display-state')
+const { createTracker } = require('../../utils/display-poll')
 
 /**
  * 主按钮文案（V1.4 §3.4 五态 + §7.5 的「未绑定」reject 分支）。
@@ -37,9 +37,6 @@ const BTN_TEXT = {
   timeout: '没发出去，点这里再试',
   unbound: '绑定相框后才会显示'
 }
-
-/** 对账时刻：下发受理后 +2 / +6 / +14 / +30s（§7.2，共 4 次 GET） */
-const POLL_OFFSETS_MS = [2000, 6000, 14000, 30000]
 
 /** 这些码表示「服务连不上」，与「相框离线」是两件事，不能混（§7.5 末行） */
 const NET_CODES = ['NETWORK', 'BACKEND_UNREACHABLE', 'BACKEND_UNHEALTHY']
@@ -231,59 +228,32 @@ Page({
     }
   },
 
+  /**
+   * 对账器（懒建：不依赖 onLoad 是否跑过，测试里也能直接用）。
+   *
+   * 时序（+2/+6/+14/+30s）与「4 次都失败才算超时」的规则都在
+   * `utils/display-poll.js`，三页共用一份。本页只提供两件事：
+   * 怎么拉数据、拿到结论怎么画。
+   */
+  tracker() {
+    if (!this._tracker) {
+      this._tracker = createTracker({
+        fetchHousehold: () => get(API.householdMe),
+        onVerdict: (verdict) => this.applyDisplayState(verdict),
+        tag: 'preview',
+        isAlive: () => !this._destroyed
+      })
+    }
+    return this._tracker
+  },
+
   startTracking(assetId) {
-    this.stopTracking()
     this._trackAssetId = assetId
-    this._polls = []
-    this._pollTimers = POLL_OFFSETS_MS.map((offset, i) =>
-      setTimeout(() => this.pollDisplay(assetId, i + 1), offset)
-    )
+    this.tracker().start(assetId)
   },
 
   stopTracking() {
-    ;(this._pollTimers || []).forEach((t) => clearTimeout(t))
-    this._pollTimers = []
-  },
-
-  /**
-   * 第 attempt 次对账（attempt = 1..4，与 decide() 的契约一致）。
-   *
-   * 单次请求失败不改判：下一轮再试；跑满 4 次仍失败才落 timeout，
-   * 否则网络抖动会把一张其实已经上屏的照片说成「没发出去」。
-   */
-  async pollDisplay(wantAssetId, attempt) {
-    if (this._destroyed || this._trackAssetId !== wantAssetId) return
-    let poll = null
-    try {
-      const household = await get(API.householdMe)
-      const device = ((household && household.devices) || [])[0]
-      poll = {
-        attempt,
-        nowShowingAssetId: (device && device.now_showing && device.now_showing.asset_id) || '',
-        /* 没有 devices[] 就没有「在线」可言；这属于未绑定，交给 reject 分支，不在这里猜 */
-        deviceOnline: device ? !!device.online : false
-      }
-    } catch (err) {
-      console.error('[preview] 对账失败 attempt=' + attempt, (err && err.code) || err)
-    }
-
-    if (this._destroyed || this._trackAssetId !== wantAssetId) return
-
-    if (!poll) {
-      if (attempt >= MAX_ATTEMPT) {
-        this.applyDisplayState({
-          state: 'timeout',
-          text: '',
-          canRetry: true,
-          continuePolling: false
-        })
-      }
-      return
-    }
-
-    this._polls.push(poll)
-    const verdict = decide({ wantAssetId, polls: this._polls })
-    this.applyDisplayState(verdict)
+    if (this._tracker) this._tracker.stop()
   },
 
   /**
@@ -294,16 +264,7 @@ Page({
     const state = (verdict && verdict.state) || 'timeout'
     this.setPushState(this._trackAssetId || this.data.pushAssetId, state)
     if (!verdict || !verdict.continuePolling) this.stopTracking()
-
-    /* S-B / S-C 结论写进 globalData，任何页面 onShow 都能读到（§7.2 的跨页记忆） */
-    const app = typeof getApp === 'function' ? getApp() : null
-    if (app && app.globalData) {
-      app.globalData.displayState = {
-        assetId: this._trackAssetId || this.data.pushAssetId || '',
-        state,
-        at: Date.now()
-      }
-    }
+    /* globalData 的写入由 utils/display-poll.js 统一做（唯一写者），本页只管画 */
   },
 
   /* ================= 三个动作 ================= */
@@ -317,7 +278,6 @@ Page({
 
     this._pushing = true
     this._trackAssetId = item.asset_id
-    this._polls = []
     /* 立刻进「正在发送…」：这是本机事实（请求正在路上），不是对相框的猜测 */
     this.setPushState(item.asset_id, 'pending')
 

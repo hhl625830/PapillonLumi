@@ -29,7 +29,7 @@ const resume = require('../../utils/resume')
 const store = require('../../utils/store')
 const command = require('../../utils/command')
 const { get } = require('../../utils/request')
-const { decide, MAX_ATTEMPT } = require('../../utils/display-state')
+const { createTracker } = require('../../utils/display-poll')
 
 /**
  * 下发结果 → 状态条文案（V1.4 §7.5 的「上传页状态条」列）。
@@ -41,9 +41,6 @@ const DISPLAY_TEXT = {
   offline: '相框离线，联网后自动显示',
   timeout: '相框还没换图，点这里重发'
 }
-
-/** 对账时刻：下发受理后 +2 / +6 / +14 / +30s（§7.2，共 4 次 GET） */
-const POLL_OFFSETS_MS = [2000, 6000, 14000, 30000]
 
 let seq = 0
 
@@ -77,9 +74,6 @@ Page({
      * 也不依赖 exif.js 的模块级缓存 —— 连续选两批照片就会触发它的淘汰上限。
      */
     this._layerBuffers = {}
-    /** 上屏对账的定时器与轮询结果（§7.4 要求时序留在页面里） */
-    this._pollTimers = []
-    this._polls = []
     this.restore()
   },
 
@@ -656,7 +650,6 @@ Page({
 
     this._displayItemId = first.id
     this._trackAssetId = first.assetId
-    this._polls = []
     /* 还有可重试的失败时，状态条留给「已存好 N 张」，这次推送只更新行内徽标 */
     this._quietDisplay = this.data.items.some((it) => it.status === 'failed' && it.retryable)
     /* 立刻写「正在发送到相框」：这是本机事实（请求正在路上），不是对相框的猜测 */
@@ -706,53 +699,30 @@ Page({
       })
   },
 
-  /** 起 4 次对账（+2 / +6 / +14 / +30s）。attempt 从 1 开始，与 decide() 契约一致 */
+  /**
+   * 对账器（懒建，不依赖 onLoad 跑没跑过）。
+   * 时序与「4 次都失败才算超时」的规则在 utils/display-poll.js，三页共用一份。
+   */
+  tracker() {
+    if (!this._tracker) {
+      this._tracker = createTracker({
+        fetchHousehold: () => get(API.householdMe),
+        onVerdict: (verdict) => this.applyDisplayState(verdict),
+        tag: 'upload',
+        isAlive: () => !this._destroyed
+      })
+    }
+    return this._tracker
+  },
+
+  /** 起 4 次对账（+2 / +6 / +14 / +30s）。时序改动只在 utils/display-poll.js 一处 */
   startDisplayTracking(wantAssetId) {
-    this.stopDisplayTracking()
-    this._pollTimers = POLL_OFFSETS_MS.map((offset, i) =>
-      setTimeout(() => this.pollDisplay(wantAssetId, i + 1), offset)
-    )
+    this._trackAssetId = wantAssetId
+    this.tracker().start(wantAssetId)
   },
 
   stopDisplayTracking() {
-    ;(this._pollTimers || []).forEach((t) => clearTimeout(t))
-    this._pollTimers = []
-  },
-
-  /**
-   * 第 attempt 次对账。
-   *
-   * 单次请求失败不改判：下一轮再试；跑满 4 次仍失败才落 timeout，
-   * 否则网络抖动会把一张其实已经上屏的照片说成「相框没反应」。
-   */
-  async pollDisplay(wantAssetId, attempt) {
-    if (this._destroyed || this._trackAssetId !== wantAssetId) return
-
-    let poll = null
-    try {
-      const household = await get(API.householdMe)
-      const device = ((household && household.devices) || [])[0]
-      poll = {
-        attempt,
-        nowShowingAssetId: (device && device.now_showing && device.now_showing.asset_id) || '',
-        /* 没有 devices[] 就没有「在线」可言；这属于未绑定，交给 reject 分支，不在这里猜 */
-        deviceOnline: device ? !!device.online : false
-      }
-    } catch (err) {
-      console.error('[upload] 对账失败 attempt=' + attempt, (err && err.code) || err)
-    }
-
-    if (this._destroyed || this._trackAssetId !== wantAssetId) return
-
-    if (!poll) {
-      if (attempt >= MAX_ATTEMPT) {
-        this.applyDisplayState({ state: 'timeout', canRetry: true, continuePolling: false })
-      }
-      return
-    }
-
-    this._polls.push(poll)
-    this.applyDisplayState(decide({ wantAssetId, polls: this._polls }))
+    if (this._tracker) this._tracker.stop()
   },
 
   /**
@@ -772,15 +742,7 @@ Page({
     if (this._displayItemId) this.patchItem(this._displayItemId, { pushState: badge })
     if (!verdict || !verdict.continuePolling) this.stopDisplayTracking()
 
-    /* S-B / S-C 结论写进 globalData，任何页面 onShow 都能读到（§7.2 的跨页记忆） */
-    const app = typeof getApp === 'function' ? getApp() : null
-    if (app && app.globalData) {
-      app.globalData.displayState = {
-        assetId: this._trackAssetId || '',
-        state,
-        at: Date.now()
-      }
-    }
+    /* globalData 的写入由 utils/display-poll.js 统一做（唯一写者），本页只管画 */
   },
 
   /** 状态条上的「点这里重发」：重新下发同一张（不是新一批照片） */

@@ -14,14 +14,15 @@
  * placeholder 是「写下想找什么照片…」。
  *
  * 状态纪律（§7）：`POST /display` 只回 202，那是受理不是上屏。按钮态一律来自
- * `utils/display-state.js` 的纯函数 decide()，本页只负责 +2/+6/+14/+30s 的时序。
+ * `utils/display-state.js` 的纯函数 decide()；「什么时候去问、问几次」在
+ * `utils/display-poll.js`（三页共用一份），本页只负责拿到结论怎么画。
  */
 const { API } = require('../../utils/constants')
 const { post, get } = require('../../utils/request')
 const command = require('../../utils/command')
 const { resolveMediaUrl } = require('../../utils/media-url')
 const { preload } = require('../../utils/media-loader')
-const { decide, MAX_ATTEMPT } = require('../../utils/display-state')
+const { createTracker } = require('../../utils/display-poll')
 
 /**
  * 主按钮文案。五态与预览页同源（§7.5），外加「未绑定」这个 reject 分支 ——
@@ -35,9 +36,6 @@ const BTN_TEXT = {
   timeout: '没发出去，点这里再试',
   unbound: '绑定相框后才会显示'
 }
-
-/** 对账时刻：下发受理后 +2 / +6 / +14 / +30s（§7.2，共 4 次 GET） */
-const POLL_OFFSETS_MS = [2000, 6000, 14000, 30000]
 
 /**
  * 给结果补上按钮与计数文案。
@@ -72,8 +70,6 @@ Page({
   onLoad() {
     /** 一次点击只允许一条命令在途，防连点堆 generation */
     this._pushing = false
-    this._pollTimers = []
-    this._polls = []
     // 预取设备摘要：点按钮时才取会让用户多等一个 RTT，且失败时错误归因不清
     command.ensureDevice().catch(() => {})
   },
@@ -248,7 +244,6 @@ Page({
     const assetId = reply.selected
     this._pushing = true
     this._trackAssetId = assetId
-    this._polls = []
     /* 立刻进「正在发送…」：这是本机事实（请求在路上），不是对相框的猜测 */
     this.patchReply({ pushedAssetId: assetId, pushState: 'pending' })
 
@@ -278,50 +273,29 @@ Page({
     }
   },
 
+  /**
+   * 对账器（懒建，不依赖 onLoad 跑没跑过）。
+   * 时序与「4 次都失败才算超时」的规则在 utils/display-poll.js，三页共用一份。
+   */
+  tracker() {
+    if (!this._tracker) {
+      this._tracker = createTracker({
+        fetchHousehold: () => get(API.householdMe),
+        onVerdict: (verdict) => this.applyDisplayState(verdict),
+        tag: 'chat',
+        isAlive: () => !this._destroyed
+      })
+    }
+    return this._tracker
+  },
+
   startTracking(wantAssetId) {
-    this.stopTracking()
     this._trackAssetId = wantAssetId
-    this._pollTimers = POLL_OFFSETS_MS.map((offset, i) =>
-      setTimeout(() => this.pollDisplay(wantAssetId, i + 1), offset)
-    )
+    this.tracker().start(wantAssetId)
   },
 
   stopTracking() {
-    ;(this._pollTimers || []).forEach((t) => clearTimeout(t))
-    this._pollTimers = []
-  },
-
-  /**
-   * 第 attempt 次对账。单次请求失败不改判（下一轮再试），跑满 4 次仍失败才落 timeout。
-   */
-  async pollDisplay(wantAssetId, attempt) {
-    if (this._destroyed || this._trackAssetId !== wantAssetId) return
-
-    let poll = null
-    try {
-      const household = await get(API.householdMe)
-      const device = ((household && household.devices) || [])[0]
-      poll = {
-        attempt,
-        nowShowingAssetId: (device && device.now_showing && device.now_showing.asset_id) || '',
-        /* 没有 devices[] 就没有「在线」可言；那属于未绑定，不在这里猜 */
-        deviceOnline: device ? !!device.online : false
-      }
-    } catch (err) {
-      console.error('[chat] 对账失败 attempt=' + attempt, (err && err.code) || err)
-    }
-
-    if (this._destroyed || this._trackAssetId !== wantAssetId) return
-
-    if (!poll) {
-      if (attempt >= MAX_ATTEMPT) {
-        this.applyDisplayState({ state: 'timeout', canRetry: true, continuePolling: false })
-      }
-      return
-    }
-
-    this._polls.push(poll)
-    this.applyDisplayState(decide({ wantAssetId, polls: this._polls }))
+    if (this._tracker) this._tracker.stop()
   },
 
   /** decide() 的结论 → 按钮文案。纯渲染映射（§7.5），不新增任何判定条件 */
@@ -330,14 +304,6 @@ Page({
     this.patchReply({ pushedAssetId: this._trackAssetId || '', pushState: state })
     if (!verdict || !verdict.continuePolling) this.stopTracking()
 
-    /* S-B / S-C 结论写进 globalData，任何页面 onShow 都能读到（§7.2） */
-    const app = typeof getApp === 'function' ? getApp() : null
-    if (app && app.globalData) {
-      app.globalData.displayState = {
-        assetId: this._trackAssetId || '',
-        state,
-        at: Date.now()
-      }
-    }
+    /* globalData 的写入由 utils/display-poll.js 统一做（唯一写者），本页只管画 */
   }
 })
