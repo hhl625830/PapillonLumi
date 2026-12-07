@@ -146,6 +146,18 @@
   flex: 1;
 }
 
+/*
+ * 骨架屏版的动作按钮。
+ *
+ * `.skeleton` 基类故意不带高宽（否则会把 .sk-line 的 32rpx 顶掉），
+ * 而 `.act-btn` 只有 flex:1，于是 `<view class="act-btn skeleton">` 高度塌成 0 ——
+ * 加载态那 2 个占位块是**看不见的**，动作行一片空白。
+ * 这里补回与真实按钮一致的高度（.btn-primary 的 min-height 96rpx）。
+ */
+.act-btn.skeleton {
+  height: 96rpx;
+}
+
 .act-btn + .act-btn {
   margin-left: 24rpx;
 }

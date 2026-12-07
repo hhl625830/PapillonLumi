@@ -1,5 +1,5 @@
 /**
- * page-base.wxss — 相册页面的页级底色
+ * page-base.wxss — 相册页面的公共底座（页级底色 + 四个一直缺失的基础控件类）
  *
  * 为什么要单独一份：
  *   相册原项目在 app.wxss 里用 `page { background-color: var(--bg-grouped) }` 铺冷灰底
@@ -7,9 +7,114 @@
  *   若不管，相册页会**静默**变色 —— 白卡片浮在暖底上，iOS 冷灰体系整片偏脏。
  *   全局改回去又会影响蝴蝶页，所以只能按页覆盖。
  *
- * 各相册页 wxss 首行 @import 本文件；@import 必须位于所有样式规则之前。
+ * 为什么基础控件类补在这里：
+ *   `.btn-primary` / `.btn-secondary` / `.card` / `.skeleton` / `.is-disabled` 五个类
+ *   在 6 个页面的 wxml 里被引用 40+ 次，但**全仓没有一处定义**（`grep -rn '\.btn-primary *{'`
+ *   为空）。各页 wxss 只写了版式修饰类（`.full-btn` 宽度、`.act-btn` flex:1、`.block-btn`
+ *   宽度），都指望有底色/高度/圆角的基类存在。结果：
+ *     - 上传页唯一的主按钮是一行**裸文本**，长辈看不出那是按钮；
+ *     - 加载态本该是灰块的地方是**一片空白**（`.skeleton` 无底色、无高度）；
+ *     - chat / upload 的禁用态 `is-disabled` 只在 bind.wxss 里定义过，另两页点不动也没反馈。
+ *   六页 wxss 首行都 `@import` 本文件，所以补一次即全修，且**不必改任何页面文件**。
+ *
+ * 取值纪律：只用 variables.wxss 里已有的 Token，不新造色值、不新造字号。
+ *   高度 96rpx —— 规范 §4.1 要求热区 ≥88，留 8rpx 余量；
+ *   字号 --font-callout(32rpx) 是 HIG 里按钮的正文档；
+ *   圆角 --radius-m(32rpx)，与卡片同档，不引入新圆角档。
  */
 page {
   background-color: var(--bg-grouped);
   color: var(--text-primary);
+}
+
+/* ================= 卡片 ================= */
+
+/**
+ * 只给底色/圆角，**不给 padding**。
+ * 每个用它的地方（.status-card / .result-card / .sk-card / .center-block）
+ * 都自带 padding，基类再加一层就会双重留白，且各页留白不再可控。
+ */
+.card {
+  box-sizing: border-box;
+  background-color: var(--bg-card);
+  border-radius: var(--radius-m);
+}
+
+/* ================= 按钮 ================= */
+
+/**
+ * 主/次按钮共用的盒模型。flex 居中是必需的：
+ * 这些元素是 <view> 而非 <button>，文本会默认靠左顶格，视觉上像一行标题。
+ */
+.btn-primary,
+.btn-secondary {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 96rpx;
+  padding: 0 32rpx;
+  border-radius: var(--radius-m);
+  font-size: var(--font-callout);
+  line-height: var(--lh-callout);
+  font-weight: 500;
+  text-align: center;
+}
+
+.btn-primary {
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+
+/**
+ * 次按钮：白底 + 描边。
+ *
+ * 不用浅灰底（--bg-grouped）的原因：首页两个按钮就并排躺在灰底页面上，
+ * 灰底灰按钮会糊成一片；白底描边在灰底和白卡片上都能立住。
+ */
+.btn-secondary {
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  border: 2rpx solid var(--separator);
+}
+
+/**
+ * 禁用态。
+ *
+ * 只在视觉上降透明度，**不加 pointer-events: none**：
+ * 各页的禁用条件（canSubmit / btnDisabled）都是 JS 侧算出来的状态，
+ * 若在这里拦掉触摸，日后想加"点了提示为什么不能点"就再也拿不到事件。
+ */
+.is-disabled {
+  opacity: 0.45;
+}
+
+/* ================= 骨架屏 ================= */
+
+/**
+ * 只给底色和呼吸动画，**不给宽高**。
+ * 所有使用者（.grid-item / .sk-thumb / .sk-line / .sk-result）都在页面 wxss 里
+ * 自己定尺寸，页面规则的优先级高于本文件（@import 在最前），不会互相打架。
+ * 反过来说，若在这里给 height，.sk-line 的 32rpx 会被顶成 96rpx。
+ */
+.skeleton {
+  background-color: var(--separator);
+  animation: sk-breathe 1.4s ease-in-out infinite;
+}
+
+@keyframes sk-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+/* 系统开了「减弱动态效果」就不闪，只留灰块——闪动对前庭敏感人群是负担 */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
 }

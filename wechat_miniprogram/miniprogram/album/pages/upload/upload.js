@@ -561,8 +561,17 @@ Page({
     command
       .pushDisplay({ assetId: first.assetId })
       .then((res) => {
+        /*
+         * 文案必须走 command.toastFor()，不许在本页再写一份。
+         *
+         * 原来这里写的是 `res.deviceOnline ? '已在相框上显示' : ...` —— 而 deviceOnline
+         * 只表示"相框此刻连着"，命令此时仅仅**落库受理**：相框还要等下一轮轮询（3s）
+         * 再加下载 1~2s 才会亮。用户看到「已在相框上显示」抬头相框没变，就判断"没传上"，
+         * 再传一遍。同一个事实在 command.js 里已经改真话（「已发送，相框几秒内显示」），
+         * 这里漏改，于是同一产品出现两种说法。
+         */
         wx.showToast({
-          title: res.deviceOnline ? '已在相框上显示' : '相框离线，联网后自动显示',
+          title: command.toastFor(res),
           icon: 'none',
           duration: 2000
         })
