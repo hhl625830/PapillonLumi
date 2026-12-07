@@ -29,7 +29,7 @@ function decorate(reply) {
   const count = items.length
 
   let btnText = '设为相框当前照片'
-  if (pushed) btnText = reply.pushOffline ? '已排队，等相框上线' : '已设为相框当前照片'
+  if (pushed) btnText = reply.pushOffline ? '已排队，等相框上线' : '已发送，稍后显示'
 
   return Object.assign({}, reply, {
     btnText,
