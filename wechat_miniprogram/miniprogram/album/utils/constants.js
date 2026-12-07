@@ -7,9 +7,14 @@
 
 /**
  * 云托管环境 ID（微信云托管控制台 → 环境 → 环境 ID）。
- * 留空时 callContainer 会报环境不存在 —— 开通后必须填这里，不能在业务代码里散落。
+ * 2026-12-07 填入 cloud1 环境。不能在业务代码里散落，只在这里维护。
+ *
+ * ⚠️ detectEnv() 只在 envVersion==='release' 时返回 prod；开发版和体验版仍走 dev
+ *    的局域网 wx.request。也就是说正式发布前 callContainer 链路不会被触发 ——
+ *    想提前验证协议，要直接调 wx.cloud.callContainer，或临时把 ENV 置为 'prod'
+ *    （临时值不要提交）。
  */
-const CLOUD_ENV = ''
+const CLOUD_ENV = 'cloud1-d1g96ux6d1f8ebd63'
 
 /** 云托管服务名，即 X-WX-SERVICE 的值（服务管理 → 服务列表） */
 const CLOUD_SERVICE = 'album-backend'

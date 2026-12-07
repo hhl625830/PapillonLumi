@@ -4,7 +4,7 @@
 // 「相册」走自建 HTTP 后端（album/pages/*）。app.js 只承担全局职责，业务一律不外溢。
 
 const albumPrivacy = require('./album/utils/privacy')
-const { ENV } = require('./album/utils/constants')
+const { ENV, CLOUD_ENV } = require('./album/utils/constants')
 
 App({
   globalData: {
@@ -38,7 +38,9 @@ App({
   initCloud() {
     try {
       if (typeof wx === 'undefined' || !wx || !wx.cloud || typeof wx.cloud.init !== 'function') return
-      wx.cloud.init({ traceUser: true })
+      // 显式带上 env：与 cloud-call.js 的 config.env 指向同一环境，
+      // 避免以后新建第二个环境时 init 用默认环境、callContainer 用另一个。
+      wx.cloud.init({ env: CLOUD_ENV, traceUser: true })
     } catch (e) {
       console.warn('[app] wx.cloud.init 失败，已跳过云能力', (e && e.errMsg) || e)
     }
