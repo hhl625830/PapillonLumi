@@ -8,12 +8,15 @@
  * 扫码配网（startQrScan / submitWifiScan）已从 UI 移除，函数保留以免误删引发
  * 其它引用报错，但不再是任何入口。
  *
- * 三条必须守住的点：
+ * 四条必须守住的点：
  *   1. 归属只由服务端判。小程序只 POST claim-code 出码、GET households/me 轮询确认；
  *      设备侧消费码的那一步由固件完成，前端绝不插手（设备只能自己匿名 claim）。
  *   2. BOUND 只是「设备说它提交了」，不是成功。收到即断 BLE，之后只认云端。
  *   3. 隐私授权必须在用户 tap 的调用栈里同步触发，所以有 entry 这一屏：
  *      onLoad 不扫描、不出码，点「用蓝牙连接」才进入 BLE 流程。
+ *   4. 进页面先问一次服务端「这个账号有没有相框」。已经绑好的用户被重新引导去配
+ *      Wi-Fi，是这个页面最伤人的错——他们要的是看照片。所以 onLoad 先 checkExisting，
+ *      有设备就停在「相框已连接」现状屏，只有用户明确点「换一台相框」才进配网。
  */
 const { API, ALBUM_BLE } = require('../../utils/constants')
 const { get, post } = require('../../utils/request')
@@ -41,6 +44,19 @@ const POLL_MAX = 10 * 60 * 1000
  * 40s 是折中：输完 6 位到 claim 完成通常 1~2s，留 20 倍余量；再晚用户已经退出去了。
  */
 const STALL_MS = 40 * 1000
+/**
+ * pairing 阶段的硬超时。
+ *
+ * 这条定时器修的是「输完 Wi-Fi 密码就卡住」：以前进入 pairing 后只写凭据、订阅 STATUS，
+ * 一个定时器都没有；相框不给 STATUS（没通电、走远了、固件卡死）时界面永远停在
+ * 「正在设置相框」，用户既不知道该等多久，也没有任何出口。
+ *
+ * 45s 的取法：固件拿到凭据→连路由器→NET_UP 正常在 5~15s 内完成，45s 是 3 倍余量；
+ * 同时与配对码场景的 STALL_MS(40s) 同量级，两个流程等待手感一致。
+ * 只覆盖「相框完全没响应」这一段：一旦设备回报 NET_UP/BOUND，等待就转交给
+ * awaitBound 的 POLL_MAX 管，超时文案也换成「已收到信息但没确认」。
+ */
+const PAIRING_TIMEOUT_MS = 45 * 1000
 
 /** STATUS 的已知枚举值，未知值只记日志、绝不推进 */
 const KNOWN_STAGES = [ALBUM_STAGE.IDLE, ALBUM_STAGE.CRED_OK, ALBUM_STAGE.NET_UP, ALBUM_STAGE.BOUND]
@@ -65,8 +81,31 @@ function friendlyError(err, type) {
 
 Page({
   data: {
-    /** entry | scan | connecting | wifi | pairing | code | bound | error */
-    scene: 'entry',
+    /**
+     * checking | entry | scan | connecting | wifi | pairing | code | bound | error
+     *
+     * 新增 checking：进页面要先问服务端有没有相框，这段时间不能白屏、也不能先闪一下
+     * 配网引导（已绑定的用户看到「用蓝牙连接」就会以为自己的相框掉了）。
+     */
+    scene: 'checking',
+    /** checking 屏的说明文案 */
+    checkText: '正在确认相框状态…',
+    /**
+     * entry 屏顶部的一句话说明。
+     * 用它而不是 error 场景，是因为「没查到状态」不等于「你不能配网」——
+     * 两条出口（蓝牙 / 配对码）都得留着，只是要告诉用户为什么没看到已有相框。
+     */
+    entryHint: '',
+    /** 用户明确要「换一台相框」：配网流程据此知道这是主动换机，不是系统误判 */
+    switchIntent: false,
+    /**
+     * bound 场景有两种来路，文案必须分开：
+     *   true  = 账号里本来就有相框（说明现状，别用「已连接」这种完成语）
+     *   false = 刚刚配对成功（完成语，引导去传照片）
+     */
+    boundExisting: false,
+    online: false,
+    boundDesc: '',
 
     /** 扫描 / 连接 */
     devices: [],
@@ -111,6 +150,12 @@ Page({
   _session: null,
   _found: {},
   _hintTimer: null,
+  /** pairing 硬超时句柄；只在 scene==='pairing' 期间存在 */
+  _pairTimer: null,
+  /** 本轮是否由用户主动「换一台相框」进入（onLoad 的 query 或 switchDevice 置位） */
+  _switchIntent: false,
+  /** 状态查询在途闸门，见 checkExisting */
+  _checking: false,
   _expiresAt: 0,
   _tick: null,
   _poll: null,
@@ -133,9 +178,136 @@ Page({
 
   /* ------------------------------------------------------------ 生命周期 */
 
-  onLoad() {
-    // 不自动扫描、不自动出码：BLE 授权要走 tap 手势同步栈，扫码则连授权都不需要
-    this.setData({ scene: 'entry' })
+  onLoad(query) {
+    /*
+     * 不再无条件进 entry（原实现是 this.setData({scene:'entry'})）。
+     * 已绑定的用户从首页/设置点进来时，entry 只会给他「用蓝牙连接 / 改用配对码」，
+     * 于是「相册已经绑定了，不该再让我配网」。
+     *
+     * query.switch === '1' 是上游明确要换一台（或本页 switchDevice 二次进入）的意图标记：
+     * 有它就跳过判定，直接进配网，不必再查一次家庭摘要。
+     */
+    this._switchIntent = !!(query && (query.switch === '1' || query.switch === 1))
+    // 不自动扫描、不自动出码：BLE 授权要走 tap 手势同步栈（见 startBle 注释）
+    this.checkExisting()
+  },
+
+  /**
+   * 进页面第一步：这个账号现在有没有相框？
+   *
+   * 判据与首页完全同源（GET /v1/households/me 的 devices[]），不新造请求层，
+   * 也不读本地缓存——本地缓存可能是上一台已解绑的设备。
+   *
+   * 拆成 checkExisting + doCheckExisting 两层，是因为 onShow 回来时要能重跑一次，
+   * 而重跑必须幂等：两次查询交错会让界面在 entry 与 bound 之间来回跳。
+   */
+  async checkExisting() {
+    if (this._checking) return
+    this._checking = true
+    try {
+      await this.doCheckExisting()
+    } finally {
+      // 无论走哪条出口（含 _leaving 提前 return）都要解锁，否则「重查」永远进不去
+      this._checking = false
+    }
+  },
+
+  async doCheckExisting() {
+    if (this._switchIntent) {
+      this.enterEntry()
+      return
+    }
+    this.setData({ scene: 'checking', checkText: '正在确认相框状态…' })
+
+    let household = null
+    try {
+      household = await get(API.householdMe)
+    } catch (err) {
+      /*
+       * 查不到 ≠ 没绑定。把「网络或地址错」说成「你去配网」正是要修的那个错，
+       * 所以这里仍然进 entry（两条出口都在），只是顶部把真实原因讲清楚。
+       */
+      console.warn('[bind] 读取家庭摘要失败，按「状态未确认」进入入口屏', err)
+      if (this._leaving) return
+      this.enterEntry(
+        err && err.code === 'BACKEND_UNREACHABLE'
+          ? '没找到后端服务，暂时无法确认账号里已有的相框；先把新相框接上也能用'
+          : '没能确认账号里的相框（网络或服务异常），先把新相框接上也能用'
+      )
+      return
+    }
+    if (this._leaving) return
+
+    /*
+     * 形状守卫：端口被别的应用占着时，对面会回一张 HTML 错误页，
+     * 解析出来是字符串。直接取 .devices 会得到 undefined → 被当成「没有设备」，
+     * 于是又一次把「地址错了」说成「去配网」。与首页 applyData 同一口径。
+     */
+    if (!household || typeof household !== 'object' || Array.isArray(household)) {
+      this.enterEntry('后端返回了无法识别的数据，请确认接口地址指向相册后端')
+      return
+    }
+
+    const devices = Array.isArray(household.devices) ? household.devices : []
+    if (devices.length === 0) {
+      // 真没绑定：保持原 entry 流程一字不改
+      this.enterEntry()
+      return
+    }
+
+    /*
+     * 已绑定：停在现状屏。device 取 devices[0] 与首页一致（后端 ORDER BY bound_at，
+     * 即最早绑定的那台），保证两页说的是同一台设备。
+     */
+    const device = devices[0]
+    const online = !!device.online
+    this.setData({
+      scene: 'bound',
+      boundExisting: true,
+      checkText: '',
+      entryHint: '',
+      deviceName: device.name || '相框',
+      online,
+      boundDesc: online ? '当前在线，正在显示照片' : '当前离线，联网后会自动显示',
+      stepText: ''
+    })
+  },
+
+  /**
+   * 入口屏的唯一出口。所有「没有可显示的已绑定相框」的路径都从这里进，
+   * 避免各分支自己 setData 造成字段残留（比如上一轮 boundDesc 还在）。
+   */
+  enterEntry(hint) {
+    if (this._leaving) return
+    this.setData({
+      scene: 'entry',
+      checkText: '',
+      entryHint: hint || '',
+      switchIntent: !!this._switchIntent,
+      boundExisting: false,
+      boundDesc: '',
+      stepText: ''
+    })
+  },
+
+  /**
+   * 「换一台相框」：已绑定状态下唯一能走进配网的动作，必须二次确认。
+   *
+   * 不直接跳配网扫描，是因为此刻账号里已经有一台连好的相框；误触会把人带进
+   * 「输 Wi-Fi 密码」的流程里，而他本来只是想看照片。
+   */
+  switchDevice() {
+    wx.showModal({
+      title: '换一台相框？',
+      content: '相框已经连好了，平时不用再配网。继续会进入配网流程，用来连接另一台相框。',
+      confirmText: '换一台',
+      cancelText: '取消',
+      success: (res) => {
+        if (!res.confirm || this._leaving) return
+        this._switchIntent = true
+        this.enterEntry()
+      }
+    })
   },
 
   onShow() {
@@ -155,6 +327,12 @@ Page({
     if (scene === 'code' && !this.data.expired) {
       // 从后台回来：码还在有效期内才继续等
       this.startTimers()
+    } else if (scene === 'checking') {
+      /*
+       * 查询还没回来就被切走（或回来时仍停在 checking）：重跑一次。
+       * 不重跑的话这一屏就是死屏——它没有任何按钮。
+       */
+      this.checkExisting()
     } else if (scene === 'scan' || scene === 'connecting' || scene === 'wifi' || scene === 'pairing') {
       // onHide 已把 BLE 会话整个撤掉；回来必须重新走手势入口，不能对着死连接继续操作
       this._bindRunId += 1
@@ -462,7 +640,7 @@ Page({
 
       if (info.wifi) {
         // 固件 INFO 的 wifi 字段存在（app_ble.c:220-232）：已配网就跳过选网屏
-        this.setData({ scene: 'pairing', stepIndex: 0, stepText: '正在准备配对…' })
+        this.enterPairing('正在准备配对…')
         this.doPair()
       } else {
         this.setData({
@@ -521,11 +699,28 @@ Page({
       return
     }
     if (!serial) {
-      // 没有 SN 就没有判据。别套用「绑了别的账号」，那句话会把用户引向错误的排查方向
-      this.fail('相框没有上报序列号，无法确认归属。请升级相框固件后重试。', true)
+      /*
+       * 没有 SN 就没有判据。别套用「绑了别的账号」，那句话会把用户引向错误的排查方向。
+       * 可重试：设备休眠时 INFO 会被截断/读空，碰一下屏幕（触摸唤醒）重读往往就有了。
+       */
+      this.fail('相框没有上报序列号，无法确认归属。请碰一下相框屏幕唤醒它，再点「再试一次」。', true)
       return
     }
-    this.fail('这台相框已经绑定了别的账号。请在相框上解除绑定，再回来连接。', false)
+    /*
+     * SN 不匹配：这台确实绑在别处。
+     *
+     * 以前这里 errorCanRetry=false —— 界面上连「再试一次」都没有，用户唯一的出路是
+     * 退出页面重进，而真正该做的事是**在相框上解绑**。死路是这么来的。
+     *
+     * 手势按固件实际实现写（app_touch.c / app_key.c，均 3s 后弹确认框）：
+     *   长按屏幕 3 秒（TOUCH_HOLD_FIRE_MS=3000，仅 PHOTO/IDLE 场景），
+     *   或长按 SET 键 3 秒 → 屏幕弹「解除绑定？」→ 确认后清凭据并重启。
+     * 编不存在的手势（比如「VOL- 与 SET 同时按」）等于把用户再骗一次。
+     */
+    this.fail(
+      '这台相框已绑定在其他账号下。请在相框上长按屏幕 3 秒（或长按 SET 键 3 秒）解除绑定，然后点「再试一次」。',
+      true
+    )
   },
 
   /* ------------------------------------------------------------ Wi-Fi */
@@ -591,7 +786,9 @@ Page({
     if (!this._session) return
     const session = this._session
 
-    this.setData({ wifiBusy: true, scene: 'pairing', stepIndex: 0, stepText: '正在发送 Wi‑Fi 信息…' })
+    this.setData({ wifiBusy: true })
+    // 进入 pairing 与起 45s 硬超时必须成对发生，见 enterPairing
+    this.enterPairing('正在发送 Wi‑Fi 信息…')
     try {
       // BAD_CRED 会退回表单让用户重填；重订阅前必须撤掉上一份，否则两个 handler 并存，
       // 同一帧 STATUS 会被处理两次（NET_UP 两次 → 虽有 _pairing 守卫，日志与进度会错乱）
@@ -634,11 +831,9 @@ Page({
     this._bound = false
     this.setData({
       wifiBusy: true,
-      scene: 'pairing',
-      stepIndex: 0,
-      stepText: '正在获取一次性配对码…',
       scanError: ''
     })
+    this.enterPairing('正在获取一次性配对码…')
 
     try {
       // 必须在家用网络里完成：claim-code 是 SessionGuard 接口，设备热点没有出网路由。
@@ -721,6 +916,8 @@ Page({
     }
 
     if (code === ALBUM_CODE.BAD_CRED) {
+      // 退回表单：pairing 的 45s 硬超时不能继续跑，否则用户还在重填密码就被判「没响应」
+      this.stopPairTimeout()
       this.setData({ scene: 'wifi', wifiBusy: false })
       wx.showToast({ title: 'Wi‑Fi 信息没收到，请检查名称和密码后重试', icon: 'none' })
       return
@@ -731,6 +928,8 @@ Page({
     }
     if (code === ALBUM_CODE.PENDING) {
       // NET_UP / CRED_OK 都可能带 PENDING：这是进度码，不是失败
+      // 已进入云端确认阶段：45s「没响应」的判据不再适用，交给 POLL_MAX + 「超时未确认」文案
+      this.stopPairTimeout()
       this.setData({ stepIndex: 3, stepText: '正在确认绑定结果…' })
       this.awaitBound()
       return
@@ -738,21 +937,31 @@ Page({
 
     // 以下 code === OK
     if (stage === ALBUM_STAGE.IDLE) {
-      // 还没收到任何东西：仅记录，不改文案、不改场景
+      /*
+       * 还没收到任何东西。以前这里只写 console，界面一动不动 ——
+       * 用户看到的是「正在发送 Wi-Fi 信息…」定格，误以为卡死。
+       * 至少要把「还在等」说出来，同时保留日志供排查。
+       */
       console.log('[bind] STATUS IDLE/OK（尚未收到数据）')
+      if (this.data.scene === 'pairing') {
+        this.setData({ stepText: '正在等待相框响应…' })
+      }
       return
     }
     if (stage === ALBUM_STAGE.CRED_OK) {
-      this.setData({ stepIndex: 1, stepText: 'Wi‑Fi 信息已收到，正在连接…' })
+      // 凭据已写进设备，但网络还没起来：45s 硬超时继续跑（这条是最常见的卡点）
+      this.setData({ stepIndex: 1, stepText: '相框已收到 Wi‑Fi 信息，正在连接网络…' })
       return
     }
     if (stage === ALBUM_STAGE.NET_UP) {
+      this.stopPairTimeout()
       this.setData({ stepIndex: 2, stepText: '相框已联网，正在完成配对…', wifiBusy: false })
       this.doPair()
       return
     }
     if (stage === ALBUM_STAGE.BOUND) {
-      this.setData({ stepIndex: 3, stepText: '相框已连接，正在确认…' })
+      this.stopPairTimeout()
+      this.setData({ stepIndex: 3, stepText: '相框已连上，正在确认…' })
       // 立即断 BLE：固件 2s 后重启并永久撤 BLE，之后只走云端轮询
       this.cleanupBle()
       this.awaitBound()
@@ -861,7 +1070,12 @@ Page({
     if (this._bound || this._leaving) return
     if (Date.now() - this._pollStartedAt > POLL_MAX) {
       this.stopTimers()
-      this.fail('相框没有确认绑定，请重新靠近连接一次', true)
+      /*
+       * 与 pairing 的 45s「相框没有响应」必须用不同的句子：
+       * 走到这里说明相框**已经回报过状态**（NET_UP/PENDING/BOUND），信息送到了，
+       * 只是云端迟迟没确认。让用户再去查通电/距离就是把人引向错误的方向。
+       */
+      this.fail('相框已收到配网信息，但一直没确认绑定。请把手机靠近相框，再点「再试一次」', true)
       return
     }
     try {
@@ -1047,6 +1261,38 @@ Page({
 
   /* ------------------------------------------------------------ 计时器 */
 
+  /**
+   * 进入 pairing：置场景 + 置文案 + 起 45s 硬超时，三件事永远一起做。
+   *
+   * 合成一个方法而不是各处自己 setData，是因为「进入 pairing」在四条路径上都会发生
+   * （pick 已配网、submitWifi、扫码降级、doPair 重入）。分开写必然有一条漏掉超时，
+   * 而漏掉的那条就是「输完密码一直转」。
+   */
+  enterPairing(stepText) {
+    this.stopPairTimeout()
+    this.setData({ scene: 'pairing', stepIndex: 0, stepText })
+    this._pairTimer = setTimeout(() => {
+      this._pairTimer = null
+      if (this._leaving) return
+      /*
+       * 只在仍停在 pairing 时判超时：已经 bound / 已降级到 code / 已报错 / 已退回 wifi
+       * 的场景都被别的分支接管了，这条定时器不许再去改写它们的界面。
+       */
+      if (this.data.scene !== 'pairing') return
+      console.warn('[bind] pairing 超过 ' + PAIRING_TIMEOUT_MS / 1000 + 's 无 STATUS，判定相框无响应')
+      // fail() 会给「再试一次」，底部「改用配对码」也仍在（fallback-bar 除 bound 外常驻）
+      this.fail('相框没有响应，请确认相框已通电并靠近手机', true)
+    }, PAIRING_TIMEOUT_MS)
+  },
+
+  /** 幂等：任何离开 pairing 的分支都可以重复调用 */
+  stopPairTimeout() {
+    if (this._pairTimer) {
+      clearTimeout(this._pairTimer)
+      this._pairTimer = null
+    }
+  },
+
   formatRemain(ms) {
     const total = Math.max(0, Math.ceil(ms / 1000))
     return pad2(Math.floor(total / 60)) + ':' + pad2(total % 60)
@@ -1086,6 +1332,11 @@ Page({
       clearTimeout(this._hintTimer)
       this._hintTimer = null
     }
+    /*
+     * pairing 硬超时也在这里收口：stopTimers 被 fail / retry / 降级 / onHide /
+     * onUnload / 确认成功 全部调用，页面已销毁还在 setData 的经典崩溃就从这里消掉。
+     */
+    this.stopPairTimeout()
   },
 
   /* ------------------------------------------------------------ 交互 */
@@ -1102,12 +1353,24 @@ Page({
 
   finish() {
     /*
-     * 绑定成功后直接进传图页。
-     * 保留原 redirectTo：绑定页已完成使命，留在栈里返回会看到「码已用过」的过期页；
-     * upload 也不是 tab 页，不能用 switchTab。
+     * 两种来路的「开始传照片」不是同一件事：
+     *   - 刚配对成功（boundExisting=false）：用户手上就有照片要送，直接进传图页。
+     *     保留原 redirectTo：绑定页已完成使命，留在栈里返回会看到「码已用过」的过期页；
+     *     upload 不是 tab 页，不能用 switchTab。
+     *   - 账号里本来就有相框（boundExisting=true）：他是来看照片的，回上一页（首页/设置）
+     *     才自然；栈底兜底回「相册」tab，绝不把已绑定用户丢进 upload 重新走一遍配网心智。
      */
     // 换相框后清掉旧的 device 摘要，否则上传完的自动上屏会发给上一台设备
     command.resetCache()
+    if (this.data.boundExisting) {
+      const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : []
+      if (pages.length > 1) {
+        wx.navigateBack()
+        return
+      }
+      wx.switchTab({ url: '/album/pages/home/home' })
+      return
+    }
     wx.redirectTo({ url: '/album/pages/upload/upload' })
   }
 })

@@ -1,18 +1,43 @@
 <!--
   bind.wxml — 连接相框（BLE 一站式优先 / 配对码降级）
 
-  八个场景：entry / scan / connecting / wifi / pairing / code / bound / error。
-  除 bound 外，每个场景底部都有「改用配对码」入口；code 场景另有反向「用蓝牙连接」。
+  九个场景：checking / entry / scan / connecting / wifi / pairing / code / bound / error。
+  除 bound 与 checking 外，每个场景底部都有「改用配对码」入口；code 场景另有反向「用蓝牙连接」。
   BLE 只负责把 Wi-Fi 和 6 位码送进相框，归属仍由服务端判定：
   小程序出码 → 相框侧提交 → /v1/households/me 出现新设备。
 -->
 <view class="page">
 
+  <!-- ============ 确认状态：先问服务端账号里有没有相框 ============ -->
+  <!--
+    这一屏存在的唯一理由是「已绑定的用户不该被重新引导去配网」。
+    查询通常 <1s，但仍然要有可见文字：白屏会让人以为页面没打开。
+  -->
+  <block wx:if="{{scene === 'checking'}}">
+    <view class="hero">
+      <text class="hero-title">连接相框</text>
+      <text class="hero-desc">{{checkText}}</text>
+    </view>
+    <view class="waiting">
+      <view class="waiting-dot"></view>
+      <text class="waiting-text">马上就好</text>
+    </view>
+  </block>
+
   <!-- ============ 入口：隐私授权必须在 tap 调用栈里同步触发 ============ -->
-  <block wx:if="{{scene === 'entry'}}">
+  <block wx:elif="{{scene === 'entry'}}">
     <view class="hero">
       <text class="hero-title">连接相框</text>
       <text class="hero-desc">用蓝牙一键把 Wi‑Fi 和配对信息写进相框</text>
+    </view>
+
+    <!-- 没查到状态时把真实原因说在入口屏，而不是让用户猜为什么没看到已有相框 -->
+    <view wx:if="{{entryHint}}" class="tip">
+      <text class="tip-text">{{entryHint}}</text>
+    </view>
+    <!-- 换一台：明确告诉用户这次连的是另一台，现在这台不受影响 -->
+    <view wx:if="{{switchIntent}}" class="tip">
+      <text class="tip-text">正在为另一台相框配网。现在这台已经连好，仍然留在账号里。</text>
     </view>
 
     <view class="steps">
@@ -34,8 +59,8 @@
 
     <view class="tip">
       <text class="tip-text">连接需要蓝牙权限，请允许小程序使用蓝牙，并把手机靠近相框 1 米内。</text>
-      <!-- 诊断版本戳：确认真机是否跑到本次修复包（写凭据带响应写优先 + 写前重发现刷新句柄缓存，v6） -->
-      <text class="tip-text" style="opacity:.45;font-size:20rpx">配网组件 v6 · 2026-12-05</text>
+      <!-- 诊断版本戳：确认真机是否跑到本次修复包（已绑定优先判定 + pairing 45s 硬超时，v6.1） -->
+      <text class="tip-text" style="opacity:.45;font-size:20rpx">配网组件 v6.1 · 2026-12-07</text>
     </view>
   </block>
 
@@ -159,17 +184,28 @@
     </view>
   </block>
 
-  <!-- ============ 绑定成功（原块原样保留：含语音上云告知） ============ -->
+  <!-- ============ 相框已连接（两种来路：本来就有 / 刚绑好） ============ -->
   <block wx:elif="{{scene === 'bound'}}">
     <view class="hero">
-      <text class="hero-title">相框已连接</text>
-      <text class="hero-desc">{{deviceName}} 已经加入这个家，可以开始传照片了</text>
+      <!--
+        已有相框时是「说明现状」：标题带上名字、副行说在线与否，
+        不用「已经加入这个家」这种完成语——对一个只是点进连接页的人，那是在邀功。
+      -->
+      <text class="hero-title">{{boundExisting ? '相框已连接：' + deviceName : '相框已连接'}}</text>
+      <text class="hero-desc">{{boundExisting ? boundDesc : deviceName + ' 已经加入这个家，可以开始传照片了'}}</text>
     </view>
     <!-- 语音上云告知（PRD Q3）：配对后默认开麦，必须在配对流程里明确告知 -->
     <view class="tip">
       <text class="tip-text">相框支持语音找照片：唤醒后麦克风会拾音，你说的话会加密上传到云端识别；可随时在相框右上角一键静音。</text>
     </view>
     <view class="btn-primary full-btn" bindtap="finish">开始传照片</view>
+    <!-- 换一台是已绑定状态下唯一能走进配网的入口，且必须先确认（见 switchDevice） -->
+    <view wx:if="{{boundExisting}}" class="bound-alt">
+      <view class="btn-text" bindtap="switchDevice">换一台相框</view>
+    </view>
+    <view wx:if="{{boundExisting}}" class="tip">
+      <text class="tip-text">相框已经连好，平时不用再设置 Wi‑Fi。只有在换新相框时才需要重新配网。</text>
+    </view>
   </block>
 
   <!-- ============ 失败 ============ -->
@@ -245,8 +281,9 @@
     </view>
   </block>
 
-  <!-- ============ 常驻降级入口：除 bound 外每个场景都有 ============ -->
-  <view wx:if="{{scene !== 'bound'}}" class="fallback-bar">
+  <!-- ============ 常驻降级入口：除 bound / checking 外每个场景都有 ============ -->
+  <!-- checking 期间还没确定走向，先给「改用配对码」会让人以为已经失败了 -->
+  <view wx:if="{{scene !== 'bound' && scene !== 'checking'}}" class="fallback-bar">
     <view class="fallback-line"></view>
     <view class="btn-text" bindtap="useCodeInstead">改用配对码</view>
     <view class="fallback-line"></view>

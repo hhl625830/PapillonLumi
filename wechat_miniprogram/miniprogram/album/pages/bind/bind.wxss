@@ -435,3 +435,17 @@
   line-height: 40rpx;
   color: var(--text-secondary);
 }
+
+/* ---------- 已绑定现状屏的次级动作 ---------- */
+
+/*
+ * 「换一台相框」是次要动作，不能抢「开始传照片」的位置。
+ * 复用本页既有文字按钮（.btn-text）的视觉，只补一个居中容器，
+ * 不引入新的按钮样式 —— 视觉与设计规范由产品侧统一处理。
+ */
+.bound-alt {
+  margin-top: 8rpx;
+  display: flex;
+  justify-content: center;
+}
+
