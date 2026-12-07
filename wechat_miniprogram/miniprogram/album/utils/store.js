@@ -32,4 +32,63 @@ function assetsChangedAfter(since) {
   return (g.assetsChangedAt || 0) > (since || 0)
 }
 
-module.exports = { markAssetsChanged, assetsChangedAfter }
+/* ---------------------------------------------------------------- 本机相框记忆
+ *
+ * 只用于「devices[] 为空时说哪句文案」：说过连过的相框 vs 从来没连过。
+ * 三条纪律：
+ *   · **不上传**、不作为任何绑定判据（绑定只认服务端 devices[]）；
+ *   · 主动解绑 / 转赠成功时必须清掉 —— 用户是自己删的，不是"丢了一台相框"，
+ *     留着会让首页说「没找到之前那台相框」，等于替用户记错了他做过的事；
+ *   · 宿主缺 storage 能力时一律静默降级（测试桩、部分基础库），不许把整页带崩。
+ */
+const LAST_FRAME_KEY = 'last_known_frame'
+
+function safeGet(key) {
+  if (typeof wx === 'undefined' || typeof wx.getStorageSync !== 'function') return ''
+  try {
+    return wx.getStorageSync(key)
+  } catch (err) {
+    return ''
+  }
+}
+
+function safeSet(key, value) {
+  if (typeof wx === 'undefined' || typeof wx.setStorageSync !== 'function') return
+  try {
+    wx.setStorageSync(key, value)
+  } catch (err) {
+    /* 写失败只影响下一次的文案分支，不值得打断当前渲染 */
+  }
+}
+
+/** 读记忆；没有 / 形状不对一律返回 null（不猜、不继承半个对象） */
+function readLastFrame() {
+  const raw = safeGet(LAST_FRAME_KEY)
+  if (!raw || typeof raw !== 'object' || !raw.name) return null
+  return { name: String(raw.name), lastSeenAt: raw.lastSeenAt || 0 }
+}
+
+/** 记住这台相框（只用于选文案） */
+function writeLastFrame(device) {
+  if (!device) return
+  safeSet(LAST_FRAME_KEY, { name: device.name || '相框', lastSeenAt: Date.now() })
+}
+
+/** 主动解绑 / 转赠成功后必须调用 */
+function clearLastFrame() {
+  if (typeof wx === 'undefined' || typeof wx.removeStorageSync !== 'function') return
+  try {
+    wx.removeStorageSync(LAST_FRAME_KEY)
+  } catch (err) {
+    /* 同上：清不掉只是下次文案偏保守，不影响正确性 */
+  }
+}
+
+module.exports = {
+  markAssetsChanged,
+  assetsChangedAfter,
+  LAST_FRAME_KEY,
+  readLastFrame,
+  writeLastFrame,
+  clearLastFrame
+}

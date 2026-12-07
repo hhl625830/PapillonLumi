@@ -48,8 +48,6 @@ const PAGE_SIZE = 30
  * 唯一用途是选文案：devices[] 为空但本机有记忆时，说「没找到之前那台相框」而不是
  * 「还没有连接相框」——后者会误导（会话/账号变化会让 household 变空）。
  */
-const LAST_FRAME_KEY = 'last_known_frame'
-
 /** S6「已经显示在相框上」的可见窗口：5s 之后由 now_showing 自己说话（S1） */
 const SHOWN_WINDOW_MS = 5000
 
@@ -103,40 +101,9 @@ function isPlainObject(v) {
   return !!v && typeof v === 'object' && !Array.isArray(v)
 }
 
-/* ------------------------------------------------------------ 本地存储（带护栏）
- * 测试桩与部分宿主环境不提供 setStorageSync；缺一个方法不该让整页崩掉 ——
- * 本地记忆只影响「说哪句文案」，不是主路径。
+/* 本机相框记忆的读写与清理统一在 utils/store.js —— 解绑页也要能清掉它，
+ * 键名和护栏不该由两个页面各存一份。
  */
-function safeGetStorage(key) {
-  if (typeof wx === 'undefined' || typeof wx.getStorageSync !== 'function') return ''
-  try {
-    return wx.getStorageSync(key)
-  } catch (err) {
-    return ''
-  }
-}
-
-function safeSetStorage(key, value) {
-  if (typeof wx === 'undefined' || typeof wx.setStorageSync !== 'function') return
-  try {
-    wx.setStorageSync(key, value)
-  } catch (err) {
-    /* 写失败只影响下一次的文案分支，不值得打断当前渲染 */
-  }
-}
-
-/** 读本机历史记忆；没有 / 形状不对一律返回 null（不猜、不继承半个对象） */
-function readLastKnownFrame() {
-  const raw = safeGetStorage(LAST_FRAME_KEY)
-  if (!raw || typeof raw !== 'object' || !raw.name) return null
-  return { name: String(raw.name), lastSeenAt: raw.lastSeenAt || 0 }
-}
-
-/** 记住这台相框（只用于选文案，不上传、不作为绑定判据） */
-function rememberLastKnownFrame(device) {
-  if (!device) return
-  safeSetStorage(LAST_FRAME_KEY, { name: device.name || '相框', lastSeenAt: Date.now() })
-}
 
 /**
  * 相框条的展示态（§3.1.1 九态）。
@@ -369,7 +336,7 @@ Page({
 
     /* ── S4 未绑定：只认 devices[] 为空（H-R1）────────────────────────── */
     if (devices.length === 0) {
-      const memory = readLastKnownFrame()
+      const memory = store.readLastFrame()
       this._device = null
       this._nowShowingId = ''
       const lost = !!memory
@@ -394,7 +361,7 @@ Page({
 
     /* ── S1/S2/S3：devices[] 非空 ──────────────────────────────────── */
     const device = this.resolveDevice(devices)
-    rememberLastKnownFrame(device)
+    store.writeLastFrame(device)
     this._device = device
     this.applyDevice(device, devices, photos)
     this.fillLocal(photos, this.data.coverUrl)
@@ -624,8 +591,16 @@ Page({
     if (ds && ds.state === 'shown') return frameOf('S6', '✓ 已经显示在相框上', '', 'online', thumb)
     if (ds && ds.state === 'timeout') return frameOf('S7', '相框还没换图', '点这里再发一次 →', 'online', thumb)
 
-    /* S1 在线且有 now_showing */
-    if (thumb) {
+    /*
+     * S1 在线且**相框上有照片**。
+     *
+     * 判据不能只看 `thumb` 是否为空：`now_showing.thumb_url` 是后端现签的
+     * （`household.service.ts` 里 `key ? presignGet(key) : ''`），L2 转码未完成或
+     * 被清理时它就是空串，而 `asset_id` / `since` 都在。拿「有没有缩略图 URL」
+     * 当「显示过没有」的判据，会对着一个确实有照片的相框说「还没显示过照片」，
+     * 还顺手诱导用户再推一张 —— 用一句真话说了个假事实。
+     */
+    if (showing && (showing.asset_id || thumb)) {
       const since = (showing && (showing.since || showing.acked_at || showing.at)) || ''
       return frameOf('S1', '相框正在显示', formatRelative(since), 'online', thumb)
     }

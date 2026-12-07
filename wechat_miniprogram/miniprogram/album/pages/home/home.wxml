@@ -72,8 +72,16 @@
     <view class="btn-secondary lost-btn" bindtap="goBind">连接一台新相框</view>
   </view>
 
-  <!-- ================= 动作行：全页最重的色块 = 最高频的动作 ================= -->
-  <view class="actions">
+  <!--
+    动作行：全页最重的色块 = 最高频的动作。
+
+    ⚠ AC-20「每屏最多 1 个主色块」：相册真的空的时候（0 张且没筛选），
+    下面那张空态卡自己就带一颗同文案的主按钮，动作行再出现一次就是两个
+    一模一样的黑块、只有位置不同 —— 长辈会先愣一下「哪个才是真的」。
+    所以那一屏只留卡片里那一颗；筛选后为空（有「看全部照片」出口）与
+    有照片时照常渲染。加载态由骨架块承担，不在这个判断里。
+  -->
+  <view class="actions" wx:if="{{!(scene === 'ready' && photos.length === 0 && !activeTemplate)}}">
     <block wx:if="{{scene === 'loading'}}">
       <!-- 骨架必须自带高度：.skeleton 基类故意不带宽高（§13.2 约定 1） -->
       <view class="act-btn skeleton"></view>

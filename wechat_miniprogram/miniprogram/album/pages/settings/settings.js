@@ -201,6 +201,10 @@ Page({
       await post(API.deviceUnbind(this.data.deviceId), {})
       // 模块级设备摘要缓存 5min，不清掉会在 5min 内重绑新相框时把命令发给旧 device_id
       command.resetCache()
+      // 本机「连过哪台相框」的记忆也要清：解绑是用户主动删的，不是丢了一台相框。
+      // 留着的话回首页会看到「没找到之前那台相框」—— 等于替他记错了他自己做过的事。
+      // 转赠同理（接收人在另一台手机上重新绑）。
+      store.clearLastFrame()
       wx.hideLoading()
       wx.showToast({ title: gift ? '已转赠' : '已解除绑定', icon: 'none', duration: 1500 })
       // 用 reLaunch 而不是 navigateBack：首页 onShow 有 30s 刷新节流，
