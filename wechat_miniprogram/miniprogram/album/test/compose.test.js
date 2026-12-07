@@ -4,7 +4,7 @@
  */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { planComposition, subjectFromGray, bgRect } = require('../utils/compose')
+const { planComposition, subjectFromGray, bgRect, blurSampleSize } = require('../utils/compose')
 const { dhash64FromGray } = require('../utils/dhash')
 
 test('contain：完整适配、零裁切、中性留边', () => {
@@ -153,6 +153,23 @@ test('immerse 缺省参数：不传 blur/veil 时用 config 定稿值，非法�
   assert.equal(p.blurPx, 0, '负 blur 夹到 0（等于不模糊，不报错）')
   assert.ok(typeof p.veil === 'string' && p.veil.length > 0)
   const d = planComposition(3000, 4000, 800, 480, { mode: 'immerse' })
-  assert.equal(d.blurPx, 18)
+  assert.equal(d.blurPx, 14, '定稿的降采样因子')
   assert.equal(d.veil, 'rgba(0,0,0,0.62)')
+})
+
+test('blurSampleSize：降采样尺寸决定虚化强度，不依赖 ctx.filter', () => {
+  // 800×480 用 14 倍降采样 → 57×34，放大回来是确定性的双线性模糊
+  const s = blurSampleSize(800, 480, 14)
+  assert.equal(s.w, 57)
+  assert.equal(s.h, 34)
+  // 必须比目标小得多，否则等于没模糊
+  assert.ok(s.w * 14 >= 800 - 14 && s.w < 800 / 4)
+
+  // blurPx <= 0 表示不虚化：返回目标尺寸，调用方走单遍绘制
+  assert.deepEqual(blurSampleSize(800, 480, 0), { w: 800, h: 480 })
+  assert.deepEqual(blurSampleSize(800, 480, -3), { w: 800, h: 480 })
+
+  // 极小目标也不能退化成 0/1 像素（drawImage 会抛 InvalidStateError）
+  const tiny = blurSampleSize(4, 4, 14)
+  assert.ok(tiny.w >= 2 && tiny.h >= 2)
 })

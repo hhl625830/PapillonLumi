@@ -14,8 +14,12 @@
 const config = require('./compose.config')
 
 const PAD_COLOR = config.PAD_COLOR || '#FFFFFF'
-const IMMERSE_BLUR_PX = Number.isFinite(config.IMMERSE_BLUR_PX) ? config.IMMERSE_BLUR_PX : 18
 const IMMERSE_VEIL = typeof config.IMMERSE_VEIL === 'string' && config.IMMERSE_VEIL ? config.IMMERSE_VEIL : 'rgba(0,0,0,0.62)'
+const IMMERSE_DOWNSCALE = Number.isFinite(config.IMMERSE_DOWNSCALE) && config.IMMERSE_DOWNSCALE >= 2
+  ? config.IMMERSE_DOWNSCALE
+  : 14
+/** 背景虚化强度：既是降采样因子，也是 filter 回退路径的模糊半径 */
+const IMMERSE_BLUR_PX = IMMERSE_DOWNSCALE
 const MIN_CONF = config.SUBJECT_MIN_CONF == null ? 0.25 : config.SUBJECT_MIN_CONF
 /**
  * 标定骨架里三个权重都是 null（未标定）。null 绝不能覆盖下面的默认维度，
@@ -135,6 +139,25 @@ function bgRect(srcW, srcH, dstW, dstH, blurPx) {
     dy: pad > 0 ? -pad : 0,
     dw: w,
     dh: h
+  }
+}
+
+/**
+ * 确定性模糊用的降采样尺寸（纯函数，可单测）。
+ *
+ * 把背景先画到 w×h 的小画布、再放大回目标尺寸，双线性插值天然产生模糊。
+ * 这条路径不依赖 `ctx.filter`（真机 iOS 微信上该赋值无效且不静默失败），
+ * 因此是所有机型唯一可靠的虚化手段。
+ *
+ * blurPx <= 0 视为「不虚化」，直接返回目标尺寸，调用方退化为单遍绘制。
+ */
+function blurSampleSize(dstW, dstH, blurPx) {
+  const px = finite(blurPx, 0)
+  if (px <= 0) return { w: Math.max(2, Math.round(dstW)), h: Math.max(2, Math.round(dstH)) }
+  const f = Math.max(2, px)
+  return {
+    w: Math.max(2, Math.round(dstW / f)),
+    h: Math.max(2, Math.round(dstH / f))
   }
 }
 
@@ -266,8 +289,10 @@ module.exports = {
   MIN_CONF,
   IMMERSE_BLUR_PX,
   IMMERSE_VEIL,
+  IMMERSE_DOWNSCALE,
   planComposition,
   bgRect,
+  blurSampleSize,
   subjectFromGray,
   estimateSubjectCanvas
 }

@@ -69,8 +69,20 @@ const SUBJECT_MIN_CONF = null
  * 无 filter 能力时（小程序 canvas 部分机型不支持 `ctx.filter`）自动退化为
  * 「只压暗不虚化」——观感仍是同色氛围底，功能不受影响，也不触发回退分支。
  */
-const IMMERSE_BLUR_PX = 18
 const IMMERSE_VEIL = 'rgba(0,0,0,0.62)'
+
+/**
+ * 确定性模糊的降采样因子（**主路径**，不依赖 `ctx.filter`）。
+ *
+ * 真机实测：iOS 微信 Canvas2D 对 `ctx.filter = 'blur(Npx)'` 赋值无效且不报错，
+ * 背景只被压暗、没有虚化，条纹外套的纹理和脸的轮廓都保留下来 —— 观感变成
+ * 「同一张照片复制了一份当背景」，比留边更糟。
+ *
+ * 所以主路径改为「先画到 1/N 的小画布，再放大回来」：双线性插值天然产生模糊，
+ * 全部机型结果一致，不猜能力探测。同一个数也直接用作 `ctx.filter` 回退路径的模糊半径，两条路径观感一致；
+ * N 再大（20+）只剩色块、失去「同一场景的延展」感，再小（<10）条纹仍可辨。
+ */
+const IMMERSE_DOWNSCALE = 14
 
 const CALIBRATION = Object.freeze({
   /**
@@ -88,8 +100,8 @@ module.exports = {
   PAD_COLOR,
   PAD_COLOR_FRAME,
   PAD_COLOR_APP,
-  IMMERSE_BLUR_PX,
   IMMERSE_VEIL,
+  IMMERSE_DOWNSCALE,
   SUBJECT_MIN_CONF,
   CALIBRATION
 }

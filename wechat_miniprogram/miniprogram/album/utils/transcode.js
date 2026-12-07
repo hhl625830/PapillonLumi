@@ -23,7 +23,7 @@
 const { LAYERS, LIMITS, JPEG_QUALITY_LADDER, EXIF_STAGE } = require('./constants')
 const exif = require('./exif')
 const { sha256Hex } = require('./sha256')
-const { planComposition, estimateSubjectCanvas } = require('./compose')
+const { planComposition, estimateSubjectCanvas, blurSampleSize } = require('./compose')
 const { PAD_COLOR_FRAME } = require('./compose.config')
 const { dhashFromCanvas } = require('./dhash')
 
@@ -227,6 +227,65 @@ function drawOriented(canvas, img, w, h, orientation, rotate) {
  * 估计失败/置信不足一律回退 contain。L1 / L2 尺寸冻结，设备端零二次缩放。
  */
 
+/*
+ * 背景虚化的确定性实现：先把背景画到 1/N 的小画布，再放大回目标尺寸，
+ * 双线性插值天然产生模糊。
+ *
+ * 为什么不用 `ctx.filter = 'blur(Npx)'`：真机 iOS 微信上该赋值**无效且不报错**，
+ * 背景只被压暗、条纹和脸的轮廓全部保留，观感变成「同一张照片复制了一份当背景」。
+ * 降采样法在所有机型结果一致，不需要能力探测。
+ */
+let s_blur_canvas = null
+let s_blur_ctx = null
+
+function blurCtxFor(w, h) {
+  if (s_blur_canvas && s_blur_ctx && s_blur_canvas.width === w && s_blur_canvas.height === h) {
+    return s_blur_ctx
+  }
+  try {
+    if (typeof wx === 'undefined' || typeof wx.createOffscreenCanvas !== 'function') return null
+    const c = wx.createOffscreenCanvas({ type: '2d', width: w, height: h })
+    if (!c || typeof c.getContext !== 'function') return null
+    s_blur_canvas = c
+    s_blur_ctx = c.getContext('2d')
+    return s_blur_ctx || null
+  } catch (e) {
+    console.warn('[transcode] 离屏画布不可用，背景退回 filter/纯压暗', (e && e.errMsg) || e)
+    return null
+  }
+}
+
+/** 成功返回 true；返 false 时调用方走 filter 或纯压暗兜底。 */
+function drawBlurredBackdrop(ctx, img, bg, dw, dh, blurPx) {
+  const size = blurSampleSize(dw, dh, blurPx)
+  if (size.w >= dw && size.h >= dh) return false // 不虚化，交给单遍绘制
+  const octx = blurCtxFor(size.w, size.h)
+  if (!octx) return false
+  try {
+    octx.clearRect(0, 0, size.w, size.h)
+    octx.drawImage(img, bg.sx, bg.sy, bg.sw, bg.sh, 0, 0, size.w, size.h)
+    ctx.drawImage(s_blur_canvas, 0, 0, size.w, size.h, bg.dx, bg.dy, bg.dw, bg.dh)
+
+    /* 探针：部分版本对「把离屏 canvas 画到页面 canvas」是**静默无效果**（不抛错、
+     * 也不落像素），此时整个背景会是透明的，叠上压暗遮罩就成了纯灰板 —— 比留边
+     * 更难看且难以察觉。背景铺满整块画布，取画布顶部中间一个像素，alpha 为 0
+     * 即判定失败，退回 filter/压暗路径。 */
+    try {
+      const probe = ctx.getImageData(Math.round(dw / 2), Math.round(dh * 0.02), 1, 1)
+      if (!probe || !probe.data || probe.data[3] === 0) {
+        console.warn('[transcode] 离屏背景未落像素，退回 filter 路径')
+        return false
+      }
+    } catch (e) {
+      // 取不到像素说明平台限制，无法验证但背景已画上，按成功处理
+    }
+    return true
+  } catch (e) {
+    console.warn('[transcode] 降采样背景绘制失败，退回 filter', (e && e.errMsg) || e)
+    return false
+  }
+}
+
 async function passCompose(canvas, srcPath, dw, dh, quality, options) {
   const img = await loadImage(canvas, srcPath)
   const iw = img.width
@@ -248,13 +307,15 @@ async function passCompose(canvas, srcPath, dw, dh, quality, options) {
    */
   if (plan.mode === 'immerse' && plan.bg) {
     const b = plan.bg
-    ctx.save()
-    /* 部分机型 Canvas2D 不支持 filter：赋值无效但不抛错，自动退化为「只压暗」，
-     * 观感仍是同色氛围底，不进回退分支。 */
-    if (plan.blurPx > 0) ctx.filter = 'blur(' + plan.blurPx + 'px)'
-    ctx.drawImage(img, b.sx, b.sy, b.sw, b.sh, b.dx, b.dy, b.dw, b.dh)
-    ctx.restore()
-    // 压暗必须画在 filter 之外，否则遮罩自身也被模糊、边缘发虚
+    if (!drawBlurredBackdrop(ctx, img, b, dw, dh, plan.blurPx)) {
+      // 离屏画布不可用（极老基础库）：退回 filter；filter 也无效时只剩压暗，
+      // 观感仍是同色氛围底，不阻断上传。
+      ctx.save()
+      if (plan.blurPx > 0) ctx.filter = 'blur(' + plan.blurPx + 'px)'
+      ctx.drawImage(img, b.sx, b.sy, b.sw, b.sh, b.dx, b.dy, b.dw, b.dh)
+      ctx.restore()
+    }
+    // 压暗必须画在模糊之外，否则遮罩自身也被模糊、边缘发虚
     ctx.fillStyle = plan.veil
     ctx.fillRect(0, 0, dw, dh)
   } else {
