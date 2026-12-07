@@ -78,3 +78,23 @@ test('dhash64FromGray：非法输入抛错，不静默返回假哈希', () => {
   assert.throws(() => dhash64FromGray(null, 9, 8), { code: 'EXIF_INVALID' })
   assert.throws(() => dhash64FromGray(new Uint8ClampedArray(2), 9, 8), { code: 'EXIF_INVALID' })
 })
+
+test('留边色：按调用面取值，L1 相框黑底 / 默认小程序浅色底，且不动几何', () => {
+  // 3:4 竖图进 800×480：等比缩到高 480、宽 360，两侧各 220px —— 真机白条正是这段。
+  const app = planComposition(3000, 4000, 800, 480)
+  assert.equal(app.mode, 'contain')
+  assert.equal(app.padColor, '#F2F2F7', '缺省跟小程序 bg-grouped 浅色底')
+  assert.ok(Math.abs(app.dw - 360) < 1e-6)
+  assert.ok(Math.abs(app.dx - 220) < 1e-6)
+
+  const frame = planComposition(3000, 4000, 800, 480, { padColor: '#000000' })
+  assert.equal(frame.padColor, '#000000', 'L1 必须与相框 fr.bg 黑底一致')
+  // 只换填充色，几何逐项不变（证明不裁切、不缩放）
+  for (const k of ['sx', 'sy', 'sw', 'sh', 'dx', 'dy', 'dw', 'dh']) {
+    assert.equal(frame[k], app[k], '留边色不得影响几何：' + k)
+  }
+
+  // 非法/空色值退回缺省，不把 undefined 交给 canvas（fillStyle 无效会画出黑块）
+  assert.equal(planComposition(3000, 4000, 800, 480, { padColor: '' }).padColor, '#F2F2F7')
+  assert.equal(planComposition(3000, 4000, 800, 480, { padColor: 123 }).padColor, '#F2F2F7')
+})

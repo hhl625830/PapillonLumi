@@ -48,6 +48,9 @@ function planComposition(srcW, srcH, dstW, dstH, options) {
   }
   const opts = options || {}
   const mode = opts.mode === 'fill' || opts.mode === 'manual' ? opts.mode : 'contain'
+  /* 留边色按目标背景由调用方指定：L1 上相框黑底、L2 进小程序浅色网格。
+   * 同一个几何计划在两处消费，色值必须随调用面走，不能烧死在一个常量里。 */
+  const padColor = typeof opts.padColor === 'string' && opts.padColor ? opts.padColor : PAD_COLOR
 
   if (mode === 'manual' && opts.manualCrop) {
     const c = opts.manualCrop
@@ -55,7 +58,7 @@ function planComposition(srcW, srcH, dstW, dstH, options) {
     const y = clamp(finite(c.y, 0), 0, 1)
     const w = clamp(finite(c.w, 1), 0.001, 1 - x)
     const h = clamp(finite(c.h, 1), 0.001, 1 - y)
-    return coverRect(srcW, srcH, dstW, dstH, x * srcW, y * srcH, w * srcW, h * srcH, 'manual')
+    return coverRect(srcW, srcH, dstW, dstH, x * srcW, y * srcH, w * srcW, h * srcH, 'manual', padColor)
   }
 
   if (mode === 'fill') {
@@ -74,26 +77,26 @@ function planComposition(srcW, srcH, dstW, dstH, options) {
       let sx = clamp(cx - cw / 2, 0, srcW - cw)
       let sy = clamp(cy - ch / 2, 0, srcH - ch)
       // 扩大后若比例被边界破坏，重新用 coverRect 以目标比例规整。
-      return coverRect(srcW, srcH, dstW, dstH, sx, sy, cw, ch, 'fill-subject')
+      return coverRect(srcW, srcH, dstW, dstH, sx, sy, cw, ch, 'fill-subject', padColor)
     }
-    return containRect(srcW, srcH, dstW, dstH)
+    return containRect(srcW, srcH, dstW, dstH, padColor)
   }
 
-  return containRect(srcW, srcH, dstW, dstH)
+  return containRect(srcW, srcH, dstW, dstH, padColor)
 }
 
-function containRect(srcW, srcH, dstW, dstH) {
+function containRect(srcW, srcH, dstW, dstH, padColor) {
   const scale = Math.min(dstW / srcW, dstH / srcH)
   const dw = srcW * scale
   const dh = srcH * scale
   return {
     sx: 0, sy: 0, sw: srcW, sh: srcH,
     dx: (dstW - dw) / 2, dy: (dstH - dh) / 2, dw, dh,
-    mode: 'contain', usedSubject: false, padColor: PAD_COLOR
+    mode: 'contain', usedSubject: false, padColor
   }
 }
 
-function coverRect(srcW, srcH, dstW, dstH, sx, sy, sw, sh, mode) {
+function coverRect(srcW, srcH, dstW, dstH, sx, sy, sw, sh, mode, padColor) {
   const ar = dstW / dstH
   if (sw / sh < ar) sw = sh * ar
   else sh = sw / ar
@@ -104,7 +107,7 @@ function coverRect(srcW, srcH, dstW, dstH, sx, sy, sw, sh, mode) {
   return {
     sx, sy, sw, sh,
     dx: 0, dy: 0, dw: dstW, dh: dstH,
-    mode, usedSubject: mode === 'fill-subject', padColor: PAD_COLOR
+    mode, usedSubject: mode === 'fill-subject', padColor
   }
 }
 

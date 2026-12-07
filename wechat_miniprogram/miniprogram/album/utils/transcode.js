@@ -24,6 +24,7 @@ const { LAYERS, LIMITS, JPEG_QUALITY_LADDER, EXIF_STAGE } = require('./constants
 const exif = require('./exif')
 const { sha256Hex } = require('./sha256')
 const { planComposition, estimateSubjectCanvas } = require('./compose')
+const { PAD_COLOR_FRAME } = require('./compose.config')
 const { dhashFromCanvas } = require('./dhash')
 
 /** EXIF orientation → 旋转弧度 */
@@ -379,7 +380,12 @@ async function transcode(file, canvas, onStage, options) {
     perceptualHash = dhashFromCanvas(canvas, l0Img)
 
     stage('L1')
-    const l1Path = await passCompose(canvas, l0Path, LAYERS.L1.width, LAYERS.L1.height, quality, options)
+    /* L1 只在相框上屏：留边取相框全屏底黑（fr.bg 0x000000），竖图两侧与整屏底
+     * 融为一体，不出现白条。L2 进小程序浅色网格，留边跟随浅色底。 */
+    const l1Path = await passCompose(
+      canvas, l0Path, LAYERS.L1.width, LAYERS.L1.height, quality,
+      Object.assign({}, options, { padColor: PAD_COLOR_FRAME })
+    )
     const l1Pre = await exif.statSize(l1Path)
 
     stage('L2')
