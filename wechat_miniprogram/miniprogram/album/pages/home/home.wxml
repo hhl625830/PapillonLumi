@@ -113,12 +113,13 @@
         bindtap="onPhotoTap"
         hover-class="grid-item-hover"
       >
+        <!-- 同样不用 lazy-load：理由见 gallery.wxml 同一处注释 ——
+             动态插入的节点上 lazy-load 可能根本不发请求，日志里就什么都看不到 -->
         <image
           wx:if="{{item.thumb_url}}"
           class="grid-img"
           src="{{item.thumb_url}}"
           mode="aspectFill"
-          lazy-load
           data-id="{{item.asset_id}}"
           data-src="{{item.thumb_url}}"
           binderror="onImgError"

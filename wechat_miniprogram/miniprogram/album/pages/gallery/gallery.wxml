@@ -61,13 +61,18 @@
           后端给的是 PUBLIC_BASE 绝对地址，与本机探测到的接口基址未必同源。
           binderror 是这一页唯一的可观测出口 —— image 失败时界面上只有一块灰，
           不打日志就等于把「图全灰」的原因彻底丢掉。
+
+          ⚠️ 这里刻意**不用 lazy-load**：图块是在 scene 从 loading 切到 ready 之后
+          动态插入的，而 lazy-load 在「动态插入 + 页面（非 scroll-view）滚动容器」
+          这种组合下存在不触发的情况 —— 症状正是「连请求都没发出去」，于是
+          binderror / bindload 两条日志一条都不会出现，排查线索全断。
+          一页最多 30 张 320×192 缩略图，省这点流量的收益远小于「发不出请求」的风险。
         -->
         <image
           wx:if="{{item.thumb_url}}"
           class="grid-img"
           src="{{item.thumb_url}}"
           mode="aspectFill"
-          lazy-load
           data-id="{{item.asset_id}}"
           data-src="{{item.thumb_url}}"
           binderror="onImgError"
