@@ -31,6 +31,7 @@ const {
 const ble = require('../../utils/ble')
 const { parseFrameInfo } = require('../../utils/ble-info')
 const command = require('../../utils/command')
+const store = require('../../utils/store')
 const provisionQr = require('../../utils/provision-qr')
 const provision = require('../../utils/provision')
 const { ALBUM_STAGE, ALBUM_CODE } = require('../../../utils/ble-protocol')
@@ -1090,6 +1091,15 @@ Page({
       this._bound = true
       this.stopTimers()
       this.cleanupBle()
+      /*
+       * 绑定成功这一刻就要通知首页「数据变了」。
+       *
+       * 首页 onShow 有 30s 节流（home.js:16 REFRESH_THROTTLE），唯一能绕过它的就是
+       * store.assetsChangedAfter。bind 以前不是 store 的生产方，于是：绑完回相册页 →
+       * 30s 内仍显示「还没有连接相框 / 去连接」→ 用户点进去 → 又落到配网引导。
+       * 「反复要求配网」的最后一环就是这里。别指望 finish() 补 —— 用户可能直接点返回。
+       */
+      store.markAssetsChanged()
       this.setData({
         scene: 'bound',
         stepText: '',
@@ -1362,6 +1372,11 @@ Page({
      */
     // 换相框后清掉旧的 device 摘要，否则上传完的自动上屏会发给上一台设备
     command.resetCache()
+    /*
+     * 再标一次「数据变了」：checkBound 之外还有别的确认路径（finishIfAlreadyMine），
+     * 以及「换一台」之后再返回首页的情况。store 的标记是时间戳，重复标只更新时刻，无副作用。
+     */
+    store.markAssetsChanged()
     if (this.data.boundExisting) {
       const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : []
       if (pages.length > 1) {
