@@ -48,13 +48,14 @@
     <view class="card status-card" hover-class="card-hover" bindtap="goSettings">
       <view class="status-top">
         <view class="thumb">
+          <!-- 本地下载优先、远程兜底：见 utils/media-loader.js -->
           <image
-            wx:if="{{coverUrl}}"
+            wx:if="{{coverLocal || coverUrl}}"
             class="thumb-img"
-            src="{{coverUrl}}"
+            src="{{coverLocal || coverUrl}}"
             mode="aspectFill"
             data-id="cover"
-            data-src="{{coverUrl}}"
+            data-src="{{coverLocal || coverUrl}}"
             binderror="onImgError"
           />
           <view wx:else class="thumb-img ph"></view>
@@ -116,12 +117,12 @@
         <!-- 同样不用 lazy-load：理由见 gallery.wxml 同一处注释 ——
              动态插入的节点上 lazy-load 可能根本不发请求，日志里就什么都看不到 -->
         <image
-          wx:if="{{item.thumb_url}}"
+          wx:if="{{item.thumb_local || item.thumb_url}}"
           class="grid-img"
-          src="{{item.thumb_url}}"
+          src="{{item.thumb_local || item.thumb_url}}"
           mode="aspectFill"
           data-id="{{item.asset_id}}"
-          data-src="{{item.thumb_url}}"
+          data-src="{{item.thumb_local || item.thumb_url}}"
           binderror="onImgError"
         />
         <view wx:else class="grid-img ph"></view>

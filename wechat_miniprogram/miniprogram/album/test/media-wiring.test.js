@@ -224,3 +224,79 @@ test('chat.normalizeReply：结果卡缩略图同样归一化，selected 仍指�
   /* 本地临时文件路径不归它管，原样保留 */
   assert.equal(reply.items[1].thumb_url, 'wxfile://tmp.jpg')
 })
+
+/* ---------------------------------------------------------------- 本地化接线
+ * 归一化解决「host 对不对」，本地化解决「`<image>` 根本吃不下 http 网络图」。
+ * 这两层都必须真的接在渲染字段上，否则 wxml 读到的还是远程 URL。
+ */
+
+test('gallery.fillLocal：按 asset_id 合并本地路径，失败的项保留远程兜底', async () => {
+  const page = loadPage('../pages/gallery/gallery')
+  await resolveBase()
+
+  const inst = makeInstance(page, {
+    items: [
+      { asset_id: 'g1', thumb_url: BASE + '/dev/storage?op=get&key=h/aa/L2.jpg&exp=1&sig=a' },
+      { asset_id: 'g2', thumb_url: BASE + '/dev/storage?op=get&key=h/bb/L2.jpg&exp=1&sig=b' }
+    ]
+  })
+  const origin = inst.data.items.slice()
+
+  /* 第一张下得下来，第二张 4xx（downloadFile 在 4xx 也会走 success） */
+  global.wx.downloadFile = (opts) => {
+    if (opts.url.indexOf('h/aa') >= 0) {
+      opts.success({ statusCode: 200, tempFilePath: 'wxfile://tmp_g1.jpg' })
+    } else {
+      opts.success({ statusCode: 404, tempFilePath: 'wxfile://tmp_err.html' })
+    }
+  }
+  const { error } = console
+  const lines = []
+  console.error = (...args) => lines.push(args.join(' '))
+  try {
+    await inst.fillLocal(origin)
+  } finally {
+    console.error = error
+  }
+
+  assert.equal(inst.data.items[0].thumb_local, 'wxfile://tmp_g1.jpg', 'wxml 读的字段名必须是 thumb_local')
+  assert.equal(
+    inst.data.items[0].thumb_url,
+    BASE + '/dev/storage?op=get&key=h/aa/L2.jpg&exp=1&sig=a',
+    '远程 URL 必须保留（下载失败的兜底，也是归一化结果）'
+  )
+  assert.equal(inst.data.items[1].thumb_local, undefined, '下载失败的项不能有本地路径，否则 <image> 指向空文件')
+  assert.match(lines.join('\n'), /\[media\] downloadFile 失败/, '下载失败必须留痕')
+})
+
+test('home.fillLocal：封面单独进 coverLocal，网格进 thumb_local', async () => {
+  const page = loadPage('../pages/home/home')
+  await resolveBase()
+
+  global.wx.downloadFile = (opts) =>
+    opts.success({
+      statusCode: 200,
+      tempFilePath: 'wxfile://local_' + (opts.url.indexOf('L1') >= 0 ? 'l1' : 'l2') + '.jpg'
+    })
+
+  const inst = makeInstance(page, {})
+  inst.applyData(
+    {
+      devices: [
+        {
+          name: '相框',
+          online: true,
+          cache: {},
+          now_showing: { thumb_url: LOOPBACK_THUMB }
+        }
+      ]
+    },
+    { items: [{ asset_id: 'a1', thumb_url: LOOPBACK_THUMB, index_status: 'ready' }] }
+  )
+  /* applyData 自己也会触发一次（不 await，为了不拖首屏），这里显式再等一次拿确定结果 */
+  await inst.fillLocal(inst.data.photos, inst.data.coverUrl)
+
+  assert.equal(inst.data.coverLocal, 'wxfile://local_l2.jpg')
+  assert.equal(inst.data.photos[0].thumb_local, 'wxfile://local_l2.jpg')
+  assert.equal(inst.data.coverUrl, BASE + '/dev/storage?op=get&key=h/ab/L2.jpg&exp=1765000000&sig=sig1')
+})

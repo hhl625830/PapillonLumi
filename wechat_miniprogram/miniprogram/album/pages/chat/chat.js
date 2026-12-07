@@ -13,6 +13,7 @@ const { API } = require('../../utils/constants')
 const { post } = require('../../utils/request')
 const command = require('../../utils/command')
 const { resolveMediaUrl } = require('../../utils/media-url')
+const { preload } = require('../../utils/media-loader')
 
 /**
  * 轮次计数器。用对象而不是裸数字：页面可能被重复装载（热重载 / 断言台），
@@ -90,6 +91,7 @@ Page({
         top_k: 4
       })
       this.updateTurn(id, { reply: decorate(this.normalizeReply(res)), pending: false })
+      this.fillTurnLocals(id)
     } catch (err) {
       console.error('[chat] 检索失败', err)
       this.updateTurn(id, {
@@ -98,6 +100,45 @@ Page({
       })
     } finally {
       if (!this._destroyed) this.setData({ sending: false })
+    }
+  },
+
+  /**
+   * 把这一轮结果的缩略图下载成本地文件（utils/media-loader.js）。
+   *
+   * 与列表页同一通道：真机上 `<image>` 加载 http 网络图片会失败且不报错，
+   * `wx.downloadFile` 落到本地再显示才稳定。结果卡只有 4 格，`preload` 的并发上限
+   * 对这里等于不限。
+   *
+   * 按 turn id + asset_id 合并，不按位置回填：下载在途时用户可能又发了一轮，
+   * 位置信息早就过期（上一轮的结果被新气泡挤到了别处）。
+   * 页面已卸载（_destroyed）时直接丢弃，避免对已销毁页面 setData。
+   */
+  async fillTurnLocals(turnId) {
+    const turn = this.data.turns.filter((t) => t.id === turnId)[0]
+    const items = (turn && turn.reply && turn.reply.items) || []
+    if (!items.length) return
+
+    try {
+      const loaded = await preload(items, 'thumb_url')
+      if (this._destroyed) return
+
+      const map = {}
+      loaded.forEach((it) => {
+        if (it && it.asset_id && it.thumb_local) map[it.asset_id] = it.thumb_local
+      })
+      if (!Object.keys(map).length) return
+
+      const turns = this.data.turns.map((t) => {
+        if (t.id !== turnId || !t.reply || !t.reply.items) return t
+        const next = t.reply.items.map((it) =>
+          map[it.asset_id] ? Object.assign({}, it, { thumb_local: map[it.asset_id] }) : it
+        )
+        return Object.assign({}, t, { reply: Object.assign({}, t.reply, { items: next }) })
+      })
+      this.setData({ turns })
+    } catch (err) {
+      console.error('[chat] 缩略图本地化失败', err)
     }
   },
 

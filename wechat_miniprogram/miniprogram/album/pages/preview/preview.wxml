@@ -8,13 +8,15 @@
   <swiper class="pv-body" current="{{index}}" bindchange="onSwiperChange" duration="220">
     <swiper-item wx:for="{{list}}" wx:key="asset_id">
       <!-- preview_url 是 L1（800×480，与相框上屏同一档）；老数据没有就退回缩略图。
-           两个字段都在 js 的 onLoad 里归一化过（utils/media-url.js），这里直接渲染。 -->
+           两者都在 js 的 onLoad 里归一化过（utils/media-url.js）；当前这一张还会被
+           wx.downloadFile 落到本地（utils/media-loader.js），本地路径优先 ——
+           让 <image> 不去碰网络（真机上 image 加载 http 网络图会失败且不报错）。 -->
       <image
         class="pv-img"
-        src="{{item.preview_url || item.thumb_url}}"
+        src="{{item.preview_local || item.preview_url || item.thumb_url}}"
         mode="aspectFit"
         data-id="{{item.asset_id}}"
-        data-src="{{item.preview_url || item.thumb_url}}"
+        data-src="{{item.preview_local || item.preview_url || item.thumb_url}}"
         binderror="onImgError"
       />
     </swiper-item>

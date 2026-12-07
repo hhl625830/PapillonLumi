@@ -10,6 +10,7 @@ const { formatBytes, resolveAssetBadge } = require('../../utils/format')
 const store = require('../../utils/store')
 const { openPreview } = require('../../utils/preview-nav')
 const { resolveMediaUrl } = require('../../utils/media-url')
+const { preload, downloadToLocal } = require('../../utils/media-loader')
 
 /** 切回页面的刷新节流，避免反复 onShow 打爆接口（E-07） */
 const REFRESH_THROTTLE = 30 * 1000
@@ -66,6 +67,8 @@ Page({
     deviceName: '',
     online: false,
     coverUrl: '',
+    /** 封面图下载到本地后的临时路径；优先用于 <image src>（见 utils/media-loader.js） */
+    coverLocal: '',
     fw: '—',
     cacheCount: '0 张',
     cacheText: '0 MB',
@@ -198,16 +201,63 @@ Page({
      * 漏掉任何一处都会留下一个恒灰的位置。 */
     const coverUrl = resolveMediaUrl((showing && showing.thumb_url) || '')
 
+    const finalCover = coverUrl || (photos.length && photos[0].thumb_url) || ''
+
     this.setData({
       scene: 'ready',
       deviceName: device.name || '相框',
       online: !!device.online,
-      coverUrl: coverUrl || (photos.length && photos[0].thumb_url) || '',
+      /* 每次换数据都把本地路径清空：旧的临时文件可能已被回收，
+       * 留着它会让 <image> 指向一个不存在的文件（同样是灰块，且更难查）。 */
+      coverLocal: '',
+      coverUrl: finalCover,
       fw: device.fw || '—',
       cacheCount: (cache.count || 0) + ' 张',
       cacheText: formatBytes(cache.bytes || 0),
-      photos: photos
+      /* 本地路径同样要清：photos 是整份新对象，旧的 *_local 不会带过来，
+       * 但显式写空让「先远程、后本地」的两段式行为在代码上一眼可见 */
+      photos: photos.map((it) => Object.assign({}, it, { thumb_local: '' }))
     })
+    this.fillLocal(photos, finalCover)
+  },
+
+  /**
+   * 把封面与网格图下载成本地临时文件（utils/media-loader.js）。
+   *
+   * 为什么必须这样：真机上服务端/网络/URL 全部正常（手机浏览器打开同一张 L2 签名 URL
+   * 能出图），但微信 `<image>` 加载 http 网络图片这一层就是不出图且不报错。
+   * `wx.downloadFile` 走原生下载绕开这一层，`<image>` 只读本地文件。
+   *
+   * 不 await（调用方直接调）：本地化是增强，不能让首屏等下载。
+   * 失败全部只留日志、不抛错 —— 页面继续用远程 URL 兜底，不许因为下载失败变空页。
+   */
+  async fillLocal(photos, coverUrl) {
+    try {
+      const [loaded, coverLocal] = await Promise.all([
+        preload(photos || [], 'thumb_url'),
+        coverUrl ? downloadToLocal(coverUrl) : Promise.resolve('')
+      ])
+
+      const map = {}
+      loaded.forEach((it) => {
+        if (it && it.asset_id && it.thumb_local) map[it.asset_id] = it.thumb_local
+      })
+
+      const patch = {}
+      if (Object.keys(map).length) {
+        /* 按 asset_id 合并回**当前** photos：下载期间列表可能已被新一次 load 替换，
+         * 按下标回填会把 A 的图放到 B 的格子里 */
+        patch.photos = this.data.photos.map((it) =>
+          map[it.asset_id] ? Object.assign({}, it, { thumb_local: map[it.asset_id] }) : it
+        )
+      }
+      if (coverLocal) patch.coverLocal = coverLocal
+      if (Object.keys(patch).length) this.setData(patch)
+    } catch (err) {
+      /* 只留痕、不外抛：本地化失败不能影响首页已经渲染的内容，
+       * 也不能让 unhandled rejection 污染唯一的诊断渠道（Console） */
+      console.error('[home] 图片本地化失败', err)
+    }
   },
 
   /**

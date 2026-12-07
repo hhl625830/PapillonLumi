@@ -13,6 +13,7 @@
  */
 const command = require('../../utils/command')
 const { resolveMediaUrl } = require('../../utils/media-url')
+const { downloadToLocal } = require('../../utils/media-loader')
 
 Page({
   data: {
@@ -37,6 +38,36 @@ Page({
       )
     const index = Math.min(Math.max(payload.index || 0, 0), Math.max(list.length - 1, 0))
     this.setData({ list, index })
+    this.loadLocal(index)
+  },
+
+  /**
+   * 把当前这一张下载成本地临时文件（utils/media-loader.js）。
+   *
+   * 只下「正在看的那一张」而不是整个列表：swiper 里可能挂着一百多张，
+   * 全下先把带宽吃满，用户还停在第一张。翻页时 onSwiperChange 再按需下。
+   * 失败只留日志、不改 data —— `<image>` 继续用远程 URL 兜底。
+   */
+  async loadLocal(index) {
+    const item = this.data.list[index]
+    if (!item || item.preview_local) return
+    const url = item.preview_url || item.thumb_url
+    if (!url) return
+
+    const local = await downloadToLocal(url)
+    /* 下载在途时用户可能已经返回列表：对已销毁页面 setData 只会打警告，
+     * 而 Console 是这条链路唯一的诊断渠道，不该被自己的噪音占满 */
+    if (!local || this._destroyed) return
+    /* 用带下标的 data 路径，而不是整体替换 list：整体替换会让 swiper 重建、
+     * 正在滑动的手势被打断。下标是下载开始时的那个，target 就是那一项。 */
+    const patch = {}
+    patch['list[' + index + '].preview_local'] = local
+    this.setData(patch)
+  },
+
+  onSwiperChange(e) {
+    this.setData({ index: e.detail.current })
+    this.loadLocal(e.detail.current)
   },
 
   /** `<image>` 加载失败：大图这一层失败时用户看到的是纯白/纯灰，必须留下日志 */
@@ -47,13 +78,10 @@ Page({
   },
 
   onUnload() {
+    this._destroyed = true
     /* 取出即用，不留在 globalData 里 —— 下次进别的入口会带着旧列表 */
     const app = typeof getApp === 'function' ? getApp() : null
     if (app && app.globalData) app.globalData.albumPreview = null
-  },
-
-  onSwiperChange(e) {
-    this.setData({ index: e.detail.current })
   },
 
   async onSetCurrent() {

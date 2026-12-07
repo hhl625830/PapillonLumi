@@ -19,6 +19,7 @@ const store = require('../../utils/store')
 const { planDuplicateRemoval } = require('../../utils/duplicate')
 const { openPreview } = require('../../utils/preview-nav')
 const { resolveMediaUrl } = require('../../utils/media-url')
+const { preload } = require('../../utils/media-loader')
 
 /** 一页 30：3 列网格正好 10 行，超一屏再触发加载，不会空着一大片 */
 const PAGE_SIZE = 30
@@ -85,6 +86,8 @@ Page({
         noMore: !this._cursor,
         loadingMore: false
       })
+      /* 不 await：首屏先按远程 URL 渲染，本地化只是增强，不能拖住列表出现 */
+      this.fillLocal(list)
     } catch (err) {
       console.error('[gallery] 加载失败', err)
       // 已有数据时不要把整页打成错误态：用户正看着照片，翻页失败只需底部提示
@@ -110,12 +113,47 @@ Page({
         noMore: !this._cursor,
         loadingMore: false
       })
+      this.fillLocal(more)
     } catch (err) {
       console.error('[gallery] 翻页失败', err)
       this.setData({ loadingMore: false })
       wx.showToast({ title: '加载失败，请重试', icon: 'none' })
     } finally {
       this._loading = false
+    }
+  },
+
+  /**
+   * 把缩略图下载成本地临时文件再显示（utils/media-loader.js）。
+   *
+   * 为什么不让 `<image>` 直连远程 URL：真机上服务端/网络/URL 全部正常（手机浏览器能打开
+   * 同一张 L2 签名 URL），但微信 `<image>` 加载 http 网络图片这一层就是不出图且不报错。
+   * 换 `wx.downloadFile` 走原生下载，再把**本地路径**交给 `<image>`，绕开这一层限制。
+   *
+   * 两处刻意的写法：
+   *   · **不 await**（调用方直接 this.fillLocal(...)）：本地化是增强，不能让「图出现」
+   *     依赖 30 次下载全部完成；
+   *   · 结果按 **asset_id** 合并回当前列表，不按下标回填 —— 下载期间可能翻页、删图、
+   *     下拉刷新，下标早就错位了，按下标回填会出现「A 的图显示在 B 的格子里」。
+   */
+  async fillLocal(list) {
+    if (!list || !list.length) return
+    try {
+      const loaded = await preload(list, 'thumb_url')
+      const map = {}
+      loaded.forEach((it) => {
+        if (it && it.asset_id && it.thumb_local) map[it.asset_id] = it.thumb_local
+      })
+      if (!Object.keys(map).length) return
+      const items = this.data.items.map((it) =>
+        map[it.asset_id] ? Object.assign({}, it, { thumb_local: map[it.asset_id] }) : it
+      )
+      this.setData({ items })
+    } catch (err) {
+      /* 本地化成功与否都不该影响列表已经渲染出来的结果，所以只留痕、不外抛
+       * （外抛会变成 unhandled rejection，把 Console 刷脏 —— 而 Console 是这条链路上
+       * 唯一的诊断渠道，不能被自己的异常噪音占满） */
+      console.error('[gallery] 缩略图本地化失败', err)
     }
   },
 

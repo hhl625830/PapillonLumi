@@ -45,13 +45,13 @@
             -->
             <block wx:for="{{item.reply.items}}" wx:for-item="photo" wx:key="asset_id">
               <image
-                wx:if="{{photo.thumb_url}}"
+                wx:if="{{photo.thumb_local || photo.thumb_url}}"
                 class="result-img {{photo.asset_id === item.reply.selected ? 'result-img-on' : ''}}"
-                src="{{photo.thumb_url}}"
+                src="{{photo.thumb_local || photo.thumb_url}}"
                 mode="aspectFill"
                 data-turn="{{item.id}}"
                 data-id="{{photo.asset_id}}"
-                data-src="{{photo.thumb_url}}"
+                data-src="{{photo.thumb_local || photo.thumb_url}}"
                 bindtap="selectPhoto"
                 binderror="onImgError"
               />
