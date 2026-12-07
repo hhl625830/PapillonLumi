@@ -1,9 +1,16 @@
+@import "../../styles/page-base.wxss";
+
 /**
- * preview.wxss — 黑底大图预览
+ * preview.wxss — 整页通栏黑底（V1.4 §3.4 / D16）
  *
- * 黑底不跟主题走：看照片时任何浅色块都会干扰对画面明暗的判断，
- * 相框本身的屏幕也是深色，这里与它一致更接近「所见即所得」。
+ * 深底不跟主题走：看照片时任何浅色块都会干扰对画面明暗的判断，
+ * 相框本身的屏幕也是深色，这里与它一致才接近「所见即所得」。
+ *
+ * 纪律：本页所有颜色/字号/行高都引用 variables.wxss 的 Token。
+ * 原来写死在 :15 / :44 / :45 的三条字面色（纯黑底、纸色底、墨色字，D16）
+ * 已全部换成 --pv-bg / --pv-btn-bg / --pv-btn-text 三个派生 Token。
  */
+
 .pv {
   position: fixed;
   top: 0;
@@ -12,7 +19,7 @@
   bottom: 0;
   display: flex;
   flex-direction: column;
-  background: #000;
+  background-color: var(--pv-bg);
 }
 
 .pv-body {
@@ -21,30 +28,202 @@
   min-height: 0;
 }
 
+.pv-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .pv-img {
   width: 100%;
   height: 100%;
 }
 
-/*
- * 底栏留出安全区：iPhone 底部横条会盖住按钮的可点区域。
- */
+/* 覆盖整格的黑底提示层：加载中 / 加载失败 / 还在处理，三种都用它 */
+.pv-mask {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--pv-bg);
+}
+
+.pv-hint {
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--pv-icon);
+}
+
+/* 「正在加载照片」按 §3.4 走 60% 透明度；失败文案要保持可读，不加透明度 */
+.pv-hint-dim {
+  opacity: 0.6;
+}
+
+/* 重试：视觉只有一行字，热区补到 88×88（§6.2） */
+.pv-retry {
+  margin-top: 16rpx;
+  min-width: 88rpx;
+  min-height: 88rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pv-retry-text {
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--pv-btn-bg);
+}
+
+/* 空列表兜底：整屏居中一句「这张还在处理，稍后再看」，不留纯黑屏 */
+.pv-empty {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ================= 底部三控件 ================= */
+
 .pv-foot {
-  padding: 24rpx 40rpx calc(32rpx + env(safe-area-inset-bottom));
-  background: #000;
+  padding: 24rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
+  background-color: var(--pv-bg);
 }
 
-.pv-btn {
-  height: 96rpx;
-  line-height: 96rpx;
+/*
+ * 内容区 686rpx：主按钮 462 + 16 + 星标 96 + 16 + 删除 96 = 686。
+ * 三个热区都 ≥88×88（§6.2），靠尺寸本身达标，不靠透明 padding 撑。
+ */
+.pv-row {
+  display: flex;
+  align-items: center;
+}
+
+.pv-primary {
+  box-sizing: border-box;
+  width: 462rpx;
+  min-height: 96rpx;
+  margin-right: 16rpx;
+  /* 圆角 48 无对应 Token，取最近档 --radius-l(40)：96 高的盒子上两者都是胶囊观感 */
+  border-radius: var(--radius-l);
+  background-color: var(--pv-btn-bg);
+  color: var(--pv-btn-text);
+  font-size: var(--font-body);
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
-  font-size: 30rpx;
-  font-weight: 500;
-  color: #17161a;
-  background: #f7f5f2;
-  border-radius: 48rpx;
+  padding: 0 24rpx;
 }
 
-.pv-btn-hover {
-  opacity: 0.82;
+/* 发送中：不可点 + .55 透明度（§3.4）。与 .is-disabled 的 .45 是两个规格，故单列 */
+.pv-primary-pending {
+  opacity: 0.55;
+}
+
+/* 已上屏：底色换成在线绿，且文案自带 ✓ —— 颜色不是唯一载体 */
+.pv-primary-shown {
+  background-color: var(--status-online-bg);
+  color: var(--status-online-text);
+}
+
+/* 离线已排队：排队橙，文案本身说明了「等联网后显示」 */
+.pv-primary-offline {
+  background-color: var(--tag-indexing-bg);
+  color: var(--tag-indexing-text);
+}
+
+.pv-circle {
+  box-sizing: border-box;
+  width: 96rpx;
+  height: 96rpx;
+  margin-right: 16rpx;
+  border-radius: 50%;
+  background-color: var(--pv-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pv-circle:last-child {
+  margin-right: 0;
+}
+
+/* 星标字形：40rpx = --font-title-3，正好是规格里的图标尺寸 */
+.pv-glyph {
+  font-size: var(--font-title-3);
+  line-height: var(--font-title-3);
+  color: var(--pv-icon);
+}
+
+.pv-glyph-on {
+  color: var(--star-on);
+}
+
+/* ================= 垃圾桶图标（纯 CSS，避免为单图标引入切图） ================= */
+
+.pv-trash {
+  position: relative;
+  width: 40rpx;
+  height: 40rpx;
+}
+
+.pv-trash-lid {
+  position: absolute;
+  left: 4rpx;
+  top: 11rpx;
+  width: 32rpx;
+  height: 4rpx;
+  /* 装饰性线帽圆角，非设计圆角档，故不引 Token */
+  border-radius: 2rpx;
+  background-color: var(--danger);
+}
+
+.pv-trash-lid::before {
+  content: "";
+  position: absolute;
+  left: 10rpx;
+  top: -6rpx;
+  width: 12rpx;
+  height: 4rpx;
+  border-radius: 2rpx;
+  background-color: var(--danger);
+}
+
+.pv-trash-body {
+  position: absolute;
+  left: 9rpx;
+  top: 17rpx;
+  box-sizing: border-box;
+  width: 22rpx;
+  height: 20rpx;
+  border: 3rpx solid var(--danger);
+  border-top: none;
+  border-radius: 0 0 4rpx 4rpx;
+}
+
+/* ================= 连不上服务 ================= */
+
+.pv-net {
+  margin-top: 8rpx;
+  text-align: center;
+}
+
+.pv-net-text {
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--pv-icon);
 }

@@ -1,15 +1,21 @@
 /**
  * upload.js — 选图上传页
  *
- * 设计规格：docs/design/pages/upload-v1.0.md（V1.3）
+ * 设计规格：V1.4 §3.2（传照片页；原 upload-v1.0.md 的底部栏与状态词汇已被本版取代）
  *
  * 链路：选图 → 隐私闸门 → 三层转码（串行，单 canvas）→ 申请票 → 三层 PUT（并发单位=照片，≤3）
- *      → confirm 回填 etags → 已完成
+ *      → confirm 回填 etags → 已存好
  *
  * 续传（开发文档 §6.3）：每层 PUT 成功即把 ETag 落盘，重进页面按 upload_id 还原，
  * 已完成的层直接跳过。票过期则降级为普通重传 —— 契约没有续签接口，不假装能续。
+ *
+ * 三条 V1.4 结构改动（都在这一个文件里落地）：
+ *   D10 列表态不再有顶部 176 高的选图大卡，加图入口是底栏常驻的「＋」；
+ *   D12 没有「完成」按钮，成功后不要求任何点击；
+ *   D13 删掉从未被 wxml 绑定的 goBack()。
  */
 const {
+  API,
   UPLOAD_ERROR_TEXT,
   UPLOAD_ERROR_RETRYABLE,
   exifStageText,
@@ -22,6 +28,22 @@ const uploader = require('../../utils/uploader')
 const resume = require('../../utils/resume')
 const store = require('../../utils/store')
 const command = require('../../utils/command')
+const { get } = require('../../utils/request')
+const { decide, MAX_ATTEMPT } = require('../../utils/display-state')
+
+/**
+ * 下发结果 → 状态条文案（V1.4 §7.5 的「上传页状态条」列）。
+ * 页面只做渲染映射，判定全在 utils/display-state.js 的纯函数里（AC-31）。
+ */
+const DISPLAY_TEXT = {
+  pending: '正在发送到相框',
+  shown: '✓ 在相框上',
+  offline: '相框离线，联网后自动显示',
+  timeout: '相框还没换图，点这里重发'
+}
+
+/** 对账时刻：下发受理后 +2 / +6 / +14 / +30s（§7.2，共 4 次 GET） */
+const POLL_OFFSETS_MS = [2000, 6000, 14000, 30000]
 
 let seq = 0
 
@@ -34,10 +56,16 @@ Page({
     failedCount: 0,
     btnText: '请先选择照片',
     btnDisabled: true,
-    /** noop | upload | finish —— 不靠文案判断点击行为，改文案不会把逻辑改坏 */
+    /** noop | upload —— 不靠文案判断点击行为，改文案不会把逻辑改坏（「完成」态已删，见 D12） */
     btnMode: 'noop',
     /** 续传提示条（upload-v1.0.md §6 变体）：{ visible, text } */
-    resumeBanner: { visible: false, text: '' }
+    resumeBanner: { visible: false, text: '' },
+    /**
+     * 上传完成后浮出的持久状态条（§3.2 状态矩阵）。
+     * kind: pending | shown | offline | timeout | unbound | network | partial
+     * 它是「已存好之后到底上没上屏」的唯一载体 —— toast 只有 2s，不能当唯一载体（P12）。
+     */
+    statusBar: { visible: false, kind: '', text: '', link: false, retry: false }
   },
 
   onLoad() {
@@ -49,6 +77,9 @@ Page({
      * 也不依赖 exif.js 的模块级缓存 —— 连续选两批照片就会触发它的淘汰上限。
      */
     this._layerBuffers = {}
+    /** 上屏对账的定时器与轮询结果（§7.4 要求时序留在页面里） */
+    this._pollTimers = []
+    this._polls = []
     this.restore()
   },
 
@@ -69,6 +100,13 @@ Page({
     const items = this.data.items || []
     items.forEach((it) => uploader.abort(it.id))
     this._layerBuffers = {}
+    this._destroyed = true
+    this.stopDisplayTracking()
+  },
+
+  /** 切后台立即停对账轮询（§7.2），不在后台耗流量 */
+  onHide() {
+    this.stopDisplayTracking()
   },
 
   /**
@@ -160,7 +198,8 @@ Page({
       layers: null,
       derivedText: '',
       contentSha256: '',
-      capturedAt: ''
+      capturedAt: '',
+      pushState: ''
     }
   },
 
@@ -191,11 +230,20 @@ Page({
         this._batchHeadId = added.length ? added[0].id : null
         // 新一轮上传，允许再次自动上屏
         this._autoDisplayTried = false
-        this.setData({ items: this.data.items.concat(added) }, () => {
-          this.refreshButton()
-          // canvas 只有一个，转码必须串行，不能并发
-          this.runTranscode()
-        })
+        /* 新一批照片意味着上一次的「已存好 · …」结论不再代表当前状态，先撤掉；
+         * 同时解除对状态条的锁，让 refreshButton 能重新接管（部分失败那种情况） */
+        this._statusSource = ''
+        this.setData(
+          {
+            items: this.data.items.concat(added),
+            statusBar: { visible: false, kind: '', text: '', link: false, retry: false }
+          },
+          () => {
+            this.refreshButton()
+            // canvas 只有一个，转码必须串行，不能并发
+            this.runTranscode()
+          }
+        )
       },
       fail: (err) => {
         const msg = (err && err.errMsg) || ''
@@ -226,8 +274,9 @@ Page({
       size: size,
       sizeText: formatBytes(size),
       /*
-       * 选完图先入「转码中」，不是直接「待上传」。
+       * 选完图先入 transcoding，不是直接进 pending。
        * 转码没跑完就允许上传，等于把原图和元数据一起发出去 —— 违反「本期不上传原始原图」。
+       * 界面上 transcoding / queued / pending 三个内部态合并成同一个词「准备中…」（D11）。
        */
       status: tooLarge ? 'failed' : 'transcoding',
       errorCode: tooLarge ? 'TOO_LARGE' : '',
@@ -239,7 +288,9 @@ Page({
       layers: null,
       derivedText: '',
       contentSha256: '',
-      capturedAt: ''
+      capturedAt: '',
+      /* 与行状态**并列**的另一件事：这张有没有上相框（'' | 'pending' | 'shown'） */
+      pushState: ''
     }
   },
 
@@ -360,7 +411,14 @@ Page({
     // 用户主动放弃这张：续传记录一并清掉，否则下次进页面又「恢复」出来了
     if (target && target.resumeKey) resume.remove(target.resumeKey)
     const items = this.data.items.filter((it) => it.id !== id)
-    this.setData({ items }, () => this.refreshButton())
+    this.setData({ items }, () => {
+      this.refreshButton()
+      /* 移除的常常是最后一条失败项。此时队列已经空了，必须重新判一次「都做完了吗」，
+       * 否则状态条停在「已存好 N 张」，那唯一一张成功照片的上屏结论永远不出现 */
+      this._autoDisplayTried = false
+      this._quietDisplay = false
+      this.checkAllDone()
+    })
   },
 
   /** 重试单项：转码没成过的走转码，转码成了的才走上传 */
@@ -368,6 +426,11 @@ Page({
     const id = e.currentTarget.dataset.id
     const target = this.data.items.find((it) => it.id === id)
     if (!target) return
+
+    /* 重试成功意味着「全部完成」，那时应当重新自动上屏一次并把状态条交还给推送结论 ——
+     * 上一轮因为「还有的失败」而让位给了「已存好 N 张」，这里把闸门放开 */
+    this._autoDisplayTried = false
+    this._quietDisplay = false
 
     const backTo = target.layers ? 'pending' : 'transcoding'
     const items = this.data.items.map((it) =>
@@ -401,7 +464,7 @@ Page({
     if (targets.length === 0) return
 
     this._uploading = true
-    // 先把全部待传项标成「排队中」，再由并发池把前 3 张转成「上传中」
+    // 先把全部待传项标成 queued，再由并发池把前 3 张转成 uploading（两者界面上都是「准备中…」/进度）
     const queued = this.data.items.map((it) =>
       it.status === 'pending' ? Object.assign({}, it, { status: 'queued' }) : it
     )
@@ -457,7 +520,7 @@ Page({
         /*
          * confirm 成功只代表「传完了」，不代表「能搜到」。
          * 索引是另一条状态机，这里如实把 index_status 显示出来，
-         * 不能让用户以为传完就能对着相框喊出来。
+         * 不能让用户以为传完就能立刻用文字把它找出来。
          */
         // 落库了，续传记录没有存在价值，删掉避免下次误恢复成待上传
         resume.remove(key)
@@ -534,6 +597,39 @@ Page({
     }
   },
 
+  /* ================= 上屏：下发 → 对账（V1.4 §7） ================= */
+
+  /**
+   * 状态条写入的唯一入口。
+   *
+   * `_statusSource = 'push'` 表示当前这条是「下发/对账」的结论，refreshButton()
+   * 就不再拿「部分失败」把它盖掉；新一批照片进来时该锁被清空（见 doChooseImages）。
+   */
+  setStatusBar(next) {
+    const kind = next.kind || ''
+    this._statusSource = kind === 'partial' ? '' : 'push'
+    this.setData({
+      statusBar: {
+        visible: true,
+        kind,
+        text: next.text || '',
+        link: !!next.link,
+        retry: !!next.retry
+      }
+    })
+  },
+
+  /**
+   * 状态条的对外写入口。
+   *
+   * 部分失败时状态条归「已存好 N 张」所有（§3.2 状态矩阵）：推送照做，但结论只写行内徽标，
+   * 不抢状态条 —— 否则用户看不到「还有 2 张要重试」这件事，而那是他此刻唯一能做的动作。
+   */
+  writeBar(next) {
+    if (this._quietDisplay && next.kind !== 'partial') return
+    this.setStatusBar(next)
+  },
+
   /**
    * 上传完成后直接把第一张推到相框。
    *
@@ -544,8 +640,8 @@ Page({
    * 只推一张（第一张成功的），不批量刷屏：一次上传 9 张全推过去，
    * 相框会连续换图，反而像个故障。
    *
-   * 失败一律静默：展示失败不影响「照片已经存进去了」这个事实，
-   * 弹错误只会让用户误以为上传失败、重新再传一遍。
+   * 成功 = 服务端**受理**（202 + command_id），不是上屏。上屏由 decide() 的 4 态判定，
+   * 结论落在状态条上 —— toast 只有 2s，不能当唯一载体（P12）。
    */
   autoDisplayFirst() {
     if (this._autoDisplayTried) return
@@ -558,45 +654,149 @@ Page({
     if (!first) return
     this._autoDisplayTried = true
 
+    this._displayItemId = first.id
+    this._trackAssetId = first.assetId
+    this._polls = []
+    /* 还有可重试的失败时，状态条留给「已存好 N 张」，这次推送只更新行内徽标 */
+    this._quietDisplay = this.data.items.some((it) => it.status === 'failed' && it.retryable)
+    /* 立刻写「正在发送到相框」：这是本机事实（请求正在路上），不是对相框的猜测 */
+    this.writeBar({ kind: 'pending', text: '已存好 · ' + DISPLAY_TEXT.pending })
+    this.patchItem(first.id, { pushState: 'pending' })
+
     command
       .pushDisplay({ assetId: first.assetId })
       .then((res) => {
-        /*
-         * 文案必须走 command.toastFor()，不许在本页再写一份。
-         *
-         * 原来这里写的是 `res.deviceOnline ? '已在相框上显示' : ...` —— 而 deviceOnline
-         * 只表示"相框此刻连着"，命令此时仅仅**落库受理**：相框还要等下一轮轮询（3s）
-         * 再加下载 1~2s 才会亮。用户看到「已在相框上显示」抬头相框没变，就判断"没传上"，
-         * 再传一遍。同一个事实在 command.js 里已经改真话（「已发送，相框几秒内显示」），
-         * 这里漏改，于是同一产品出现两种说法。
-         */
-        wx.showToast({
-          title: command.toastFor(res),
-          icon: 'none',
-          duration: 2000
-        })
+        if (this._destroyed) return
+        wx.showToast({ title: command.toastFor(res), icon: 'none', duration: 2000 })
+        if (res.deviceOnline === false) {
+          /* 发送时就离线：命令已落库排队，直接落 offline，不在离线设备上耗 30s */
+          this.applyDisplayState({ state: 'offline', canRetry: false, continuePolling: false })
+          return
+        }
+        this.startDisplayTracking(first.assetId)
       })
       .catch((err) => {
-        /*
-         * 未绑定设备、相框被解绑、限流等：上传本身成功，不打扰用户。
-         *
-         * 但「未绑定」是个例外 —— 它是**可预知、可引导**的状态，而用户传完照片的
-         * 唯一预期就是「相框上出现它」。什么都不说，用户只会以为传丢了，然后重传一遍。
-         * 其余错误（限流、网络抖动）仍然静默：它们不影响「照片已存好」这个事实。
-         */
+        if (this._destroyed) return
         const d = command.describeError(err)
         if (d.code === 'NO_DEVICE' || d.code === 'DEVICE_NOT_FOUND') {
-          wx.showToast({
-            title: '照片已保存，绑定相框后才会显示',
-            icon: 'none',
-            duration: 2600
+          /* 可预知、可引导：状态条 + 一个「连接相框」文字链（88 热区）。
+           * 什么都不说用户只会以为传丢了，然后重传一遍。 */
+          this.patchItem(first.id, { pushState: '' })
+          this.writeBar({
+            kind: 'unbound',
+            text: '已存好 · 绑定相框后才会显示',
+            link: true
           })
+          if (d.code === 'DEVICE_NOT_FOUND') command.resetCache()
+          return
         }
+        if (d.code === 'NETWORK' || /^BACKEND_/.test(d.code)) {
+          /* 网络/后端不可达：与「相框离线」是两件事，不能混（§7.5 末行） */
+          this.patchItem(first.id, { pushState: '' })
+          this.writeBar({ kind: 'network', text: '连不上服务' })
+          return
+        }
+        /* 其余（限流、5xx）：照片已经存好这个事实不受影响，仍给一个可重发的出口 */
+        this.patchItem(first.id, { pushState: '' })
+        this.writeBar({
+          kind: 'timeout',
+          text: '已存好 · ' + DISPLAY_TEXT.timeout,
+          retry: true
+        })
       })
   },
 
+  /** 起 4 次对账（+2 / +6 / +14 / +30s）。attempt 从 1 开始，与 decide() 契约一致 */
+  startDisplayTracking(wantAssetId) {
+    this.stopDisplayTracking()
+    this._pollTimers = POLL_OFFSETS_MS.map((offset, i) =>
+      setTimeout(() => this.pollDisplay(wantAssetId, i + 1), offset)
+    )
+  },
+
+  stopDisplayTracking() {
+    ;(this._pollTimers || []).forEach((t) => clearTimeout(t))
+    this._pollTimers = []
+  },
+
+  /**
+   * 第 attempt 次对账。
+   *
+   * 单次请求失败不改判：下一轮再试；跑满 4 次仍失败才落 timeout，
+   * 否则网络抖动会把一张其实已经上屏的照片说成「相框没反应」。
+   */
+  async pollDisplay(wantAssetId, attempt) {
+    if (this._destroyed || this._trackAssetId !== wantAssetId) return
+
+    let poll = null
+    try {
+      const household = await get(API.householdMe)
+      const device = ((household && household.devices) || [])[0]
+      poll = {
+        attempt,
+        nowShowingAssetId: (device && device.now_showing && device.now_showing.asset_id) || '',
+        /* 没有 devices[] 就没有「在线」可言；这属于未绑定，交给 reject 分支，不在这里猜 */
+        deviceOnline: device ? !!device.online : false
+      }
+    } catch (err) {
+      console.error('[upload] 对账失败 attempt=' + attempt, (err && err.code) || err)
+    }
+
+    if (this._destroyed || this._trackAssetId !== wantAssetId) return
+
+    if (!poll) {
+      if (attempt >= MAX_ATTEMPT) {
+        this.applyDisplayState({ state: 'timeout', canRetry: true, continuePolling: false })
+      }
+      return
+    }
+
+    this._polls.push(poll)
+    this.applyDisplayState(decide({ wantAssetId, polls: this._polls }))
+  },
+
+  /**
+   * 把 decide() 的结论落到状态条 + 行内徽标上。
+   * 这是**渲染映射**（§7.5），不是第二套状态机：这里没有一处额外判定条件。
+   */
+  applyDisplayState(verdict) {
+    const state = (verdict && verdict.state) || 'timeout'
+    /* 行内徽标只两种（§6.6）：待显示 ⏳ / 在相框上 ✓。超时不算结论，清空徽标 */
+    const badge = state === 'shown' ? 'shown' : state === 'timeout' ? '' : 'pending'
+
+    this.writeBar({
+      kind: state,
+      text: '已存好 · ' + (DISPLAY_TEXT[state] || DISPLAY_TEXT.timeout),
+      retry: !!(verdict && verdict.canRetry)
+    })
+    if (this._displayItemId) this.patchItem(this._displayItemId, { pushState: badge })
+    if (!verdict || !verdict.continuePolling) this.stopDisplayTracking()
+
+    /* S-B / S-C 结论写进 globalData，任何页面 onShow 都能读到（§7.2 的跨页记忆） */
+    const app = typeof getApp === 'function' ? getApp() : null
+    if (app && app.globalData) {
+      app.globalData.displayState = {
+        assetId: this._trackAssetId || '',
+        state,
+        at: Date.now()
+      }
+    }
+  },
+
+  /** 状态条上的「点这里重发」：重新下发同一张（不是新一批照片） */
+  onStatusRetry() {
+    if (!this.data.statusBar.retry) return
+    this._autoDisplayTried = false
+    this.autoDisplayFirst()
+  },
+
+  /** 状态条上的「连接相框」文字链：绑定页只能由用户点击进入（H-R3） */
+  goBind() {
+    wx.navigateTo({ url: '/album/pages/bind/bind' })
+  },
+
   refreshButton() {
-    const items = this.data.items
+    const items = this.data.items || []
     const total = items.length
     const done = items.filter((it) => it.status === 'done').length
     const failed = items.filter((it) => it.status === 'failed').length
@@ -615,8 +815,12 @@ Page({
       btnText = '请先选择照片'
       btnDisabled = true
     } else if (transcoding > 0) {
-      // 转码未完成不允许上传：此时还没有 L0/L1/L2，也没有 content_sha256
-      btnText = '正在处理 ' + transcoding + ' 张…'
+      /*
+       * 转码未完成不允许上传：此时还没有 L0/L1/L2，也没有 content_sha256。
+       * 文案必须是「准备中…」—— 内部状态 transcoding / queued / pending 对用户是
+       * 同一件事（V1.4 §3.2 状态词汇表，D11），不能把内部机制写成用户文案。
+       */
+      btnText = '准备中…'
       btnDisabled = true
     } else if (this.data.phase === 'uploading' && active > 0) {
       /*
@@ -642,25 +846,27 @@ Page({
       btnDisabled = false
       btnMode = 'upload'
     } else {
-      // 没有可做的事：全部完成，或剩余项都不可重试
-      btnText = '完成'
-      btnDisabled = false
-      btnMode = 'finish'
+      /*
+       * 没有可做的事：全部完成，或剩余项都不可重试。
+       *
+       * D12：这里原来是一个可点的「完成」按钮（点了 switchTab 回首页）。照片已经存好、
+       * 也已经自动推给相框，却还要点一下才回去 —— 这一步对用户零收益，纯属流程尾巴。
+       * 现在只陈述事实，返回靠系统返回键/侧滑；底栏仍保留「＋」，让他能继续加照片。
+       */
+      btnText = done > 0 ? '已存好 ' + done + ' 张' : '请先选择照片'
+      btnDisabled = true
     }
 
     this.setData({ doneCount: done, failedCount: failed, btnText, btnDisabled, btnMode })
+
+    /* 部分失败：上方浮一条「已存好 N 张」，与底栏「重试 M 张」并存（§3.2 状态矩阵） */
+    if (this.data.phase === 'done' && done > 0 && retryableFailed > 0 && this._statusSource !== 'push') {
+      this.setStatusBar({ kind: 'partial', text: '已存好 ' + done + ' 张' })
+    }
   },
 
   onMainTap() {
     if (this.data.btnDisabled) return
-    if (this.data.btnMode === 'finish') {
-      wx.switchTab({ url: '/album/pages/home/home' })
-      return
-    }
     if (this.data.btnMode === 'upload') this.startUpload()
-  },
-
-  goBack() {
-    wx.switchTab({ url: '/album/pages/home/home' })
   }
 })

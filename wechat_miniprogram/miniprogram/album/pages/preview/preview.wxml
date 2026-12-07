@@ -1,30 +1,78 @@
 <!--
-  preview.wxml — 大图 + 单一操作
+  preview.wxml — 整页通栏黑底 + 底部三控件
 
   没有自定义顶栏、没有计数、没有关闭键：原生导航栏已经提供返回，
-  swiper 滑动本身就说明「还有别的图」。界面元素越少，底部那个按钮越明确。
+  swiper 滑动本身就说明「还有别的图」。界面元素越少，底部三个动作越明确。
 -->
 <view class="pv">
   <swiper class="pv-body" current="{{index}}" bindchange="onSwiperChange" duration="220">
-    <swiper-item wx:for="{{list}}" wx:key="asset_id">
-      <!-- preview_url 是 L1（800×480，与相框上屏同一档）；老数据没有就退回缩略图。
-           两者都在 js 的 onLoad 里归一化过（utils/media-url.js）；当前这一张还会被
-           wx.downloadFile 落到本地（utils/media-loader.js），本地路径优先 ——
-           让 <image> 不去碰网络（真机上 image 加载 http 网络图会失败且不报错）。 -->
-      <image
-        class="pv-img"
-        src="{{item.preview_local || item.preview_url || item.thumb_url}}"
-        mode="aspectFit"
-        data-id="{{item.asset_id}}"
-        data-src="{{item.preview_local || item.preview_url || item.thumb_url}}"
-        binderror="onImgError"
-      />
+    <swiper-item wx:for="{{list}}" wx:for-index="i" wx:key="asset_id">
+      <view class="pv-stage">
+        <!-- 有 L1/L2：正常显示。本地路径优先，让 <image> 不去碰网络 -->
+        <block wx:if="{{!item.processing}}">
+          <image
+            class="pv-img"
+            src="{{item.preview_local || item.preview_url || item.thumb_url}}"
+            mode="aspectFit"
+            data-index="{{i}}"
+            data-id="{{item.asset_id}}"
+            data-src="{{item.preview_local || item.preview_url || item.thumb_url}}"
+            bindload="onImgLoad"
+            binderror="onImgError"
+          />
+
+          <!-- 加载中：黑底 + 中央 26rpx「正在加载照片」（--pv-icon 60%） -->
+          <view wx:if="{{!item.imgState}}" class="pv-mask">
+            <text class="pv-hint pv-hint-dim">正在加载照片</text>
+          </view>
+
+          <!-- 加载失败：黑底 + 中央提示 +〔重试〕（88 热区） -->
+          <view wx:elif="{{item.imgState === 'error'}}" class="pv-mask">
+            <text class="pv-hint">这张照片暂时打不开</text>
+            <view class="pv-retry" bindtap="onRetryImage" data-index="{{i}}">
+              <text class="pv-retry-text">重试</text>
+            </view>
+          </view>
+        </block>
+
+        <!-- 该张还在处理中（无 L1/L2）：列表侧本就该拦住，真进来了也不许白屏 -->
+        <view wx:else class="pv-mask">
+          <text class="pv-hint">这张还在处理，稍后再看</text>
+        </view>
+      </view>
     </swiper-item>
   </swiper>
 
-  <view class="pv-foot">
-    <view class="pv-btn" bindtap="onSetCurrent" hover-class="pv-btn-hover">
-      设为相框当前照片
+  <!-- 列表侧本就该拦住「还在处理」的照片；万一把空列表传进来，也不许停在一块纯黑屏上 -->
+  <view wx:if="{{list.length === 0}}" class="pv-empty">
+    <text class="pv-hint">这张还在处理，稍后再看</text>
+  </view>
+
+  <!--
+    底部三控件：内容区 686 = 462 + 16 + 96 + 16 + 96。
+    星标与删除是 96×96 圆形热区，图标 40rpx。
+  -->
+  <view wx:if="{{list.length > 0}}" class="pv-foot">
+    <view class="pv-row {{netBlocked ? 'is-disabled' : ''}}">
+      <view class="pv-primary pv-primary-{{btnKind}}" bindtap="onSetCurrent">{{btnText}}</view>
+
+      <!-- 收藏：描边星 ☆ / 实心星 ★ 是状态的主载体，颜色只是第二载体 -->
+      <view class="pv-circle" bindtap="onToggleFavorite">
+        <text class="pv-glyph {{favOn ? 'pv-glyph-on' : ''}}">{{favOn ? '★' : '☆'}}</text>
+      </view>
+
+      <!-- 删除：点击后二次确认，不直接删 -->
+      <view class="pv-circle" bindtap="onDelete">
+        <view class="pv-trash">
+          <view class="pv-trash-lid"></view>
+          <view class="pv-trash-body"></view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 网络不可达：按钮区整体置灰（上面那行的 is-disabled）+ 这一行说明 -->
+    <view wx:if="{{netBlocked}}" class="pv-net">
+      <text class="pv-net-text">连不上服务</text>
     </view>
   </view>
 </view>

@@ -1,18 +1,23 @@
 @import "../../styles/page-base.wxss";
 
 /**
- * upload.wxss — 数值对应 docs/design/pages/upload-v1.0.md（V1.1）
+ * upload.wxss — 数值对应 V1.4 §3.2（传照片页）
+ *
+ * 纪律：颜色/字号/行高/圆角一律引用 variables.wxss 的 Token；
+ * 基础控件类（.card / .btn-primary / .is-disabled / .skeleton）由 page-base.wxss 提供，
+ * 本文件只写版式修饰，不重复定义它们。
  */
 
 .page {
   padding: 0 32rpx;
 }
 
-/* ================= 添加照片卡（无描边实底） ================= */
+/* ================= 空态引导卡（只在没有照片时出现，D10） ================= */
 
 .add-card {
   margin-top: 32rpx;
   height: 176rpx;
+  padding: 0 32rpx;
   border-radius: var(--radius-m);
   background-color: var(--bg-grouped);
   display: flex;
@@ -26,6 +31,7 @@
   height: 40rpx;
   position: relative;
   margin-right: 16rpx;
+  flex-shrink: 0;
 }
 
 .add-icon::before,
@@ -50,18 +56,29 @@
   height: 40rpx;
 }
 
+.add-texts {
+  display: flex;
+  flex-direction: column;
+}
+
 .add-text {
-  font-size: 34rpx;
-  line-height: 48rpx;
+  font-size: var(--font-body);
+  line-height: var(--lh-body);
   font-weight: 500;
   color: var(--accent);
+}
+
+.add-sub {
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--text-secondary);
 }
 
 /* ================= 续传提示条（设计稿 §6 变体） ================= */
 
 .resume-banner {
   margin-top: 32rpx;
-  height: 96rpx;
+  min-height: 96rpx;
   padding: 0 32rpx;
   border-radius: var(--radius-m);
   background-color: var(--tag-indexing-bg);
@@ -72,29 +89,38 @@
 .resume-text {
   flex: 1;
   font-size: var(--font-footnote);
-  line-height: 44rpx;
+  line-height: var(--lh-footnote);
   color: var(--warning);
-  /* 文案过长时截断而不是撑破 96rpx 固定高度 */
+  /* 文案过长时截断而不是撑破固定高度 */
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* 关闭图标用伪元素画 ×：避免为一个 40rpx 的图标引入切图 */
+/**
+ * 关闭 ✕（D17 / P15）。
+ *
+ * 视觉仍是 32×32 的叉，但热区必须 ≥88×88（§6.2）：用 padding 把盒撑到
+ * 32 + 28×2 = 88，再用负 margin 把多出来的 56 抵消掉，版式与视觉都不变。
+ * 原来的写法是 40×40 的死尺寸，长辈点三次空两次。
+ */
 .resume-close {
+  box-sizing: content-box;
   position: relative;
-  width: 40rpx;
-  height: 40rpx;
-  margin-left: 16rpx;
+  width: 32rpx;
+  height: 32rpx;
+  padding: 28rpx;
+  margin: -28rpx -28rpx -28rpx 0;
   flex-shrink: 0;
 }
 
+/* 伪元素相对 padding-box（88×88）定位，因此 (88-32)/2 = 28、(88-4)/2 = 42 */
 .resume-close::before,
 .resume-close::after {
   content: "";
   position: absolute;
-  left: 4rpx;
-  top: 18rpx;
+  left: 28rpx;
+  top: 42rpx;
   width: 32rpx;
   height: 4rpx;
   border-radius: 2rpx;
@@ -109,6 +135,66 @@
   transform: rotate(-45deg);
 }
 
+/* ================= 上传完成后的状态条 ================= */
+
+.status-bar {
+  margin-top: 32rpx;
+  min-height: 96rpx;
+  padding: 0 32rpx;
+  border-radius: var(--radius-m);
+  background-color: var(--bg-card);
+  display: flex;
+  align-items: center;
+}
+
+.status-text {
+  flex: 1;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--text-secondary);
+}
+
+/* 已上屏：文字 + 底色双载体（文案自带 ✓） */
+.status-bar-shown {
+  background-color: var(--status-online-bg);
+}
+
+.status-bar-shown .status-text {
+  color: var(--status-online-text);
+}
+
+/* 离线排队：常态，不是错误 —— 用排队橙而不是错误红 */
+.status-bar-offline {
+  background-color: var(--tag-indexing-bg);
+}
+
+.status-bar-offline .status-text {
+  color: var(--tag-indexing-text);
+}
+
+/* 未绑定：可引导，不是失败 */
+.status-bar-unbound {
+  background-color: var(--tag-indexing-bg);
+}
+
+.status-bar-unbound .status-text {
+  color: var(--tag-indexing-text);
+}
+
+/* 「连接相框」文字链：视觉一行字，热区补到 88×88（§6.2） */
+.status-link {
+  min-width: 88rpx;
+  min-height: 88rpx;
+  padding-left: 24rpx;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font-size: var(--font-callout);
+  line-height: var(--lh-callout);
+  font-weight: 500;
+  color: var(--accent);
+}
+
 /* ================= 区块标题 ================= */
 
 .section-head {
@@ -119,15 +205,15 @@
 }
 
 .section-title {
-  font-size: 44rpx;
-  line-height: 56rpx;
+  font-size: var(--font-title-2);
+  line-height: var(--lh-title-2);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .section-count {
-  font-size: 32rpx;
-  line-height: 38rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
   color: var(--text-secondary);
 }
 
@@ -137,7 +223,9 @@
   margin-top: 24rpx;
 }
 
+/* 行 686×200：padding 36 + 缩略图 128 + 36 = 200。行不可点（§3.2 控件清单） */
 .item {
+  box-sizing: border-box;
   height: 200rpx;
   margin-bottom: 16rpx;
   padding: 36rpx 32rpx;
@@ -150,7 +238,7 @@
 .item-thumb {
   width: 128rpx;
   height: 128rpx;
-  border-radius: 16rpx;
+  border-radius: var(--radius-s);
   flex-shrink: 0;
   background-color: var(--separator);
 }
@@ -169,8 +257,8 @@
 
 .item-name {
   display: block;
-  font-size: 34rpx;
-  line-height: 48rpx;
+  font-size: var(--font-body);
+  line-height: var(--lh-body);
   color: var(--text-primary);
   overflow: hidden;
   white-space: nowrap;
@@ -180,22 +268,35 @@
 .item-sub {
   display: block;
   margin-top: 4rpx;
-  font-size: 26rpx;
-  line-height: 38rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
   color: var(--text-secondary);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
+/* 失败副行：具体原因（「照片超过 30MB」「网络中断」…），绝不用「上传失败」四个字概括 */
 .item-error {
   color: var(--danger);
+}
+
+/* 上屏徽标：与行状态并列的第二行信息，24rpx */
+.item-push {
+  display: block;
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  color: var(--tag-indexing-text);
+}
+
+.item-push-on {
+  color: var(--status-online-text);
 }
 
 /* 状态区右对齐，垂直居中于 128rpx 缩略图 */
 .item-status {
   margin-left: 16rpx;
-  width: 160rpx;
+  width: 200rpx;
   height: 128rpx;
   display: flex;
   flex-direction: column;
@@ -203,29 +304,51 @@
   justify-content: center;
 }
 
-.st-text {
-  font-size: 24rpx;
-  line-height: 34rpx;
+/* 状态胶囊：高 48、胶囊圆角、24rpx。圆角取 --radius-l(40)，48 高的盒子上等效 24 的全胶囊 */
+.st-pill {
+  box-sizing: border-box;
+  height: 48rpx;
+  padding: 0 16rpx;
+  border-radius: var(--radius-l);
+  font-size: var(--font-caption);
+  line-height: 48rpx;
   font-weight: 500;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.st-pill-wait {
+  background-color: var(--bg-grouped);
   color: var(--text-secondary);
 }
 
-.st-done {
-  font-size: 24rpx;
-  line-height: 34rpx;
-  font-weight: 500;
-  color: var(--success);
+.st-pill-live {
+  background-color: var(--accent-soft);
+  color: var(--accent);
 }
 
-/* 文字按钮视觉 48rpx 高，padding 撑到 88rpx 热区 */
+.st-pill-done {
+  background-color: var(--status-online-bg);
+  color: var(--status-online-text);
+}
+
+/* 文字按钮视觉 48rpx 高，padding 撑到 88 热区（96 宽 × 88 高，§6.2） */
 .st-action {
-  font-size: 32rpx;
+  box-sizing: border-box;
+  min-width: 88rpx;
+  min-height: 88rpx;
+  font-size: var(--font-callout);
   line-height: 48rpx;
   font-weight: 500;
   color: var(--accent);
   padding: 20rpx 0 20rpx 32rpx;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
 }
 
+/* 进度条 160×8，只在真 PUT 时出现 */
 .bar {
   margin-top: 8rpx;
   width: 160rpx;
@@ -241,26 +364,73 @@
   background-color: var(--text-primary);
 }
 
-/* ================= 底部操作栏 ================= */
-
+/* 列表底部留白：底栏 96 + 上下 24 + 安全区，别让最后一行被底栏压住 */
 .bar-gap {
-  height: 240rpx;
+  height: calc(160rpx + env(safe-area-inset-bottom));
 }
+
+/* ================= 底部固定栏（overlay） ================= */
 
 .footer {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 40rpx 32rpx;
-  padding-bottom: calc(40rpx + constant(safe-area-inset-bottom));
-  padding-bottom: calc(40rpx + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  padding: 24rpx 32rpx calc(24rpx + env(safe-area-inset-bottom));
   background-color: var(--bg-card);
   border-top: 1px solid var(--separator);
 }
 
-.footer-btn {
-  width: 100%;
+/* 「＋」96×96 圆形：列表态下唯一的加图入口（D10） */
+.add-btn {
+  box-sizing: border-box;
+  width: 96rpx;
+  height: 96rpx;
+  margin-right: 16rpx;
+  border-radius: 50%;
+  background-color: var(--bg-grouped);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.add-plus {
+  position: relative;
+  width: 40rpx;
+  height: 40rpx;
+}
+
+.add-plus::before,
+.add-plus::after {
+  content: "";
+  position: absolute;
+  background-color: var(--accent);
+  border-radius: 2rpx;
+}
+
+.add-plus::before {
+  left: 0;
+  top: 18rpx;
+  width: 40rpx;
+  height: 4rpx;
+}
+
+.add-plus::after {
+  left: 18rpx;
+  top: 0;
+  width: 4rpx;
+  height: 40rpx;
+}
+
+/* 主按钮 574 = 686 − 96 − 16；字号/字重按 §3.2（基类是 32/500，这里是页面修饰） */
+.main-btn {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-body);
+  font-weight: 600;
 }
 
 /*

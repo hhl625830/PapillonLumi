@@ -1,11 +1,11 @@
 <view class="page">
 
-  <scroll-view class="chat-scroll" scroll-y scroll-into-view="{{scrollTarget}}" scroll-with-animation>
+  <scroll-view class="chat-scroll" scroll-y>
 
-    <!-- ============ 首次进入空态 ============ -->
-    <view wx:if="{{turns.length === 0}}" class="intro">
+    <!-- ============ 首次进入空态（§3.3） ============ -->
+    <view wx:if="{{!query && !sending}}" class="intro">
       <text class="intro-title">想找什么照片？</text>
-      <text class="intro-desc">说出时间、地点或画面里的东西，越具体越准</text>
+      <text class="intro-desc">写下时间、地点或画面里的东西，越具体越准。</text>
       <view class="suggests">
         <view
           wx:for="{{suggests}}"
@@ -15,84 +15,90 @@
           data-text="{{item}}"
         >{{item}}</view>
       </view>
+      <text class="intro-note">刚上传的照片可能要几分钟才能被找到。</text>
     </view>
 
-    <!-- ============ 对话 ============ -->
-    <block wx:for="{{turns}}" wx:key="id">
-      <view class="row-user">
-        <view class="bubble">
-          <text class="bubble-text">{{item.text}}</text>
-        </view>
+    <!-- ============ 单轮：我找过的 + 一张结果卡（D14） ============ -->
+    <block wx:if="{{query}}">
+      <!-- 灰 chip 只记录短语，不可点 -->
+      <view class="asked-chip">
+        <text class="asked-text">我找过的：{{query}}</text>
       </view>
 
-      <!-- 思考中：骨架，不转圈 -->
-      <view wx:if="{{item.pending}}" class="card result-card sk-result"></view>
+      <!-- 发送中：结果卡位置显示灰块骨架（554 高），不转圈 -->
+      <view wx:if="{{sending}}" class="card result-card sk-result skeleton"></view>
 
-      <block wx:elif="{{item.reply}}">
+      <block wx:elif="{{reply}}">
         <!-- 有结果 -->
-        <view wx:if="{{item.reply.items.length > 0}}" class="card result-card">
-          <view wx:if="{{item.reply.status === 'ambiguous'}}" class="tip-bar">
+        <view wx:if="{{reply.kind === 'results'}}" class="card result-card">
+          <view wx:if="{{reply.ambiguous}}" class="tip-bar">
             <text class="tip-text">不太确定，这是最接近的几张</text>
           </view>
-          <view wx:if="{{item.reply.degraded}}" class="tip-bar">
+          <view wx:if="{{reply.degraded}}" class="tip-bar">
             <text class="tip-text">图片理解暂时降级，结果可能不全</text>
           </view>
 
           <view class="result-grid">
-            <!--
-              block 只作 wx:for 载体、不产生节点，两个分支各自成为 flex 子项，
-              所以有图/无图混排时网格仍然对齐（包一层 view 会把 263×158 的尺寸吃掉）
-            -->
-            <block wx:for="{{item.reply.items}}" wx:for-item="photo" wx:key="asset_id">
+            <view
+              wx:for="{{reply.items}}"
+              wx:for-item="photo"
+              wx:key="asset_id"
+              class="result-cell {{photo.asset_id === reply.selected ? 'result-cell-on' : ''}}"
+              data-id="{{photo.asset_id}}"
+              bindtap="selectPhoto"
+            >
               <image
                 wx:if="{{photo.thumb_local || photo.thumb_url}}"
-                class="result-img {{photo.asset_id === item.reply.selected ? 'result-img-on' : ''}}"
+                class="result-img"
                 src="{{photo.thumb_local || photo.thumb_url}}"
                 mode="aspectFill"
-                data-turn="{{item.id}}"
                 data-id="{{photo.asset_id}}"
                 data-src="{{photo.thumb_local || photo.thumb_url}}"
-                bindtap="selectPhoto"
                 binderror="onImgError"
               />
-              <view
-                wx:else
-                class="result-img ph {{photo.asset_id === item.reply.selected ? 'result-img-on' : ''}}"
-                data-turn="{{item.id}}"
-                data-id="{{photo.asset_id}}"
-                bindtap="selectPhoto"
-              ></view>
-            </block>
+              <view wx:else class="result-img result-img-empty"></view>
+
+              <!-- 载体③：未选中格压暗（--img-scrim） -->
+              <view wx:if="{{photo.asset_id !== reply.selected}}" class="result-veil"></view>
+              <!-- 载体②：右上角「已选」徽标（载体①是 .result-cell-on 的 4rpx 描边） -->
+              <view wx:if="{{photo.asset_id === reply.selected}}" class="result-badge">
+                <text class="result-badge-text">已选</text>
+              </view>
+            </view>
           </view>
 
-          <text class="result-count">{{item.reply.countText}}</text>
+          <text class="result-count">{{reply.countText}}</text>
 
           <view
-            class="btn-primary set-btn {{item.reply.btnDisabled ? 'is-disabled' : ''}}"
+            class="btn-primary result-btn main-btn {{reply.btnDisabled ? 'is-disabled' : ''}}"
             bindtap="setCurrent"
-            data-turn="{{item.id}}"
-          >{{item.reply.btnText}}</view>
+          >{{reply.btnText}}</view>
         </view>
 
-        <!-- 无结果 / 发送失败 -->
+        <!-- 0 结果 -->
+        <view wx:elif="{{reply.kind === 'empty'}}" class="card result-card result-empty">
+          <text class="result-empty-title">没找到相关的照片</text>
+          <text class="result-empty-desc">换个说法试试，加上时间、地点或画面内容。刚上传的照片可能要过几分钟。</text>
+        </view>
+
+        <!-- 发送失败 / 网络不可达：两种原因共用一个结构，只换说明 -->
         <view wx:else class="card result-card result-empty">
-          <text class="result-empty-title">{{item.reply.status === 'error' ? '发送失败' : '没找到相关的照片'}}</text>
-          <text class="result-empty-desc">{{item.reply.status === 'error' ? '请检查网络后重新发送' : '换个说法试试，加上时间、地点或画面内容'}}</text>
+          <text class="result-empty-title">没发出去</text>
+          <text class="result-empty-desc">{{reply.kind === 'network' ? '「没找到服务」不是你的网络问题，稍后自动重试。' : '检查网络后，点下面重发。'}}</text>
+          <view class="btn-primary result-btn main-btn" bindtap="resend">重发</view>
         </view>
       </block>
-
-      <view id="anchor_{{item.id}}" class="anchor"></view>
     </block>
 
     <view class="scroll-gap"></view>
   </scroll-view>
 
-  <!-- ============ 输入栏 ============ -->
+  <!-- ============ 输入区 ============ -->
   <view class="footer">
     <input
       class="input"
       value="{{inputValue}}"
-      placeholder="说说想找什么照片"
+      placeholder="写下想找什么照片…"
       placeholder-class="input-ph"
       bindinput="onInput"
       confirm-type="send"

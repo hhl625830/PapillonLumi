@@ -1,7 +1,13 @@
 @import "../../styles/page-base.wxss";
 
 /**
- * chat.wxss — 数值对应 docs/design/pages/chat-v1.0.md
+ * chat.wxss — 数值对应 V1.4 §3.3（找照片页）
+ *
+ * 单轮结果：页面上永远只有一枚「我找过的」chip + 一张结果卡，
+ * 所以这里不再有气泡（.row-user / .bubble）、也不再有"第 N 轮"的堆叠样式。
+ *
+ * 纪律：颜色/字号/行高/圆角一律引用 variables.wxss 的 Token；
+ * 基础控件类（.card / .btn-primary / .skeleton / .is-disabled）由 page-base.wxss 提供。
  */
 
 .page {
@@ -25,8 +31,8 @@
 
 .intro-title {
   display: block;
-  font-size: 44rpx;
-  line-height: 56rpx;
+  font-size: var(--font-title-2);
+  line-height: var(--lh-title-2);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -34,8 +40,8 @@
 .intro-desc {
   display: block;
   margin-top: 16rpx;
-  font-size: 26rpx;
-  line-height: 38rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
   color: var(--text-secondary);
 }
 
@@ -43,6 +49,7 @@
   margin-top: 48rpx;
 }
 
+/* 建议项 686×88，整块就是一个 88 高热区 */
 .suggest {
   height: 88rpx;
   margin-bottom: 16rpx;
@@ -51,44 +58,51 @@
   background-color: var(--bg-card);
   display: flex;
   align-items: center;
-  font-size: 32rpx;
-  line-height: 44rpx;
+  font-size: var(--font-callout);
+  line-height: var(--lh-callout);
   color: var(--accent);
 }
 
-/* ================= 用户气泡 ================= */
+.intro-note {
+  display: block;
+  margin-top: 48rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--text-secondary);
+}
 
-.row-user {
+/* ================= 我找过的 chip（不可点） ================= */
+
+.asked-chip {
+  height: 48rpx;
+  margin: 24rpx 32rpx 0;
+  padding: 0 16rpx;
+  border-radius: var(--radius-s);
+  background-color: var(--bg-grouped);
   display: flex;
-  justify-content: flex-end;
-  padding: 32rpx 32rpx 0;
+  align-items: center;
 }
 
-.bubble {
-  max-width: 560rpx;
-  padding: 24rpx 32rpx;
-  border-radius: var(--radius-m);
-  background-color: var(--btn-primary-bg);
-}
-
-.bubble-text {
-  font-size: 34rpx;
-  line-height: 48rpx;
-  color: #ffffff;
-  word-break: break-all;
+.asked-text {
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* ================= 结果卡 ================= */
 
+/* 卡 686 = 750 − 32×2，padding 24（§3.3 控件清单） */
 .result-card {
-  width: 590rpx;
-  margin: 24rpx 0 0 32rpx;
+  margin: 24rpx 32rpx 0;
   padding: 24rpx;
 }
 
+/* 发送中骨架：554 高。.skeleton 基类不给宽高（page-base §13.2），这里必须自带 */
 .sk-result {
   height: 554rpx;
-  background-color: var(--separator);
 }
 
 .tip-bar {
@@ -99,53 +113,112 @@
 }
 
 .tip-text {
-  font-size: 24rpx;
-  line-height: 34rpx;
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
   color: var(--tag-indexing-text);
 }
 
-/* 两列 263×158（5:3，与相框 800×480 一致） */
+/*
+ * 2×2 网格，每格 263×158（5:3，与相框 800×480 同比）。
+ * 卡内净宽 638（686 − 48），两格 263 + 间距 16 = 542，余 96 —— 居中摆放，
+ * 左右各留 48，不靠拉伸格子来"填满"，否则比例会离开 5:3。
+ */
 .result-grid {
   display: flex;
   flex-wrap: wrap;
-  margin-right: -16rpx;
+  justify-content: center;
+}
+
+.result-cell {
+  position: relative;
+  /*
+   * 311 → 303：设计稿 §3.3 写 263×158，但 686 卡 − padding 48 = 638，
+   * 两格 263+16 只有 542，剩 96rpx 空档（设计稿自身的算术疏漏）。
+   * 居中摆会像"少了一列"，所以按可用宽度反推：
+   *   638 = 303×2 + 8×4（左右各 8 外边距）→ 正好填满，且 1 张时仍然居中。
+   * 高度 182 维持 5:3（与相框 800×480 同比，303/182 = 1.665）。
+   */
+  width: 303rpx;
+  height: 182rpx;
+  margin: 0 8rpx 16rpx 8rpx;
+  border-radius: var(--radius-s);
+  background-color: var(--separator);
+  overflow: hidden;
+}
+
+/* 选中载体①：4rpx 描边（box-shadow 不占布局，网格不会因为选中而错位） */
+.result-cell-on {
+  box-shadow: 0 0 0 4rpx var(--text-primary);
 }
 
 .result-img {
-  width: 263rpx;
-  height: 158rpx;
-  margin: 0 16rpx 16rpx 0;
-  border-radius: 16rpx;
+  width: 100%;
+  height: 100%;
+}
+
+.result-img-empty {
   background-color: var(--separator);
 }
 
-/* 选中环：外描边不占布局，四格网格不会因为选中而错位 */
-.result-img-on {
-  box-shadow: 0 0 0 4rpx var(--text-primary);
+/* 选中载体③：未选中格压暗 */
+.result-veil {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background-color: var(--img-scrim);
+}
+
+/* 选中载体②：右上角「已选」徽标（高 40，22rpx 白字，不透明胶囊底） */
+.result-badge {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 40rpx;
+  padding: 0 12rpx;
+  border-radius: 0 var(--radius-s) 0 var(--radius-s);
+  background-color: var(--tag-ready-bg);
+  display: flex;
+  align-items: center;
+}
+
+.result-badge-text {
+  font-size: var(--font-badge);
+  line-height: var(--lh-badge);
+  color: var(--tag-ready-text);
+  font-weight: 500;
 }
 
 .result-count {
   display: block;
   margin-top: 8rpx;
-  font-size: 24rpx;
-  line-height: 38rpx;
+  font-size: var(--font-caption);
+  line-height: var(--lh-footnote);
   color: var(--text-secondary);
 }
 
-.set-btn {
+/* 主按钮 638 = 686 − 48（卡的净宽），字号/字重按 §3.3 的 34/600 */
+.result-btn {
   margin-top: 16rpx;
   width: 100%;
 }
 
-/* 无结果 */
+.main-btn {
+  font-size: var(--font-body);
+  font-weight: 600;
+}
+
+/* ================= 空结果 / 发送失败 ================= */
+
 .result-empty {
   padding: 48rpx 24rpx;
 }
 
 .result-empty-title {
   display: block;
-  font-size: 40rpx;
-  line-height: 52rpx;
+  font-size: var(--font-title-3);
+  line-height: var(--lh-title-3);
   font-weight: 500;
   color: var(--text-primary);
   text-align: center;
@@ -154,21 +227,17 @@
 .result-empty-desc {
   display: block;
   margin-top: 16rpx;
-  font-size: 26rpx;
-  line-height: 38rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
   color: var(--text-secondary);
   text-align: center;
-}
-
-.anchor {
-  height: 0;
 }
 
 .scroll-gap {
   height: 32rpx;
 }
 
-/* ================= 输入栏 ================= */
+/* ================= 输入区 ================= */
 
 .footer {
   padding: 28rpx 32rpx;
@@ -180,13 +249,14 @@
   align-items: center;
 }
 
+/* 输入框 flex 1 × 96，胶囊圆角（48 无 Token，取最近档 --radius-l） */
 .input {
   flex: 1;
   height: 96rpx;
   padding: 0 32rpx;
-  border-radius: 48rpx;
+  border-radius: var(--radius-l);
   background-color: var(--bg-grouped);
-  font-size: 34rpx;
+  font-size: var(--font-body);
   line-height: 96rpx;
   color: var(--text-primary);
   min-width: 0;
@@ -196,11 +266,12 @@
   color: var(--text-tertiary);
 }
 
+/* 发送键 96×96 圆 */
 .send {
   margin-left: 16rpx;
   width: 96rpx;
   height: 96rpx;
-  border-radius: 48rpx;
+  border-radius: 50%;
   background-color: var(--separator);
   display: flex;
   align-items: center;
@@ -222,5 +293,5 @@
 }
 
 .send-active .send-arrow {
-  border-bottom-color: #ffffff;
+  border-bottom-color: var(--btn-primary-text);
 }
