@@ -1,7 +1,8 @@
 {
-  "navigationBarTitleText": "相框",
+  "navigationBarTitleText": "相册",
   "enablePullDownRefresh": true,
   "backgroundTextStyle": "dark",
+  "onReachBottomDistance": 120,
   "usingComponents": {
     "privacy-sheet": "/album/components/privacy-sheet/privacy-sheet"
   }

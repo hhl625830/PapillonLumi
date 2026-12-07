@@ -1,95 +1,149 @@
 @import "../../styles/page-base.wxss";
 
 /**
- * home.wxss — 数值直接对应 docs/design/pages/home-v1.0.md
- * 设计稿 750px 基准，1px = 1rpx
+ * home.wxss — 相册页（V1.4 合并 home + gallery）
+ *
+ * 数值直接对应 docs/design/V1.4-小程序相册UI与交互重构.md §3.1 线框图。
+ * 画板 750rpx，1rpx = 1px，内容区宽 = 750 − 32×2 = 686rpx。
+ *
+ * 两条取值纪律：
+ *   · **不出现任何十六进制色值**：颜色 / 字号 / 行高 / 圆角全部引用
+ *     styles/variables.wxss 的 Token；视觉最小尺寸一律 ≥ 22rpx（AC-10）。
+ *   · 基础控件类（.card / .btn-primary / .btn-secondary / .skeleton / .is-disabled）
+ *     定义在 styles/page-base.wxss，本文件**只做版式修饰**，不重复定义。
+ *
+ * 一处 Token 替换：设计稿写的是 `--radius-pill`，variables.wxss 里没有这个 Token
+ * （本版不允许新增），一律用 `--radius-l`(40rpx) 代替 —— 它在 40 / 48 / 80 高
+ * 的胶囊上都会被浏览器钳到高度的一半，视觉结果与「全圆角胶囊」完全一致。
  */
 
 .page {
   padding: 0 32rpx;
 }
 
-/* ================= 相框状态卡 ================= */
+/* ================= 相框条（686×168，整条不可点） ================= */
 
-.status-card {
-  margin-top: 32rpx;
-  padding: 32rpx;
-}
-
-.status-top {
+.frame-card {
+  box-sizing: border-box;
+  width: 100%;
+  height: 168rpx;
+  margin-top: 24rpx;
+  /* 左留白 24；右侧不留，把 88×88 热区直接顶到卡片右边缘 */
+  padding-left: 24rpx;
+  /* 设计稿是 --radius-l(40)，比 .card 的 --radius-m 大一档，所以覆盖一次 */
+  border-radius: var(--radius-l);
   display: flex;
+  align-items: center;
 }
 
-.thumb {
-  width: 128rpx;
-  height: 128rpx;
-  border-radius: 16rpx;
-  overflow: hidden;
+/* 镜像缩略图 192×115 ≈ 5:3，与相框 800×480 同比 */
+.frame-thumb {
+  width: 192rpx;
+  height: 115rpx;
   flex-shrink: 0;
+  border-radius: var(--radius-s);
+  overflow: hidden;
+  background-color: var(--separator);
 }
 
-.thumb-img {
+.frame-thumb-img {
   width: 100%;
   height: 100%;
   display: block;
 }
 
-/* flex: 1 是箭头能贴右的原因；min-width: 0 保证长设备名走 ellipsis 而不是把箭头挤出去 */
-.status-info {
+/*
+ * 占位块。
+ * 原来 `.ph` 只写在 wxml 里、从没有定义过 —— 于是「没有缩略图」的那些格子
+ * 是**全透明的空元素**，看起来像页面少画了一块。这里补上。
+ */
+.ph {
+  background-color: var(--separator);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ph-text {
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--text-secondary);
+}
+
+.frame-info {
   flex: 1;
+  min-width: 0;
   margin-left: 24rpx;
   display: flex;
   flex-direction: column;
-  min-width: 0;
+  justify-content: center;
 }
 
-/* 可点暗示：只画箭头，不加文字（首页每多一行字，主信息就弱一分） */
-.chev {
-  flex-shrink: 0;
-  align-self: center;
-  width: 16rpx;
-  height: 16rpx;
-  margin-left: 16rpx;
-  border-top: 3rpx solid var(--text-tertiary);
-  border-right: 3rpx solid var(--text-tertiary);
-  transform: rotate(45deg);
-}
-
-.card-hover {
-  background-color: #FAFAFC;
-}
-
-.device-name {
-  font-size: 40rpx;
-  line-height: 52rpx;
-  font-weight: 500;
-  color: var(--text-primary);
+/* 文字行 1：固定标签（相框正在显示 / 相框离线 / …） */
+.frame-line1 {
+  display: block;
+  width: 100%;
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-secondary);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* 状态胶囊：名字之下 24rpx，即设计稿 Y=316 */
-.pill {
-  margin-top: 24rpx;
-  align-self: flex-start;
+/* 文字行 2：状态说明。空则不渲染（wxml 侧 wx:if） */
+.frame-line2 {
+  display: block;
+  width: 100%;
+  margin-top: 2rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 「已切到 {name}」用强调色：它是一次状态变更的回执，2s 后自动消失 */
+.frame-hint {
+  color: var(--accent);
+}
+
+.frame-row3 {
   height: 48rpx;
-  padding: 0 20rpx;
-  border-radius: 24rpx;
+  margin-top: 4rpx;
   display: flex;
   align-items: center;
 }
 
+/* 在线 / 离线胶囊：高 48，文字 + 实心/空心圆点双载体（不靠颜色） */
+.pill {
+  height: 48rpx;
+  padding: 0 20rpx;
+  border-radius: var(--radius-l);
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.pill-dot {
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  margin-right: 6rpx;
+}
+
 .pill-text {
-  font-size: 24rpx;
-  line-height: 30rpx;
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .pill-online {
   background-color: var(--status-online-bg);
 }
 
+.pill-online .pill-dot,
 .pill-online .pill-text {
   color: var(--status-online-text);
 }
@@ -98,47 +152,88 @@
   background-color: var(--status-offline-bg);
 }
 
+.pill-offline .pill-dot,
 .pill-offline .pill-text {
   color: var(--status-offline-text);
 }
 
-/* 元信息：缩略图底 368 到此处 424，间距 56 */
-.meta-row {
-  margin-top: 56rpx;
+/*
+ * §3.1.7「共 N 台 ›」：可见文字 + 88×88 热区。
+ * 用负 margin 把 88 高的热区藏回 48 的行高里（§6.2：视觉不放大，热区必须够）。
+ */
+.frame-multi {
+  height: 88rpx;
+  margin: -20rpx 0 -20rpx 16rpx;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.frame-multi-text {
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--accent);
+}
+
+.frame-multi-chev {
+  width: 12rpx;
+  height: 12rpx;
+  margin-left: 8rpx;
+  border-top: 3rpx solid var(--accent);
+  border-right: 3rpx solid var(--accent);
+  transform: rotate(45deg);
+}
+
+/* 箭头：视觉 16×16，热区 88×88（§6.2 负 padding 等价写法） */
+.frame-arrow {
+  width: 88rpx;
+  height: 88rpx;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chev {
+  width: 16rpx;
+  height: 16rpx;
+  border-top: 3rpx solid var(--text-tertiary);
+  border-right: 3rpx solid var(--text-tertiary);
+  transform: rotate(45deg);
+}
+
+/* S4 的「连接相框」文字按钮：88×88，四字在 88 宽里自然地折成两行 */
+.frame-cta {
+  width: 88rpx;
+  height: 88rpx;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  color: var(--accent);
+}
+
+/* S4 归属不明的两个出口 */
+.lost-row {
+  margin-top: 16rpx;
   display: flex;
 }
 
-.meta-col {
+.lost-btn {
   flex: 1;
-  min-width: 0;
 }
 
-.meta-col + .meta-col {
-  margin-left: 24rpx;
+.lost-btn + .lost-btn {
+  margin-left: 16rpx;
 }
 
-.meta-label {
-  display: block;
-  font-size: 24rpx;
-  line-height: 34rpx;
-  color: var(--text-secondary);
-}
-
-.meta-value {
-  display: block;
-  font-size: 34rpx;
-  line-height: 48rpx;
-  font-weight: 500;
-  color: var(--text-primary);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* ================= 快捷操作 ================= */
+/* ================= 动作行（331 + 24 + 331 = 686） ================= */
 
 .actions {
-  margin-top: 32rpx;
+  margin-top: 24rpx;
   display: flex;
 }
 
@@ -149,7 +244,7 @@
 /*
  * 骨架屏版的动作按钮。
  *
- * `.skeleton` 基类故意不带高宽（否则会把 .sk-line 的 32rpx 顶掉），
+ * `.skeleton` 基类故意不带宽高（否则会把 .sk-line 的 32rpx 顶掉），
  * 而 `.act-btn` 只有 flex:1，于是 `<view class="act-btn skeleton">` 高度塌成 0 ——
  * 加载态那 2 个占位块是**看不见的**，动作行一片空白。
  * 这里补回与真实按钮一致的高度（.btn-primary 的 min-height 96rpx）。
@@ -162,46 +257,81 @@
   margin-left: 24rpx;
 }
 
-/* ================= 离线提示 ================= */
-
-.notice {
-  margin-top: 32rpx;
-  padding: 24rpx 32rpx;
-  border-radius: var(--radius-m);
-  background-color: var(--tag-indexing-bg);
+/* 次按钮字色：设计稿要求 --accent（page-base 的 .btn-secondary 是 --text-primary） */
+.act-btn-secondary {
+  color: var(--accent);
 }
 
-.notice-text {
-  font-size: 26rpx;
-  line-height: 38rpx;
-  color: var(--tag-indexing-text);
+/* ================= 筛选条（sticky：相框条随滚动离场，它必须还在） ================= */
+
+.filter-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: 32rpx -32rpx 0 -32rpx;
+  /* 上下各 4：胶囊视觉 80，触摸高度 88 */
+  padding: 4rpx 0;
+  background-color: var(--bg-grouped);
 }
 
-/* ================= 区块标题 ================= */
+.filter-scroll {
+  width: 100%;
+  white-space: nowrap;
+}
 
-.section-head {
-  margin-top: 40rpx;
+.filter-bar {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 32rpx;
+}
+
+.chip {
+  height: 88rpx;
+  min-width: 88rpx;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-shrink: 0;
 }
 
-.section-title {
-  font-size: 44rpx;
-  line-height: 56rpx;
+.chip + .chip {
+  margin-left: 16rpx;
+}
+
+.chip-body {
+  box-sizing: border-box;
+  height: 80rpx;
+  padding: 0 28rpx;
+  border-radius: var(--radius-l);
+  background-color: var(--bg-card);
+  display: flex;
+  align-items: center;
+}
+
+/* 选中态三重载体：反白底 + 字重 600 + 前置 ● */
+.chip-body.is-active {
+  background-color: var(--btn-primary-bg);
+}
+
+.chip-dot {
+  font-size: var(--font-subhead);
+  line-height: var(--lh-subhead);
+  color: var(--btn-primary-text);
+  margin-right: 8rpx;
+}
+
+.chip-label {
+  font-size: var(--font-subhead);
+  line-height: var(--lh-subhead);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.chip-body.is-active .chip-label {
+  color: var(--btn-primary-text);
   font-weight: 600;
-  color: var(--text-primary);
 }
 
-/* 视觉 44rpx 高，上下 padding 撑到 88rpx 热区 */
-.section-more {
-  font-size: 32rpx;
-  line-height: 44rpx;
-  color: var(--accent);
-  padding: 22rpx 0 22rpx 44rpx;
-}
-
-/* ================= 照片网格 ================= */
+/* ================= 照片网格（218×3 + 16×2 = 686，右侧 16 出血） ================= */
 
 .grid {
   margin-top: 24rpx;
@@ -214,9 +344,11 @@
   width: 218rpx;
   height: 218rpx;
   margin: 0 16rpx 24rpx 0;
-  border-radius: 16rpx;
+  border-radius: var(--radius-s);
   overflow: hidden;
   position: relative;
+  /* 底灰：图没到时不是纯白洞，而是「这里有一张图待加载」 */
+  background-color: var(--separator);
 }
 
 /* 可点就要有按下去的反馈：不然用户以为这块网格是死的 */
@@ -230,35 +362,69 @@
   display: block;
 }
 
+/* ---- 右上角：下发状态角标（只两种） ---- */
+
+.corner {
+  position: absolute;
+  right: 8rpx;
+  top: 8rpx;
+  height: 40rpx;
+  padding: 0 16rpx;
+  border-radius: var(--radius-l);
+  display: flex;
+  align-items: center;
+}
+
+.corner-pending {
+  background-color: var(--tag-indexing-bg);
+}
+
+.corner-pending .corner-text {
+  color: var(--tag-indexing-text);
+}
+
+.corner-shown {
+  background-color: var(--status-online-bg);
+}
+
+.corner-shown .corner-text {
+  color: var(--status-online-text);
+}
+
+.corner-text {
+  font-size: var(--font-badge);
+  line-height: var(--lh-badge);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* ---- 左下角：异常胶囊（只两种：上传失败 / 搜不到） ---- */
+
 .badge {
   position: absolute;
   left: 8rpx;
   bottom: 8rpx;
   height: 40rpx;
   padding: 0 16rpx;
-  border-radius: 20rpx;
-  font-size: 22rpx;
-  line-height: 40rpx;
-  font-weight: 500;
-}
-
-.badge-ready {
-  background-color: var(--tag-ready-bg);
-  color: var(--tag-ready-text);
-}
-
-.badge-indexing {
-  background-color: var(--tag-indexing-bg);
-  color: var(--tag-indexing-text);
+  border-radius: var(--radius-l);
+  display: flex;
+  align-items: center;
 }
 
 .badge-upload_failed,
 .badge-index_failed {
   background-color: var(--tag-failed-bg);
-  color: var(--tag-failed-text);
 }
 
-/* ================= 空 / 未绑定 / 错误 ================= */
+.badge-text {
+  font-size: var(--font-badge);
+  line-height: var(--lh-badge);
+  font-weight: 500;
+  color: var(--tag-failed-text);
+  white-space: nowrap;
+}
+
+/* ================= 空 / 错误 ================= */
 
 .center-block {
   margin-top: 32rpx;
@@ -268,21 +434,17 @@
   align-items: center;
 }
 
-.empty-block {
-  margin-top: 0;
-}
-
 .block-title {
-  font-size: 40rpx;
-  line-height: 52rpx;
+  font-size: var(--font-title-3);
+  line-height: var(--lh-title-3);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .block-desc {
   margin-top: 16rpx;
-  font-size: 26rpx;
-  line-height: 38rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
   color: var(--text-secondary);
   text-align: center;
 }
@@ -294,9 +456,9 @@
 .block-hint {
   margin-top: 12rpx;
   max-width: 100%;
-  font-size: 22rpx;
-  line-height: 32rpx;
-  color: var(--text-tertiary, #9a9a9f);
+  font-size: var(--font-badge);
+  line-height: var(--lh-badge);
+  color: var(--text-tertiary);
   text-align: center;
   word-break: break-all;
 }
@@ -306,31 +468,20 @@
   width: 100%;
 }
 
-/* ================= 骨架屏 ================= */
+/* ================= 底部状态行（D18：--text-secondary，不用 3.3:1 的 tertiary） ================= */
 
-.sk-card {
-  margin-top: 32rpx;
-  padding: 32rpx;
+.foot {
+  min-height: 48rpx;
+  padding: 8rpx 0 24rpx;
   display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.sk-thumb {
-  width: 128rpx;
-  height: 128rpx;
-  border-radius: 16rpx;
-  flex-shrink: 0;
-}
-
-.sk-lines {
-  margin-left: 24rpx;
-  padding-top: 8rpx;
-  flex: 1;
-}
-
-.sk-line {
-  height: 32rpx;
-  border-radius: 8rpx;
-  margin-bottom: 20rpx;
+.foot-text {
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-secondary);
 }
 
 /* ================= 底部留白 ================= */

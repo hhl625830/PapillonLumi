@@ -2,13 +2,17 @@
  * media-wiring.test.js — 归一化是否真的接到了渲染点上（离线）
  *
  * resolveMediaUrl 本身正确不等于「页面用上了它」。四个渲染点
- * （gallery / home 网格 / home 封面 / chat 结果卡 / preview）只要漏一个，
+ * （相册页网格 / 相册页相框条 / chat 结果卡 / preview）只要漏一个，
  * 那个位置就会恒灰，而界面不会说任何话 —— 本次事故正是从「全灰、零日志」开始的。
  *
  * 所以这里**装上真实的页面模块**跑它们的赋值函数（不复制分支逻辑），锁三件事：
  *   · 赋值时就把 origin 换掉了（wxml 里不再需要函数调用）；
  *   · asset_id 等业务字段没被破坏（预览页靠它定位，错一格就点 A 看 B）；
  *   · `<image>` 失败一定留下含 asset_id 与 errMsg 的 console.error。
+ *
+ * V1.4 阶段二：`pages/gallery/` 已并入 `pages/home/`，原先指向 gallery 的用例
+ * 全部改为在 home 上跑**同名方法**（decorate / onImgError / onImgLoad / fillLocal），
+ * 断言强度不降 —— 少掉的只是「这个模块叫什么文件名」。
  */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
@@ -95,8 +99,8 @@ function captureError(fn) {
   return lines.join('\n')
 }
 
-test('gallery.decorate：缩略图/预览图换到探测基址，业务字段原样', async () => {
-  const page = loadPage('../pages/gallery/gallery')
+test('home.decorate：缩略图/预览图换到探测基址，业务字段原样', async () => {
+  const page = loadPage('../pages/home/home')
   await resolveBase()
 
   const inst = makeInstance(page, { activeTemplate: '' })
@@ -113,22 +117,40 @@ test('gallery.decorate：缩略图/预览图换到探测基址，业务字段原
 
   assert.equal(out.length, 1)
   assert.equal(out[0].asset_id, 'asset-1', 'asset_id 必须保留，否则预览定位会错格')
-  assert.equal(out[0].badgeKey, 'ready')
+  /* V1.4 §5 D3：常态胶囊（可搜 / 索引中）已删除 —— 正常态必须是「不出标签」 */
+  assert.equal(out[0].badgeKey, null, 'index ready 不得再产出胶囊（D3）')
+  assert.equal(out[0].badgeText, null)
   assert.equal(out[0].thumb_url, BASE + '/dev/storage?op=get&key=h/ab/L2.jpg&exp=1765000000&sig=sig1')
   assert.equal(out[0].preview_url, BASE + '/dev/storage?op=get&key=h/ab/L1.jpg&exp=1765000000&sig=sig2')
   assert.equal(out[0].thumb_url.indexOf('127.0.0.1'), -1)
 })
 
-test('gallery.decorate：索引中（thumb_url 为空）不做任何改写，仍然走占位块', async () => {
-  const page = loadPage('../pages/gallery/gallery')
+test('home.decorate：异常态只保留两个胶囊（上传失败 / 搜不到），文案是用户能判断的词', async () => {
+  const page = loadPage('../pages/home/home')
+  const inst = makeInstance(page, { activeTemplate: '' })
+  const out = inst.decorate([
+    { asset_id: 'f1', upload_status: 'failed' },
+    { asset_id: 'f2', index_status: 'failed' },
+    { asset_id: 'f3', index_status: 'indexing' }
+  ])
+  assert.equal(out[0].badgeKey, 'upload_failed')
+  assert.equal(out[0].badgeText, '上传失败')
+  assert.equal(out[1].badgeKey, 'index_failed')
+  /* 原文案「识别失败」是工程词，V1.4 改成用户能判断的「搜不到」 */
+  assert.equal(out[1].badgeText, '搜不到')
+  assert.equal(out[2].badgeKey, null, '索引中不再出现在格子上（D3）')
+})
+
+test('home.decorate：索引中（thumb_url 为空）不做任何改写，仍然走占位块', async () => {
+  const page = loadPage('../pages/home/home')
   const inst = makeInstance(page, { activeTemplate: '' })
   const out = inst.decorate([{ asset_id: 'asset-2', thumb_url: '', index_status: 'indexing' }])
   assert.equal(out[0].thumb_url, '')
   assert.equal(out[0].preview_url, undefined, '本来没有的字段不得凭空出现空串')
 })
 
-test('gallery.onImgError：打出 asset_id 与 errMsg（唯一可观测出口）', () => {
-  const page = loadPage('../pages/gallery/gallery')
+test('home.onImgError：打出 asset_id 与 errMsg（唯一可观测出口）', () => {
+  const page = loadPage('../pages/home/home')
   const inst = makeInstance(page, {})
   const text = captureError(() => {
     inst.onImgError({
@@ -136,15 +158,15 @@ test('gallery.onImgError：打出 asset_id 与 errMsg（唯一可观测出口）
       detail: { errMsg: 'load image failed' }
     })
   })
-  assert.match(text, /\[gallery\] 图片加载失败/)
+  assert.match(text, /\[home\] 图片加载失败/)
   assert.match(text, /asset=asset-9/)
   assert.match(text, /err=load image failed/)
   /* src 一并打出来：真机 errMsg 里没有 URL，只有它才能和接口基址对上号 */
   assert.match(text, /src=http:\/\/192\.168\.1\.10:8000/)
 })
 
-test('gallery.onImgLoad：只记录一次，作为「图片链路已通」的正向信号', () => {
-  const page = loadPage('../pages/gallery/gallery')
+test('home.onImgLoad：只记录一次，作为「图片链路已通」的正向信号', () => {
+  const page = loadPage('../pages/home/home')
   const inst = makeInstance(page, {})
   const { log } = console
   const lines = []
@@ -159,7 +181,7 @@ test('gallery.onImgLoad：只记录一次，作为「图片链路已通」的正
   assert.match(lines[0], /图片链路正常/)
 })
 
-test('home.applyData：封面与网格两处都归一化，任一处漏掉就是一个恒灰的位置', async () => {
+test('home.applyData：相框条缩略图与网格两处都归一化，任一处漏掉就是一个恒灰的位置', async () => {
   const page = loadPage('../pages/home/home')
   await resolveBase()
 
@@ -185,11 +207,12 @@ test('home.applyData：封面与网格两处都归一化，任一处漏掉就是
 
   assert.equal(inst.data.scene, 'ready')
   assert.equal(inst.data.coverUrl, BASE + '/dev/storage?op=get&key=h/ab/L2.jpg&exp=1765000000&sig=sig1')
+  assert.equal(inst.data.frame.thumb, inst.data.coverUrl, '相框条用的必须是同一份归一化地址')
   assert.equal(inst.data.photos[0].thumb_url, BASE + '/dev/storage?op=get&key=h/ab/L2.jpg&exp=1765000000&sig=sig1')
   assert.equal(inst.data.photos[0].asset_id, 'a1')
 })
 
-test('home.applyData：now_showing 为空时兜底的最近一张也是归一化后的地址', async () => {
+test('home.applyData：now_showing 为空时相框条走占位灰，绝不拿「最近一张」冒充相框画面（M3 / S2）', async () => {
   const page = loadPage('../pages/home/home')
   await resolveBase()
 
@@ -199,7 +222,14 @@ test('home.applyData：now_showing 为空时兜底的最近一张也是归一化
     { items: [{ asset_id: 'a1', thumb_url: LOOPBACK_THUMB, index_status: 'ready' }] }
   )
 
-  assert.equal(inst.data.coverUrl, BASE + '/dev/storage?op=get&key=h/ab/L2.jpg&exp=1765000000&sig=sig1')
+  /* 旧实现会退到 photos[0].thumb_url —— 那是「最近上传的一张」，不是相框上现在的图。
+   * V1.4 把它删掉：界面不许替相框说话（M3），没显示过就说没显示过（S2）。 */
+  assert.equal(inst.data.coverUrl, '', '没有 now_showing 就不能有相框缩略图')
+  assert.equal(inst.data.frame.thumb, '', '相框条同样必须为空（走占位灰）')
+  /* 照片本身仍要进网格，且地址已归一化 */
+  assert.equal(inst.data.photos[0].thumb_url, BASE + '/dev/storage?op=get&key=h/ab/L2.jpg&exp=1765000000&sig=sig1')
+  /* 设备离线 → S3，不是 S4（未绑定），也不是 S2 */
+  assert.equal(inst.data.frame.state, 'S3')
 })
 
 test('chat.normalizeReply：结果卡缩略图同样归一化，selected 仍指向第一张', async () => {
@@ -230,17 +260,17 @@ test('chat.normalizeReply：结果卡缩略图同样归一化，selected 仍指�
  * 这两层都必须真的接在渲染字段上，否则 wxml 读到的还是远程 URL。
  */
 
-test('gallery.fillLocal：按 asset_id 合并本地路径，失败的项保留远程兜底', async () => {
-  const page = loadPage('../pages/gallery/gallery')
+test('home（原 gallery）.fillLocal：按 asset_id 合并本地路径，失败的项保留远程兜底', async () => {
+  const page = loadPage('../pages/home/home')
   await resolveBase()
 
   const inst = makeInstance(page, {
-    items: [
+    photos: [
       { asset_id: 'g1', thumb_url: BASE + '/dev/storage?op=get&key=h/aa/L2.jpg&exp=1&sig=a' },
       { asset_id: 'g2', thumb_url: BASE + '/dev/storage?op=get&key=h/bb/L2.jpg&exp=1&sig=b' }
     ]
   })
-  const origin = inst.data.items.slice()
+  const origin = inst.data.photos.slice()
 
   /* 第一张下得下来，第二张 4xx（downloadFile 在 4xx 也会走 success） */
   global.wx.downloadFile = (opts) => {
@@ -259,13 +289,13 @@ test('gallery.fillLocal：按 asset_id 合并本地路径，失败的项保留�
     console.error = error
   }
 
-  assert.equal(inst.data.items[0].thumb_local, 'wxfile://tmp_g1.jpg', 'wxml 读的字段名必须是 thumb_local')
+  assert.equal(inst.data.photos[0].thumb_local, 'wxfile://tmp_g1.jpg', 'wxml 读的字段名必须是 thumb_local')
   assert.equal(
-    inst.data.items[0].thumb_url,
+    inst.data.photos[0].thumb_url,
     BASE + '/dev/storage?op=get&key=h/aa/L2.jpg&exp=1&sig=a',
     '远程 URL 必须保留（下载失败的兜底，也是归一化结果）'
   )
-  assert.equal(inst.data.items[1].thumb_local, undefined, '下载失败的项不能有本地路径，否则 <image> 指向空文件')
+  assert.equal(inst.data.photos[1].thumb_local, undefined, '下载失败的项不能有本地路径，否则 <image> 指向空文件')
   assert.match(lines.join('\n'), /\[media\] downloadFile 失败/, '下载失败必须留痕')
 })
 

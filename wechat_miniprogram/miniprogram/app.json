@@ -6,7 +6,6 @@
     "album/pages/home/home",
     "album/pages/upload/upload",
     "album/pages/chat/chat",
-    "album/pages/gallery/gallery",
     "album/pages/preview/preview",
     "album/pages/bind/bind",
     "album/pages/settings/settings"

@@ -37,14 +37,30 @@ function fail(code, message) {
 }
 
 /**
- * 设备选择：本期每户一台。多于一台时优先在线那台 —— 用户点「设为当前照片」时
- * 想的是「那台亮着的相框」，而不是数组第一个。
+ * 设备选择（V1.4 §3.1.7，本节标为「这条是真 bug」）。
+ *
+ * 旧实现是「在线优先」（`online[0] || list[0]`）：一户两台相框、第一台离线时，
+ * 用户明明在看第一台，命令却会被推到第二台 —— **照片推到了他没在看的设备上**。
+ * 所以优先级改成：
+ *   1. **当前查看的那台**（`app.globalData.currentDeviceId` 命中）——用户在小程序里
+ *      看到的相框条是哪台，推的就是哪台（会话级，不落盘；页面重进默认 devices[0]）；
+ *   2. 其次在线的那台（1 台家庭的默认路径完全不变：currentDeviceId 未设置 → 命中不到）；
+ *   3. 最后 `devices[0]`（与后端排序一致，至少行为可预期）。
+ *
+ * @param {{devices?: Array<object>}} household GET /v1/households/me 的响应体
+ * @returns {{deviceId: string, name: string, online: boolean}}
+ * @throws {Error} code=NO_DEVICE 家庭下没有任何设备
  */
 function pickDevice(household) {
   const list = (household && household.devices) || []
   if (list.length === 0) throw fail('NO_DEVICE', '家庭下没有设备')
+
+  const app = typeof getApp === 'function' ? getApp() : null
+  const currentId = (app && app.globalData && app.globalData.currentDeviceId) || ''
+  const current = currentId ? list.find((d) => d && d.device_id === currentId) : null
+
   const online = list.filter((d) => d && d.online)
-  const d = online[0] || list[0]
+  const d = current || online[0] || list[0]
   return {
     deviceId: d.device_id || '',
     name: d.name || '相框',

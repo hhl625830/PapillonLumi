@@ -1,138 +1,205 @@
+<!--
+  home.wxml — 相册页（V1.4 合并 home + gallery，唯一的照片主页）
+
+  结构对应 docs/design/V1.4-...md §3.1 线框图：
+    相框条 686×168（整条不可点，只有箭头 88×88 / S4 的「连接相框」可点）
+    → 动作行 传照片 331×96 + 找照片 331×96
+    → 筛选条（sticky top:0，滚动时始终可见）
+    → 照片网格 218×218（无长按）
+    → 底部状态行
+
+  三条纪律：
+    · 全页无长按手势（M2：隐藏手势 = 不存在）；
+    · 常态胶囊「可搜」「索引中」已删除（D3），格上只留两个异常胶囊与两个下发角标；
+    · 失败格不压暗（D4）—— 压暗让用户认不出是哪张失败，而处理失败恰恰需要辨认。
+-->
 <view class="page">
 
-  <!-- ================= 加载中：骨架屏，不转圈 ================= -->
-  <block wx:if="{{scene === 'loading'}}">
-    <view class="card sk-card">
-      <view class="sk-thumb skeleton"></view>
-      <view class="sk-lines">
-        <view class="sk-line skeleton" style="width: 240rpx;"></view>
-        <view class="sk-line skeleton" style="width: 160rpx;"></view>
+  <!-- ================= 相框条：§3.1.1 九态 S0–S8 ================= -->
+  <!--
+    整条只有 S7（超时未上屏）可点（onFrameTap 内部按状态短路），其余状态下点了没反应 ——
+    这是 P4 的正面修复：旧版整卡 bindtap 直通设置页，「解除绑定」就在一屏内。
+  -->
+  <view class="card frame-card" bindtap="onFrameTap">
+    <!-- 镜像缩略图 192×115（5:3，与相框 800×480 同比）。内容永远来自 now_showing（M3） -->
+    <view class="frame-thumb">
+      <view wx:if="{{frame.state === 'S0'}}" class="frame-thumb-img skeleton"></view>
+      <image
+        wx:elif="{{coverLocal || frame.thumb}}"
+        class="frame-thumb-img"
+        src="{{coverLocal || frame.thumb}}"
+        mode="aspectFill"
+        data-id="cover"
+        data-src="{{coverLocal || frame.thumb}}"
+        binderror="onImgError"
+        bindload="onImgLoad"
+      />
+      <view wx:else class="frame-thumb-img ph">
+        <text wx:if="{{frame.state === 'S2'}}" class="ph-text">还没有照片</text>
       </view>
     </view>
-    <view class="actions">
-      <view class="act-btn skeleton"></view>
-      <view class="act-btn skeleton"></view>
+
+    <view class="frame-info">
+      <text class="frame-line1">{{frame.line1}}</text>
+      <!-- 状态位：切换相框后 2s 内优先显示「已切到 {name}」，其余时候显示状态行 2 -->
+      <text wx:if="{{switchHint}}" class="frame-line2 frame-hint">{{switchHint}}</text>
+      <text wx:elif="{{frame.line2}}" class="frame-line2">{{frame.line2}}</text>
+
+      <view wx:if="{{frame.pill}}" class="frame-row3">
+        <!-- 在线/离线：实心●/空心○ + 文字双载体，不靠颜色（§6.6） -->
+        <view class="pill pill-{{frame.pill}}">
+          <text class="pill-dot">{{frame.pill === 'online' ? '●' : '○'}}</text>
+          <text class="pill-text">{{frame.pill === 'online' ? '在线' : '离线'}}</text>
+        </view>
+        <!-- §3.1.7：只有 N>1 才出现；N=1 时整块不渲染（默认路径零变化） -->
+        <view wx:if="{{multiDevice}}" class="frame-multi" catchtap="onSwitchDevice">
+          <text class="frame-multi-text">共 {{deviceCount}} 台</text>
+          <view class="frame-multi-chev"></view>
+        </view>
+      </view>
     </view>
+
+    <!-- 右侧 88×88：S4 换成「连接相框」文字按钮，其余状态是进设置的箭头 -->
+    <view wx:if="{{frame.state === 'S4'}}" class="frame-cta" catchtap="goBind">连接相框</view>
+    <view wx:else class="frame-arrow" catchtap="goSettings">
+      <view class="chev"></view>
+    </view>
+  </view>
+
+  <!-- S4 的第二种（本机有记忆但 devices[] 为空）：必须给两个出口，不许只说"还没绑" -->
+  <view wx:if="{{frame.variant === 'lost'}}" class="lost-row">
+    <view class="btn-secondary lost-btn" bindtap="retry">重新确认</view>
+    <view class="btn-secondary lost-btn" bindtap="goBind">连接一台新相框</view>
+  </view>
+
+  <!-- ================= 动作行：全页最重的色块 = 最高频的动作 ================= -->
+  <view class="actions">
+    <block wx:if="{{scene === 'loading'}}">
+      <!-- 骨架必须自带高度：.skeleton 基类故意不带宽高（§13.2 约定 1） -->
+      <view class="act-btn skeleton"></view>
+      <view class="act-btn skeleton"></view>
+    </block>
+    <block wx:else>
+      <view class="btn-primary act-btn" bindtap="goUpload">传照片</view>
+      <view class="btn-secondary act-btn act-btn-secondary" bindtap="goChat">找照片</view>
+    </block>
+  </view>
+
+  <!-- ================= 筛选条（sticky：相框条离场后它必须还在） ================= -->
+  <view class="filter-wrap">
+    <scroll-view class="filter-scroll" scroll-x enhanced show-scrollbar="{{false}}">
+      <view class="filter-bar">
+        <view class="chip" data-id="" bindtap="switchTemplate">
+          <view class="chip-body {{activeTemplate === '' ? 'is-active' : ''}}">
+            <text wx:if="{{activeTemplate === ''}}" class="chip-dot">●</text>
+            <text class="chip-label">全部</text>
+          </view>
+        </view>
+        <view
+          wx:for="{{templates}}"
+          wx:key="template_id"
+          class="chip"
+          data-id="{{item.template_id}}"
+          bindtap="switchTemplate"
+        >
+          <view class="chip-body {{activeTemplate === item.template_id ? 'is-active' : ''}}">
+            <text wx:if="{{activeTemplate === item.template_id}}" class="chip-dot">●</text>
+            <text class="chip-label">{{item.name}}</text>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+
+  <!--
+    照片区：四态互斥，用 wx:if / wx:elif / wx:else 一条链表达。
+    ⚠ 链中间刻意**不放任何注释**：wxml 的 wx:elif 必须紧邻上一个分支，
+    注释夹在中间是"有时能编过、有时静默断链"的经典坑，不值得赌。
+      加载中 3×3 骨架 → 接口错误（首次进入）→ 筛选后为空 → 空 → 网格
+  -->
+  <block wx:if="{{scene === 'loading'}}">
     <view class="grid">
-      <view wx:for="{{[1,2,3,4,5,6]}}" wx:key="*this" class="grid-item skeleton"></view>
+      <view wx:for="{{[1,2,3,4,5,6,7,8,9]}}" wx:key="*this" class="grid-item skeleton"></view>
     </view>
   </block>
-
-  <!-- ================= 未绑定 ================= -->
-  <block wx:elif="{{scene === 'unbound'}}">
-    <view class="card center-block">
-      <text class="block-title">还没有连接相框</text>
-      <text class="block-desc">跟着相框屏幕上的提示操作即可完成连接</text>
-      <view class="btn-primary block-btn" bindtap="goBind">去连接</view>
-    </view>
-  </block>
-
-  <!-- ================= 接口错误 ================= -->
   <block wx:elif="{{scene === 'error'}}">
     <view class="card center-block">
-      <text class="block-title">加载失败</text>
+      <text class="block-title">连不上服务</text>
+      <!-- 正文按原因区分（开发版列出真实地址与错误码），正式版恒为通用文案 -->
       <text class="block-desc">{{errDesc}}</text>
-      <!--
-        开发期诊断：只在这种页面上多一行灰字，正式版 errHint 恒为空。
-        「网络或服务异常」这一句把三种完全不同的原因混成了一种（后端没起 / 地址变了 /
-        手机不在同一 Wi-Fi），排查时只能靠猜，所以把真实地址和错误码放出来。
-      -->
       <text wx:if="{{errHint}}" class="block-hint">{{errHint}}</text>
       <view class="btn-secondary block-btn" bindtap="retry">重试</view>
     </view>
   </block>
-
-  <!-- ================= 正常 ================= -->
-  <block wx:else>
-    <!-- 整卡可点进设置：箭头是唯一的可点暗示，不加「设置」文字以免首页变密 -->
-    <view class="card status-card" hover-class="card-hover" bindtap="goSettings">
-      <view class="status-top">
-        <view class="thumb">
-          <!-- 本地下载优先、远程兜底：见 utils/media-loader.js -->
-          <image
-            wx:if="{{coverLocal || coverUrl}}"
-            class="thumb-img"
-            src="{{coverLocal || coverUrl}}"
-            mode="aspectFill"
-            data-id="cover"
-            data-src="{{coverLocal || coverUrl}}"
-            binderror="onImgError"
-          />
-          <view wx:else class="thumb-img ph"></view>
-        </view>
-        <view class="status-info">
-          <text class="device-name">{{deviceName}}</text>
-          <view class="pill {{online ? 'pill-online' : 'pill-offline'}}">
-            <text class="pill-text">{{online ? '在线' : '离线'}}</text>
-          </view>
-        </view>
-        <view class="chev"></view>
-      </view>
-
-      <view class="meta-row">
-        <view class="meta-col">
-          <text class="meta-label">固件</text>
-          <text class="meta-value">{{fw}}</text>
-        </view>
-        <view class="meta-col">
-          <text class="meta-label">已缓存</text>
-          <text class="meta-value">{{cacheCount}}</text>
-        </view>
-        <view class="meta-col">
-          <text class="meta-label">缓存占用</text>
-          <text class="meta-value">{{cacheText}}</text>
-        </view>
-      </view>
+  <block wx:elif="{{photos.length === 0 && activeTemplate}}">
+    <view class="card center-block">
+      <text class="block-title">这个相册还没有照片</text>
+      <text class="block-desc">换一个相册看看</text>
+      <view class="btn-secondary block-btn" data-id="" bindtap="switchTemplate">看全部照片</view>
     </view>
-
-    <view class="actions">
-      <view class="btn-primary act-btn" bindtap="goUpload">传照片</view>
-      <view class="btn-secondary act-btn" bindtap="goChat">和相框说话</view>
-    </view>
-
-    <view wx:if="{{!online}}" class="notice">
-      <text class="notice-text">相框当前离线，照片会在相框联网后送达</text>
-    </view>
-
-    <view class="section-head">
-      <text class="section-title">最近照片</text>
-      <text class="section-more" bindtap="goAll">全部</text>
-    </view>
-
-    <view wx:if="{{photos.length === 0}}" class="card center-block empty-block">
+  </block>
+  <block wx:elif="{{photos.length === 0}}">
+    <view class="card center-block">
       <text class="block-title">还没有照片</text>
       <text class="block-desc">传第一张照片，相框就能看到了</text>
       <view class="btn-primary block-btn" bindtap="goUpload">传照片</view>
     </view>
+  </block>
+  <view wx:else class="grid">
+    <view
+      wx:for="{{photos}}"
+      wx:key="asset_id"
+      class="grid-item"
+      data-index="{{index}}"
+      bindtap="onPreview"
+      hover-class="grid-item-hover"
+    >
+      <!--
+        src = 本地临时文件优先，远程 URL 兜底（见 utils/media-loader.js）。
+        binderror 是这一页唯一的可观测出口 —— image 失败时界面上只有一块灰，
+        不打日志就等于把「图全灰」的原因彻底丢掉。
 
-    <view wx:else class="grid">
-      <view
-        wx:for="{{photos}}"
-        wx:key="asset_id"
-        class="grid-item"
-        data-index="{{index}}"
-        bindtap="onPhotoTap"
-        hover-class="grid-item-hover"
-      >
-        <!-- 同样不用 lazy-load：理由见 gallery.wxml 同一处注释 ——
-             动态插入的节点上 lazy-load 可能根本不发请求，日志里就什么都看不到 -->
-        <image
-          wx:if="{{item.thumb_local || item.thumb_url}}"
-          class="grid-img"
-          src="{{item.thumb_local || item.thumb_url}}"
-          mode="aspectFill"
-          data-id="{{item.asset_id}}"
-          data-src="{{item.thumb_local || item.thumb_url}}"
-          binderror="onImgError"
-        />
-        <view wx:else class="grid-img ph"></view>
-        <view class="badge badge-{{item.badgeKey}}">{{item.badgeText}}</view>
+        ⚠️ 刻意**不用 lazy-load**：图块是在 scene 从 loading 切到 ready 之后动态插入的，
+        而 lazy-load 在「动态插入 + 页面（非 scroll-view）滚动容器」这种组合下存在不触发
+        的情况 —— 症状正是「连请求都没发出去」，binderror / bindload 两条日志一条都不会出现。
+      -->
+      <image
+        wx:if="{{item.thumb_local || item.thumb_url}}"
+        class="grid-img"
+        src="{{item.thumb_local || item.thumb_url}}"
+        mode="aspectFill"
+        data-id="{{item.asset_id}}"
+        data-src="{{item.thumb_local || item.thumb_url}}"
+        binderror="onImgError"
+        bindload="onImgLoad"
+      />
+      <view wx:else class="grid-img ph"></view>
+
+      <!-- 右上角：下发状态角标，只两种（⏳ 待显示 / ✓ 在相框上） -->
+      <view wx:if="{{item.showBadge === 'pending'}}" class="corner corner-pending">
+        <text class="corner-text">⏳ 待显示</text>
+      </view>
+      <view wx:elif="{{item.showBadge === 'shown'}}" class="corner corner-shown">
+        <text class="corner-text">✓ 在相框上</text>
+      </view>
+
+      <!-- 左下角：异常胶囊，只两种（上传失败 / 搜不到）。常态胶囊已删除（D3），
+           失败格也不再压暗（D4）—— 认得出是哪张，才处理得了 -->
+      <view wx:if="{{item.badgeKey}}" class="badge badge-{{item.badgeKey}}">
+        <text class="badge-text">{{item.badgeText}}</text>
       </view>
     </view>
+  </view>
 
-    <view class="bottom-gap"></view>
-  </block>
+  <!-- 正常：网格已渲染后，底部只留一行状态（正在加载 / 没有更多了 / 刚才没加载成功）。
+       只有 1 张时不出「没有更多了」—— 那句话在有下一页时才有信息量 -->
+  <view class="foot">
+    <text wx:if="{{staleError}}" class="foot-text">刚才没加载成功，下拉重试</text>
+    <text wx:elif="{{loadingMore}}" class="foot-text">正在加载…</text>
+    <text wx:elif="{{noMore && photos.length > 1}}" class="foot-text">没有更多了</text>
+  </view>
 
+  <view class="bottom-gap"></view>
 </view>
 
 <!-- 隐私授权弹窗：由 utils/privacy.js 在需要时拉起，页面不控制显隐 -->
