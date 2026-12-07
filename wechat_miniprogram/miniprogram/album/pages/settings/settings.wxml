@@ -67,6 +67,21 @@
       </view>
     </view>
 
+    <!--
+      照片维护（V1.4 §3.5）：重复照片确认的唯一归口。
+      原先挂在相册页 banner 上，进页就可能打一次候选择请求、还占首屏黄金位；
+      gallery 页删除后搬到这里。设计稿另有一行「已释放空间（只读）」，
+      但后端目前不返回任何 freed_bytes 类字段 —— 无数据就不渲染该行，
+      所以这里不写空壳（宁可少一行，也不放一个永远是 — 的假信息）。
+    -->
+    <view class="group">
+      <view class="row row-center row-last" hover-class="row-hover" bindtap="openDuplicates">
+        <text class="row-label">检查重复照片</text>
+        <view class="chev"></view>
+      </view>
+    </view>
+    <text class="group-hint">只给建议、不自动删除。每组确认后才会删，保留下来的那张由服务端按清晰度与大小排序推荐。</text>
+
     <!-- 转赠与解除都会让相框回到未配对状态，单独成组避免误触 -->
     <view class="group">
       <view class="row row-center" hover-class="row-hover" bindtap="onGift">

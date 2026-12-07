@@ -1,8 +1,9 @@
 /**
  * settings.js — 设置
  *
- * 只有三件事，且都有真实支撑：
+ * 只有四件事，且都有真实支撑：
  *   设备信息  GET /v1/households/me（与首页同一接口，不新增契约）
+ *   照片维护  GET /v1/assets/duplicate-candidates + DELETE /v1/assets/{id}（V1.4 §3.5）
  *   解除绑定  POST /v1/devices/{id}/unbind
  *   隐私指引  wx.openPrivacyContract
  *
@@ -10,8 +11,10 @@
  * 给了开关也只会变成「点了没反应」。
  */
 const { API } = require('../../utils/constants')
-const { get, post } = require('../../utils/request')
+const { get, post, del } = require('../../utils/request')
 const { formatBytes } = require('../../utils/format')
+const { planDuplicateRemoval } = require('../../utils/duplicate')
+const store = require('../../utils/store')
 const privacy = require('../../utils/privacy')
 const command = require('../../utils/command')
 
@@ -40,6 +43,9 @@ Page({
 
   /** 解绑是网络写操作，防连点（第二次一定会 404，用户会看到莫名报错） */
   _unbinding: false,
+
+  /** 重复照片是「逐组串行确认」的长流程，防重入（否则会并行弹出两个 modal） */
+  _dupBusy: false,
 
   onLoad() {
     this.load()
@@ -77,6 +83,80 @@ Page({
       console.error('[settings] 加载失败', err)
       this.setData({ scene: 'error' })
     }
+  },
+
+  /**
+   * A06 重复照片：本页是唯一归口（V1.4 §3.5）。
+   *
+   * 原本挂在相册页 banner 上（`gallery.wxml:16`），进页就可能触发一次候选择请求，
+   * 且占了首屏黄金位；「删除整理」也不属于用户要做的三件事。gallery 页删除后
+   * 这个入口归口到设置 → 照片维护，逻辑从 gallery.js 原样迁入。
+   *
+   * 只建议、不自动删：用户逐组确认，删除复用既有 DELETE /v1/assets/{id}。
+   */
+  async openDuplicates() {
+    if (this._dupBusy) return
+    this._dupBusy = true
+    try {
+      const res = await get(API.duplicateCandidates)
+      const groups = (res && res.groups) || []
+      if (!groups.length) {
+        this._dupBusy = false
+        wx.showToast({ title: '没有发现重复照片', icon: 'none' })
+        return
+      }
+      this.confirmDuplicateGroup(groups, 0)
+    } catch (err) {
+      this._dupBusy = false
+      console.error('[settings] 重复候选加载失败', err)
+      wx.showToast({ title: '重复候选加载失败', icon: 'none' })
+    }
+  },
+
+  confirmDuplicateGroup(groups, index) {
+    const group = groups[index]
+    if (!group) {
+      this._dupBusy = false
+      return
+    }
+    // 后端 keep_advice 是完整排序，第一项才是最建议保留的一张；不能把整组都当保留集。
+    const ids = group.asset_ids || []
+    const plan = planDuplicateRemoval(group)
+    const remove = plan.remove
+    if (!remove.length) {
+      this.confirmDuplicateGroup(groups, index + 1)
+      return
+    }
+    wx.showModal({
+      title: '发现重复照片',
+      content: `这 ${ids.length} 张可能重复。建议保留 1 张，删除其余 ${remove.length} 张？`,
+      confirmText: '删除其余',
+      confirmColor: '#D70015',
+      cancelText: '跳过这组',
+      success: async (res) => {
+        if (!res.confirm) {
+          // 跳过也要走下一组，否则「跳过」等于整体退出
+          this.confirmDuplicateGroup(groups, index + 1)
+          return
+        }
+        let failed = 0
+        for (const id of remove) {
+          try {
+            await del(API.assetDelete(id))
+          } catch (err) {
+            failed += 1
+          }
+        }
+        if (failed < remove.length) store.markAssetsChanged()
+        wx.showToast({
+          title: failed ? `已删除 ${remove.length - failed} 张，${failed} 张失败` : '已删除重复照片',
+          icon: 'none'
+        })
+        // 相框缓存张数变了，顺手把本页设备信息刷新一次
+        this.load()
+        this.confirmDuplicateGroup(groups, index + 1)
+      }
+    })
   },
 
   /**
