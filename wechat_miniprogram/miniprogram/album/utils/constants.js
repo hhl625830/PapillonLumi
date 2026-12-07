@@ -389,6 +389,13 @@ const API = {
    * 相框下次拉 pending 得到 404，据此清掉本地准入窗口与缓存归属（设备侧自清理）。
    */
   deviceUnbind: (deviceId) => `/v1/devices/${deviceId}/unbind`,
+  /**
+   * 给相框改名（PUT，不是 PATCH —— 微信 wx.request 没有 PATCH）。
+   *
+   * 名字默认值「相框」来自设备 claim 上报，而固件从不传 name，所以每台都叫「相框」。
+   * 一户只有一台时无所谓；两台以上时多台选择器里就是两行同名项，用户选不准。
+   */
+  deviceRename: (deviceId) => `/v1/devices/${deviceId}`,
   /** 设备侧拉取/ack（Device token 鉴权），小程序不调用，仅留作契约索引 */
   devicePending: '/v1/devices/pending',
   deviceAck: (commandId) => `/v1/devices/pending/${commandId}/ack`

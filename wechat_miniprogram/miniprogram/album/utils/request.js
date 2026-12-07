@@ -125,6 +125,17 @@ function post(path, data, options = {}) {
 }
 
 /**
+ * PUT。
+ *
+ * ⚠ 微信 `wx.request` 的合法 method 只有 OPTIONS / GET / HEAD / POST / PUT /
+ * DELETE / TRACE / CONNECT —— **没有 PATCH**。语义上「只改一个字段」本该用
+ * PATCH，但客户端根本发不出来，所以后端把这类接口都收敛到 PUT。
+ */
+function put(path, data, options = {}) {
+  return request(Object.assign({ path, method: 'PUT', data }, options))
+}
+
+/**
  * DELETE。没有请求体，但要带幂等键：中间层重发同一个 DELETE 不该被当成两次删除。
  * 服务端对已删资产一律返回 404，不做「已删也返回成功」的伪装（见 gallery 的收尾逻辑）。
  */
@@ -136,6 +147,7 @@ module.exports = {
   request,
   get,
   post,
+  put,
   del,
   makeIdempotencyKey
 }

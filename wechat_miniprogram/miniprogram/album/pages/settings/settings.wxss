@@ -87,6 +87,24 @@
   color: var(--danger);
 }
 
+/*
+ * 名字行右侧：值 + 箭头。
+ * 相框名字是用户自己起的，长度不可控（「爸妈家的那台老相框」）。值必须能收缩省略，
+ * 箭头必须不被挤出去 —— 所以包一层 flex，并且给值补 min-width:0（flex 子项默认
+ * min-width:auto，不加这一条 ellipsis 根本不生效）。
+ */
+.row-tail {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-left: 32rpx;
+}
+
+.row-tail .row-value {
+  margin-left: 0;
+  min-width: 0;
+}
+
 /* ================= 右箭头 ================= */
 
 .chev {

@@ -1,10 +1,15 @@
 <!--
   settings.wxml — 设置
 
-  三块，全部有真实接口或平台能力支撑：
-    设备信息（只读）  GET /v1/households/me
-    解除绑定          POST /v1/devices/{id}/unbind
-    隐私保护指引      wx.openPrivacyContract（隐私协议正文只能在微信后台维护）
+  四块，全部有真实接口或平台能力支撑：
+    相框管理  GET /v1/households/me + PUT /v1/devices/{id}（改名）+ POST .../unbind
+    照片维护  GET /v1/assets/duplicate-candidates + DELETE /v1/assets/{id}
+    隐私指引  wx.openPrivacyContract（隐私协议正文只能在微信后台维护）
+    版本      wx.getAccountInfoSync（开发版/体验版由环境名兜底）
+
+  相框管理列出**全部**设备而不是只列第一台：只列第一台时，用户在家里的第二台相框上
+  看到「已连接」，进设置页却是第一台的名字/固件/缓存，点解绑解的也是第一台 ——
+  两个页面各讲各的，这就是「界面在说谎」。
 
   刻意不做「静音开关」与「缓存策略」：设备端 audio 仍是桩、后端也没有 set_mute 命令类型，
   放一个按了没反应的开关比不放更糟 —— 用户会以为是相框坏了。
@@ -43,29 +48,63 @@
     </view>
   </block>
 
-  <!-- ============ 正常 ============ -->
+  <!-- ============ 正常：每台相框一张卡 ============ -->
   <block wx:else>
 
-    <view class="group">
-      <view class="row">
+    <!--
+      一台一张卡，信息与管理动作同属一台。
+      原来固定只显示 devices[0]，用户在家里的第二台相框上看到「已连接」，进设置页却是
+      第一台的名字/固件/缓存，点解绑解的也是第一台 —— 两个页面各讲各的，就是界面在说谎。
+
+      名字行整行可点 → 改名（wx.showModal editable）。名字默认值是「相框」，来自设备
+      claim 上报，而固件从不传，所以两台相框都会叫「相框」；不改名的话首页的多台选择器
+      里就是两行同名项，用户根本没法选。
+    -->
+    <view class="group" wx:for="{{devices}}" wx:key="device_id">
+      <view class="row" hover-class="row-hover" bindtap="onRenameTap" data-id="{{item.device_id}}">
         <text class="row-label">相框</text>
-        <text class="row-value">{{deviceName}}</text>
+        <view class="row-tail">
+          <text class="row-value">{{item.name}}</text>
+          <view class="chev"></view>
+        </view>
       </view>
       <view class="row">
         <text class="row-label">状态</text>
-        <view class="pill {{online ? 'pill-online' : 'pill-offline'}}">
-          <text class="pill-text">{{online ? '在线' : '离线'}}</text>
+        <view class="pill {{item.online ? 'pill-online' : 'pill-offline'}}">
+          <text class="pill-text">{{item.onlineText}}</text>
         </view>
       </view>
       <view class="row">
         <text class="row-label">固件</text>
-        <text class="row-value">{{fw}}</text>
+        <text class="row-value">{{item.fw}}</text>
       </view>
-      <view class="row row-last">
+      <view class="row">
         <text class="row-label">已缓存</text>
-        <text class="row-value">{{cacheText}}</text>
+        <text class="row-value">{{item.cacheText}}</text>
+      </view>
+
+      <!-- 转赠与解除都会让这一台回到未配对状态，放在同一张卡的最后两行，避免误伤别的台 -->
+      <view
+        class="row row-center"
+        hover-class="row-hover"
+        bindtap="onGift"
+        data-id="{{item.device_id}}"
+        data-name="{{item.name}}"
+      >
+        <text class="row-label">转赠相框</text>
+        <view class="chev"></view>
+      </view>
+      <view
+        class="row row-center row-last row-danger"
+        hover-class="row-hover"
+        bindtap="onUnbind"
+        data-id="{{item.device_id}}"
+        data-name="{{item.name}}"
+      >
+        <text class="row-label">解除绑定</text>
       </view>
     </view>
+    <text class="group-hint">点相框名字可以改叫法（例如「客厅」「爸妈家」）。转赠或解除后该相框回到未配对状态，照片仍留在当前家庭。</text>
 
     <!--
       照片维护（V1.4 §3.5）：重复照片确认的唯一归口。
@@ -81,18 +120,6 @@
       </view>
     </view>
     <text class="group-hint">只给建议、不自动删除。每组确认后才会删，保留下来的那张由服务端按清晰度与大小排序推荐。</text>
-
-    <!-- 转赠与解除都会让相框回到未配对状态，单独成组避免误触 -->
-    <view class="group">
-      <view class="row row-center" hover-class="row-hover" bindtap="onGift">
-        <text class="row-label">转赠相框</text>
-        <view class="chev"></view>
-      </view>
-      <view class="row row-center row-last row-danger" hover-class="row-hover" bindtap="onUnbind">
-        <text class="row-label">解除绑定</text>
-      </view>
-    </view>
-    <text class="group-hint">转赠或解除后相框回到未配对状态。照片仍留在当前家庭，重新连接后才能继续收照片。</text>
 
     <view class="group">
       <view class="row row-last" hover-class="row-hover" bindtap="openPrivacy">
