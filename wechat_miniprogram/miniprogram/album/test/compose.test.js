@@ -4,7 +4,7 @@
  */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { planComposition, subjectFromGray } = require('../utils/compose')
+const { planComposition, subjectFromGray, bgRect } = require('../utils/compose')
 const { dhash64FromGray } = require('../utils/dhash')
 
 test('contain：完整适配、零裁切、中性留边', () => {
@@ -97,4 +97,62 @@ test('留边色：按调用面取值，L1 相框黑底 / 默认小程序浅色�
   // 非法/空色值退回缺省，不把 undefined 交给 canvas（fillStyle 无效会画出黑块）
   assert.equal(planComposition(3000, 4000, 800, 480, { padColor: '' }).padColor, '#F2F2F7')
   assert.equal(planComposition(3000, 4000, 800, 480, { padColor: 123 }).padColor, '#F2F2F7')
+})
+
+test('immerse：竖图前景与 contain 完全一致，背景 cover 铺满且向外扩出 blur 余量', () => {
+  const contain = planComposition(3000, 4000, 800, 480)
+  const p = planComposition(3000, 4000, 800, 480, { mode: 'immerse' })
+
+  assert.equal(p.mode, 'immerse')
+  // 前景几何逐项等于 contain —— 沉浸层只补背景，绝不改变主体取景
+  for (const k of ['sx', 'sy', 'sw', 'sh', 'dx', 'dy', 'dw', 'dh']) {
+    assert.equal(p[k], contain[k], '沉浸不得改变前景几何：' + k)
+  }
+  // 竖图 3:4 进 800×480 必然有留边，所以一定要画背景
+  assert.ok(p.bg, '竖图必须产出背景层')
+  assert.ok(p.veil)
+  assert.ok(p.blurPx > 0)
+
+  const b = p.bg
+  const pad = p.blurPx * 2
+  // 背景向画布外扩一圈，blur 才不会在边缘采到图像外的透明像素
+  assert.ok(Math.abs(b.dx + pad) < 1e-6 && Math.abs(b.dy + pad) < 1e-6)
+  assert.ok(Math.abs(b.dw - (800 + pad * 2)) < 1e-6)
+  assert.ok(Math.abs(b.dh - (480 + pad * 2)) < 1e-6)
+  // 源区域必须落在图像内，且保持目标比例（不允许拉伸变形）
+  assert.ok(b.sx >= -1e-6 && b.sy >= -1e-6)
+  assert.ok(b.sx + b.sw <= 3000 + 1e-6 && b.sy + b.sh <= 4000 + 1e-6)
+  assert.ok(Math.abs(b.sw / b.sh - b.dw / b.dh) < 1e-6, '背景不能拉伸')
+})
+
+test('immerse：前景已铺满时不产出背景层（横图不重复叠图）', () => {
+  // 5:3 正好等于 800×480，contain 即满屏
+  const p = planComposition(1500, 900, 800, 480, { mode: 'immerse' })
+  assert.equal(p.mode, 'immerse')
+  assert.ok(Math.abs(p.dw - 800) < 1e-6 && Math.abs(p.dh - 480) < 1e-6)
+  assert.equal(p.bg, null, '铺满时多画一层只会白费转码耗时')
+})
+
+test('bgRect：越界余量随 blur 变化，blur=0 时与画布等大', () => {
+  const none = bgRect(1000, 1000, 800, 480, 0)
+  assert.equal(none.dx, 0)
+  assert.equal(none.dy, 0)
+  assert.equal(none.dw, 800)
+  assert.equal(none.dh, 480)
+
+  const wide = bgRect(1000, 1000, 800, 480, 30)
+  assert.equal(wide.dw, 800 + 120)
+  assert.equal(wide.dh, 480 + 120)
+  // 方形源图覆盖 16:9 更宽的目标：按宽度铺，高度被裁
+  assert.ok(Math.abs(wide.sw - 1000) < 1e-6)
+  assert.ok(wide.sh < 1000)
+})
+
+test('immerse 缺省参数：不传 blur/veil 时用 config 定稿值，非法值也回落到定稿值', () => {
+  const p = planComposition(3000, 4000, 800, 480, { mode: 'immerse', blurPx: -5, veil: '' })
+  assert.equal(p.blurPx, 0, '负 blur 夹到 0（等于不模糊，不报错）')
+  assert.ok(typeof p.veil === 'string' && p.veil.length > 0)
+  const d = planComposition(3000, 4000, 800, 480, { mode: 'immerse' })
+  assert.equal(d.blurPx, 18)
+  assert.equal(d.veil, 'rgba(0,0,0,0.62)')
 })

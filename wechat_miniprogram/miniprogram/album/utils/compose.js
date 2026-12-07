@@ -1,9 +1,12 @@
 /**
  * compose.js — A01 手机侧主体保护构图（确定性几何 / 像素启发式，零依赖）。
  *
- * 默认 contain：等比缩放 + 中性留边，绝不裁切。只有用户显式选 fill 时才尝试
- * 主体感知；显著区估计失败、置信不足、裁剪框越界时一律回退 contain。
- * 用户手动裁切框（归一化 0..1）优先于启发式。
+ * 默认 immerse（沉浸）：前景仍 1:1 contain（绝不裁切），背景用同一张图的
+ * cover 放大 + 虚化 + 压暗铺满画布，消除留边死区。横图若已铺满则退化为单遍
+ * contain，不多画一层。
+ * contain 仍是「失败与降级」的落点：只有用户显式选 fill 时才尝试主体感知，
+ * 显著区估计失败、置信不足、裁剪框越界一律回退 contain。fill / manual 当前
+ * 无 UI 入口（用户只上传照片），分支保留供将来启用。
  *
  * ⚠️ G07：SUBJECT_MIN_CONF / 权重当前是未标定初值，只保证功能可用与失败安全；
  * 真实照片评测后必须写回 compose.config.js 并补来源 / 日期，未标定不得宣称验收。
@@ -11,6 +14,8 @@
 const config = require('./compose.config')
 
 const PAD_COLOR = config.PAD_COLOR || '#FFFFFF'
+const IMMERSE_BLUR_PX = Number.isFinite(config.IMMERSE_BLUR_PX) ? config.IMMERSE_BLUR_PX : 18
+const IMMERSE_VEIL = typeof config.IMMERSE_VEIL === 'string' && config.IMMERSE_VEIL ? config.IMMERSE_VEIL : 'rgba(0,0,0,0.62)'
 const MIN_CONF = config.SUBJECT_MIN_CONF == null ? 0.25 : config.SUBJECT_MIN_CONF
 /**
  * 标定骨架里三个权重都是 null（未标定）。null 绝不能覆盖下面的默认维度，
@@ -37,7 +42,7 @@ function finite(v, fallback) {
 
 /**
  * 纯几何规划：src 图像 → dst 画布。
- * mode: contain（默认）| fill（主体感知，失败回退 contain）| manual（手动裁切）
+ * mode: immerse（默认，前景 contain + 虚化背景）| contain（纯留边）| fill | manual
  * subject: {x,y,w,h}，源图像素坐标；manualCrop: {x,y,w,h}，归一化 0..1。
  */
 function planComposition(srcW, srcH, dstW, dstH, options) {
@@ -47,10 +52,26 @@ function planComposition(srcW, srcH, dstW, dstH, options) {
     throw Object.assign(new Error('invalid composition size'), { code: 'EXIF_INVALID' })
   }
   const opts = options || {}
-  const mode = opts.mode === 'fill' || opts.mode === 'manual' ? opts.mode : 'contain'
+  const mode = opts.mode === 'immerse' || opts.mode === 'fill' || opts.mode === 'manual'
+    ? opts.mode
+    : 'contain'
   /* 留边色按目标背景由调用方指定：L1 上相框黑底、L2 进小程序浅色网格。
    * 同一个几何计划在两处消费，色值必须随调用面走，不能烧死在一个常量里。 */
   const padColor = typeof opts.padColor === 'string' && opts.padColor ? opts.padColor : PAD_COLOR
+
+  if (mode === 'immerse') {
+    /* 前景几何与 contain 完全一致 —— 沉浸层只补背景，永不改变主体取景。 */
+    const fg = containRect(srcW, srcH, dstW, dstH, padColor)
+    const blurPx = Number.isFinite(opts.blurPx) ? Math.max(0, opts.blurPx) : IMMERSE_BLUR_PX
+    const veil = typeof opts.veil === 'string' && opts.veil ? opts.veil : IMMERSE_VEIL
+    const covered = Math.abs(fg.dw - dstW) < 0.5 && Math.abs(fg.dh - dstH) < 0.5
+    fg.mode = 'immerse'
+    fg.veil = veil
+    fg.blurPx = blurPx
+    // 前景已铺满：背景像素会被完全覆盖，不必多画一遍（也避免无谓的转码耗时）
+    fg.bg = covered ? null : bgRect(srcW, srcH, dstW, dstH, blurPx)
+    return fg
+  }
 
   if (mode === 'manual' && opts.manualCrop) {
     const c = opts.manualCrop
@@ -83,6 +104,38 @@ function planComposition(srcW, srcH, dstW, dstH, options) {
   }
 
   return containRect(srcW, srcH, dstW, dstH, padColor)
+}
+
+/**
+ * 沉浸背景的源区域与绘制框（纯函数，可单测）。
+ *
+ * 背景按 **画布外扩 blurPx*2** 的目标比例取 cover 源区域，并画到画布外一圈：
+ * blur 需要采样邻域像素，若背景正好等于画布大小，边缘处会采到「图像外」的
+ * 透明像素，四边出现一圈发暗的脏边。外扩后画布可见区的每个像素都由图像内部
+ * 的像素模糊而来，边缘干净。
+ */
+function bgRect(srcW, srcH, dstW, dstH, blurPx) {
+  const pad = Math.max(0, finite(blurPx, 0)) * 2
+  const w = dstW + pad * 2
+  const h = dstH + pad * 2
+  const ar = w / h
+  let sw = srcW
+  let sh = srcW / ar
+  if (sh > srcH) {
+    sh = srcH
+    sw = srcH * ar
+  }
+  return {
+    sx: (srcW - sw) / 2,
+    sy: (srcH - sh) / 2,
+    sw,
+    sh,
+    /* pad 为 0 时不能写成 -pad：会得到 -0，下游坐标比较与快照都会读出怪值 */
+    dx: pad > 0 ? -pad : 0,
+    dy: pad > 0 ? -pad : 0,
+    dw: w,
+    dh: h
+  }
 }
 
 function containRect(srcW, srcH, dstW, dstH, padColor) {
@@ -211,7 +264,10 @@ function estimateSubjectCanvas(canvas, img) {
 module.exports = {
   PAD_COLOR,
   MIN_CONF,
+  IMMERSE_BLUR_PX,
+  IMMERSE_VEIL,
   planComposition,
+  bgRect,
   subjectFromGray,
   estimateSubjectCanvas
 }

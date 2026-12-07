@@ -222,9 +222,9 @@ function drawOriented(canvas, img, w, h, orientation, rotate) {
 }
 
 /**
- * A01 构图：默认完整适配（contain，中性留边、零裁切）；fill 模式启用主体启发式，
- * 估计失败/置信不足一律回退 contain。UI 已收敛为「用户只上传照片」，不再暴露
- * 手动裁切与模式切换，构图固定走 contain。L1 / L2 尺寸冻结，设备端零二次缩放。
+ * A01 构图：L1 走 immerse（前景 contain + 虚化压暗背景，零裁切、无死区）；
+ * L2 / 预览走 contain（浅色留边）。fill 模式保留主体启发式但无 UI 入口，
+ * 估计失败/置信不足一律回退 contain。L1 / L2 尺寸冻结，设备端零二次缩放。
  */
 
 async function passCompose(canvas, srcPath, dw, dh, quality, options) {
@@ -240,8 +240,28 @@ async function passCompose(canvas, srcPath, dw, dh, quality, options) {
   canvas.width = dw
   canvas.height = dh
   const ctx = canvas.getContext('2d')
-  ctx.fillStyle = plan.padColor
-  ctx.fillRect(0, 0, dw, dh)
+
+  /*
+   * 沉浸背景：同一张图 cover 放大 + 虚化 + 压暗，垫在前景下面。
+   * 主体像素一个字都不改 —— 只补足画布四周的空白，让竖图/4:3 图在 800×480
+   * 上不出现死区。plan.bg 为 null 表示前景已铺满整块画布，无需背景层。
+   */
+  if (plan.mode === 'immerse' && plan.bg) {
+    const b = plan.bg
+    ctx.save()
+    /* 部分机型 Canvas2D 不支持 filter：赋值无效但不抛错，自动退化为「只压暗」，
+     * 观感仍是同色氛围底，不进回退分支。 */
+    if (plan.blurPx > 0) ctx.filter = 'blur(' + plan.blurPx + 'px)'
+    ctx.drawImage(img, b.sx, b.sy, b.sw, b.sh, b.dx, b.dy, b.dw, b.dh)
+    ctx.restore()
+    // 压暗必须画在 filter 之外，否则遮罩自身也被模糊、边缘发虚
+    ctx.fillStyle = plan.veil
+    ctx.fillRect(0, 0, dw, dh)
+  } else {
+    ctx.fillStyle = plan.padColor
+    ctx.fillRect(0, 0, dw, dh)
+  }
+
   ctx.drawImage(img, plan.sx, plan.sy, plan.sw, plan.sh, plan.dx, plan.dy, plan.dw, plan.dh)
 
   return toTempFile(canvas, dw, dh, quality)
@@ -380,11 +400,12 @@ async function transcode(file, canvas, onStage, options) {
     perceptualHash = dhashFromCanvas(canvas, l0Img)
 
     stage('L1')
-    /* L1 只在相框上屏：留边取相框全屏底黑（fr.bg 0x000000），竖图两侧与整屏底
-     * 融为一体，不出现白条。L2 进小程序浅色网格，留边跟随浅色底。 */
+    /* L1 只在相框上屏 → immerse：前景 1:1 完整、背景同图虚化压暗铺满，
+     * 竖图两侧不再是死区。留边色退为降级值（背景画不出来时与相框黑底一致）。
+     * L2 进小程序浅色网格 → contain + 浅灰留边。 */
     const l1Path = await passCompose(
       canvas, l0Path, LAYERS.L1.width, LAYERS.L1.height, quality,
-      Object.assign({}, options, { padColor: PAD_COLOR_FRAME })
+      Object.assign({}, options, { mode: 'immerse', padColor: PAD_COLOR_FRAME })
     )
     const l1Pre = await exif.statSize(l1Path)
 
