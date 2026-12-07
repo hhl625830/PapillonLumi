@@ -9,7 +9,12 @@
  * 续传（开发文档 §6.3）：每层 PUT 成功即把 ETag 落盘，重进页面按 upload_id 还原，
  * 已完成的层直接跳过。票过期则降级为普通重传 —— 契约没有续签接口，不假装能续。
  */
-const { UPLOAD_ERROR_TEXT, UPLOAD_ERROR_RETRYABLE, LIMITS } = require('../../utils/constants')
+const {
+  UPLOAD_ERROR_TEXT,
+  UPLOAD_ERROR_RETRYABLE,
+  exifStageText,
+  LIMITS
+} = require('../../utils/constants')
 const { formatBytes } = require('../../utils/format')
 const privacy = require('../../utils/privacy')
 const { transcode } = require('../../utils/transcode')
@@ -148,6 +153,7 @@ Page({
       sizeText: formatBytes(record.originSize || 0),
       status: 'failed',
       errorCode: 'SOURCE_LOST',
+      errorStage: '',
       errorText: UPLOAD_ERROR_TEXT.SOURCE_LOST,
       retryable: false,
       progress: 0,
@@ -225,6 +231,7 @@ Page({
        */
       status: tooLarge ? 'failed' : 'transcoding',
       errorCode: tooLarge ? 'TOO_LARGE' : '',
+      errorStage: '',
       errorText: tooLarge ? UPLOAD_ERROR_TEXT.TOO_LARGE : '',
       retryable: tooLarge ? UPLOAD_ERROR_RETRYABLE.TOO_LARGE : true,
       progress: 0,
@@ -321,11 +328,22 @@ Page({
          */
         const raw = (err && err.code) || ''
         const code = UPLOAD_ERROR_TEXT[raw] ? raw : 'DECODE_FAIL'
-        console.error('[upload] 转码失败', next.name, raw || '(no code)', (err && err.message) || err)
+        /*
+         * EXIF_INVALID 的失败阶段只有前端知道。stage 是 transcode 打在错误对象上的
+         * 自有诊断字段，服务端契约码仍是 EXIF_INVALID，一个码都没新增。
+         * 把它翻成列表可见的短文案，用户下次真机只要看一眼列表就能告诉我们
+         * 卡在读尺寸 / 解码 / L0 导出的哪一步，不用再往返开 Console。
+         */
+        const stage = (err && err.stage) || ''
+        const detail = (err && err.detail) || (err && err.message) || err
+        const visibleText = (code === 'EXIF_INVALID' ? exifStageText(stage) : '') ||
+          UPLOAD_ERROR_TEXT[code]
+        console.error('[upload] 转码失败', next.name, raw || '(no code)', stage || '(no stage)', detail)
         this.patchItem(next.id, {
           status: 'failed',
           errorCode: code,
-          errorText: UPLOAD_ERROR_TEXT[code],
+          errorStage: stage,
+          errorText: visibleText,
           retryable: UPLOAD_ERROR_RETRYABLE[code] !== false
         })
       })
@@ -359,6 +377,7 @@ Page({
             // 保留起点进度：已完成层的 ETag 还在，进度不该退回 0
             progress: backTo === 'transcoding' ? 0 : it.progress || 0,
             errorCode: '',
+            errorStage: '',
             errorText: ''
           })
         : it

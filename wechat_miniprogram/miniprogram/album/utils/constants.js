@@ -410,6 +410,42 @@ const UPLOAD_ERROR_TEXT = {
   DECODE_FAIL: '照片处理失败，请重新选择'
 }
 
+/**
+ * 转码层 EXIF_INVALID 的细分原因（**前端自有字段，不进服务端契约**）。
+ *
+ * 为什么必须有：EXIF_INVALID 的 6 个抛点（外加 passCompose 的空图保护）在界面上
+ * 原本共用一句「照片信息损坏，无法读取」。真机一旦失败，用户和开发者都无法从
+ * 列表看出究竟是读尺寸失败、解码失败还是 L0 导出为空 —— 上一轮正是因此无法
+ * 一次定位。err.stage 随错误对象一起抛到 upload.js，由它换成下面的人话文案。
+ *
+ * 契约码仍是 EXIF_INVALID，服务端看到的错误码一个都没变；stage 只用于前端诊断。
+ */
+const EXIF_STAGE = Object.freeze({
+  NO_PATH: 'NO_PATH',
+  NO_CANVAS: 'NO_CANVAS',
+  INFO_FAIL: 'INFO_FAIL',
+  ZERO_SIZE: 'ZERO_SIZE',
+  DECODE_FAIL: 'DECODE_FAIL',
+  L0_EMPTY: 'L0_EMPTY',
+  LAYER_EMPTY: 'LAYER_EMPTY'
+})
+
+/** 每个 stage 对应一句列表可见的短文案；用户不用开 Console 就能告诉我们卡在哪一步 */
+const EXIF_STAGE_TEXT = Object.freeze({
+  NO_PATH: '照片信息损坏·未找到文件',
+  NO_CANVAS: '照片信息损坏·处理组件未就绪',
+  INFO_FAIL: '照片信息损坏·读取尺寸失败',
+  ZERO_SIZE: '照片信息损坏·尺寸为空',
+  DECODE_FAIL: '照片信息损坏·解码失败',
+  L0_EMPTY: '照片信息损坏·生成图片失败',
+  LAYER_EMPTY: '照片信息损坏·缩略图生成失败'
+})
+
+/** 取细分文案。未知 stage / 非 EXIF_INVALID 返回空串，由调用方退回主文案 */
+function exifStageText(stage) {
+  return EXIF_STAGE_TEXT[stage] || ''
+}
+
 /** 不可重试的错误码：界面给「移除」而非「重试」 */
 const UPLOAD_ERROR_RETRYABLE = {
   HEIC_DECODE_FAIL: false,
@@ -497,6 +533,9 @@ module.exports = {
   API,
   UPLOAD_ERROR_TEXT,
   UPLOAD_ERROR_RETRYABLE,
+  EXIF_STAGE,
+  EXIF_STAGE_TEXT,
+  exifStageText,
   LIMITS,
   LAYERS,
   JPEG_QUALITY_LADDER

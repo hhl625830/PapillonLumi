@@ -20,7 +20,7 @@
  * 失败码严格限定在契约的 5 类内（开发文档 §6.2），不新造：
  *   HEIC_DECODE_FAIL / EXIF_INVALID / TOO_LARGE / UPLOAD_TIMEOUT / NETWORK
  */
-const { LAYERS, LIMITS, JPEG_QUALITY_LADDER } = require('./constants')
+const { LAYERS, LIMITS, JPEG_QUALITY_LADDER, EXIF_STAGE } = require('./constants')
 const exif = require('./exif')
 const { sha256Hex } = require('./sha256')
 const { planComposition, estimateSubjectCanvas } = require('./compose')
@@ -54,9 +54,25 @@ const QUARTER = {
   'left-mirrored': 1
 }
 
-function fail(code, detail) {
+/**
+ * 构造带契约码的错误。
+ *
+ * EXIF_INVALID 的每个抛点都必须带一个稳定的 stage：
+ *   - err.stage 由 upload.js 读出来换成列表可见的细分文案；
+ *   - 这里统一打 error 级日志，保证真机 Console 也一定能看到失败在哪一步
+ *     （上一轮只有 getImageInfo / 原图解码两处有日志，其余抛点是黑洞）。
+ *
+ * stage 是前端诊断字段，不改变 err.code 的服务端契约。
+ */
+function fail(code, detail, stage) {
   const err = new Error(detail || code)
   err.code = code
+  if (detail) err.detail = detail
+  if (stage) err.stage = stage
+  // HEIC 分支同一抛点会换成 HEIC_DECODE_FAIL，也要留痕；有 stage 就打，保证零盲区
+  if (stage) {
+    console.error('[transcode] stage ' + stage + ' code ' + code, detail || '')
+  }
   return err
 }
 
@@ -80,34 +96,73 @@ function getImageInfo(src) {
 }
 
 /**
- * iOS 真机：canvas 2d 的 createImage() 无法加载 wx.chooseMedia 返回的
- * `http://tmp/` 临时文件 —— 同一个路径 `<image>` 组件能显示、getImageInfo 能读，
- * 唯独 createImage 会 onerror，转码于是只能抛 EXIF_INVALID，用户看到
- * 「照片信息损坏」但文件其实完好（缩略图正常就是证据）。
+ * iOS 真机：canvas 2d 的 createImage() 无法直接加载 wx.chooseMedia 返回的临时文件
+ * —— 同一个路径 `<image>` 组件能显示、getImageInfo 也常常能读，唯独 createImage
+ * 会 onerror，于是转码抛 EXIF_INVALID「照片信息损坏」。缩略图正常就是铁证。
  *
- * 解法：先把临时文件复制进用户目录，得到 `wxfile://usr/` 本地路径，再交给
- * createImage / getImageInfo（两者都稳定支持本地用户文件）。复制失败退回原路径，
- * 让后续逻辑按原路径再试一次，绝不因为「增强」而阻断上传。
+ * 解法：把文件复制进用户目录（USER_DATA_PATH），得到 createImage/getImageInfo/
+ * readFile 三者都稳定支持的本地路径。
+ *
+ * ⚠️ 上一轮只覆盖了 `http://tmp/`、`http://usr/`，这是**模拟器口径**。真机证据：
+ * 本仓库 exif.js 记录 iOS canvas 导出路径是 `wxfile://tmp/`；chooseMedia 在 iOS
+ * 同样返回 `wxfile://tmp_xxx` 形态。旧正则 `/^https?:\/\/(tmp|usr)\//` 对这些
+ * 路径完全不匹配，localizePath 直接原样返回 —— 修了个寂寞，真机必然再炸。
+ *
+ * 因此这里改为「白名单跳过」而不是「黑名单匹配」：
+ *   - 已经在用户目录里的路径（wxfile://usr/... 或 USER_DATA_PATH/...）原样返回；
+ *   - 其余形态（wxfile://tmp_xxx、wxfile://tmp/...、http(s)://tmp|usr/...、
+ *     file://...、Android 裸绝对路径）一律尝试复制进用户目录。
+ * 复制失败（含同步抛）一律退回原路径并告警，绝不让「增强」阻断上传本身。
  */
 function localizePath(filePath) {
-  if (!filePath || !/^https?:\/\/(tmp|usr)\//.test(filePath)) {
-    return Promise.resolve(filePath)
-  }
-  const extMatch = /\.([a-zA-Z0-9]+)$/.exec(filePath.split('?')[0])
-  const ext = extMatch ? extMatch[1] : 'jpg'
-  const dest = wx.env.USER_DATA_PATH + '/tc_' + Date.now() + '_' +
+  if (!filePath || typeof filePath !== 'string') return Promise.resolve(filePath)
+
+  const userRoot = (wx.env && wx.env.USER_DATA_PATH) || 'wxfile://usr'
+  if (filePath.indexOf(userRoot) === 0) return Promise.resolve(filePath)
+
+  // 扩展名从最后一段路径取，兼容 wxfile://tmp_xxx.jpg 与 http://tmp/x.jpg
+  const clean = filePath.split('?')[0]
+  const baseName = clean.split('/').pop() || ''
+  const extMatch = /\.([a-zA-Z0-9]+)$/.exec(baseName)
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg'
+  const dest = userRoot.replace(/\/+$/, '') + '/tc_' + Date.now() + '_' +
     Math.random().toString(36).slice(2, 8) + '.' + ext
+
   return new Promise((resolve) => {
-    wx.getFileSystemManager().copyFile({
-      srcPath: filePath,
-      destPath: dest,
-      success: () => resolve(dest),
-      fail: (err) => {
-        console.warn('[transcode] 临时文件本地化失败，退回原路径', filePath, (err && err.errMsg) || err)
-        resolve(filePath)
-      }
-    })
+    const fallback = (err) => {
+      console.warn('[transcode] 临时文件本地化失败，退回原路径', filePath, (err && err.errMsg) || (err && err.message) || err)
+      resolve(filePath)
+    }
+    try {
+      wx.getFileSystemManager().copyFile({
+        srcPath: filePath,
+        destPath: dest,
+        success: () => resolve(dest),
+        fail: fallback
+      })
+    } catch (e) {
+      fallback(e)
+    }
   })
+}
+
+/**
+ * 依次尝试多个候选路径加载图片，返回第一个成功的 image。
+ * 本地化副本失败时还能退回 chooseMedia 原路径 / getImageInfo 给出的规范路径，
+ * 不再把「某个路径打不开」直接等同于「照片损坏」。
+ */
+async function loadImageFirst(canvas, candidates) {
+  let last = null
+  for (let i = 0; i < candidates.length; i++) {
+    const src = candidates[i]
+    if (!src) continue
+    try {
+      return await loadImage(canvas, src)
+    } catch (e) {
+      last = e
+    }
+  }
+  throw last || fail('DECODE_FAIL', 'decode failed')
 }
 
 function loadImage(canvas, src) {
@@ -175,7 +230,7 @@ async function passCompose(canvas, srcPath, dw, dh, quality, options) {
   const img = await loadImage(canvas, srcPath)
   const iw = img.width
   const ih = img.height
-  if (!iw || !ih) throw fail('EXIF_INVALID', 'empty image')
+  if (!iw || !ih) throw fail('EXIF_INVALID', 'empty image', EXIF_STAGE.LAYER_EMPTY)
 
   const opts = options || { mode: 'contain' }
   const subject = opts.mode === 'fill' ? estimateSubjectCanvas(canvas, img) : null
@@ -202,14 +257,14 @@ async function passCompose(canvas, srcPath, dw, dh, quality, options) {
  */
 async function transcode(file, canvas, onStage, options) {
   const stage = typeof onStage === 'function' ? onStage : () => {}
-  if (!file || !file.path) throw fail('EXIF_INVALID', 'missing file path')
-  if (!canvas) throw fail('EXIF_INVALID', 'canvas not ready')
+  if (!file || !file.path) throw fail('EXIF_INVALID', 'missing file path', EXIF_STAGE.NO_PATH)
+  if (!canvas) throw fail('EXIF_INVALID', 'canvas not ready', EXIF_STAGE.NO_CANVAS)
 
   if (file.size > LIMITS.ORIGIN_MAX_BYTES) throw fail('TOO_LARGE')
 
   const ext = extOf(file.name)
 
-  // iOS 真机 createImage 加载不了 http://tmp 临时文件，先复制到用户目录
+  // iOS 真机 createImage 打不开相册临时文件（wxfile://tmp_ / http://tmp 都不稳），先复制到用户目录
   const srcPath = await localizePath(file.path)
 
   // ---- 1. 读图片信息（宽高 + EXIF 方向） ----
@@ -218,26 +273,52 @@ async function transcode(file, canvas, onStage, options) {
   try {
     info = await getImageInfo(srcPath)
   } catch (e) {
-    // getImageInfo 失败通常是格式不支持或文件损坏；打出 errMsg 便于真机定位
-    console.error('[transcode] getImageInfo 失败', file.path, (e && e.errMsg) || e)
-    throw fail(isHeicExt(ext) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'image info failed')
+    const firstMsg = (e && e.errMsg) || (e && e.message) || e
+    if (srcPath !== file.path) {
+      // 本地化副本读失败不代表原图坏了：真机两种路径的兼容面不同，退回原路径再试一次
+      try {
+        info = await getImageInfo(file.path)
+        console.warn('[transcode] 本地化副本 getImageInfo 失败，原路径可用', file.path, firstMsg)
+      } catch (e2) {
+        const secondMsg = (e2 && e2.errMsg) || (e2 && e2.message) || e2
+        throw fail(
+          isHeicExt(ext) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID',
+          'image info failed: ' + secondMsg + ' | localized: ' + firstMsg,
+          EXIF_STAGE.INFO_FAIL
+        )
+      }
+    } else {
+      throw fail(
+        isHeicExt(ext) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID',
+        'image info failed: ' + firstMsg,
+        EXIF_STAGE.INFO_FAIL
+      )
+    }
   }
 
   const orientation = info.orientation || 'up'
   const srcW = info.width
   const srcH = info.height
-  if (!srcW || !srcH) throw fail('EXIF_INVALID', 'zero size')
+  if (!srcW || !srcH) throw fail('EXIF_INVALID', 'zero size', EXIF_STAGE.ZERO_SIZE)
 
   // ---- 2. 读 EXIF（仅取 captured_at 与 GPS 痕迹，失败不阻断） ----
   const meta = await exif.readExif(srcPath)
 
   // ---- 3. 载入原图 ----
   let img
+  // 本地化副本 → chooseMedia 原路径 → getImageInfo 返回的规范路径，逐个尝试。
+  // 任一路径可解码就继续；全失败才算真正的解码失败（此时才给用户看诊断文案）。
+  const imgCandidates = [srcPath, file.path, info.path].filter(
+    (p, i, arr) => !!p && arr.indexOf(p) === i
+  )
   try {
-    img = await loadImage(canvas, srcPath)
+    img = await loadImageFirst(canvas, imgCandidates)
   } catch (e) {
-    console.error('[transcode] 原图解码失败', srcPath, (e && e.message) || e)
-    throw fail(isHeicExt(ext) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID', 'decode failed')
+    throw fail(
+      isHeicExt(ext) ? 'HEIC_DECODE_FAIL' : 'EXIF_INVALID',
+      'decode failed: ' + ((e && e.message) || e),
+      EXIF_STAGE.DECODE_FAIL
+    )
   }
 
   /*
@@ -291,7 +372,7 @@ async function transcode(file, canvas, onStage, options) {
     drawOriented(canvas, img, l0w, l0h, orientation, rotate)
     const l0Path = await toTempFile(canvas, l0w, l0h, quality)
     const l0Pre = await exif.statSize(l0Path)
-    if (!l0Pre) throw fail('EXIF_INVALID', 'l0 empty')
+    if (!l0Pre) throw fail('EXIF_INVALID', 'l0 empty', EXIF_STAGE.L0_EMPTY)
 
     // A06：对方向归一后的 L0 算 64bit dHash；随后 canvas 会被 passCompose 重绘。
     const l0Img = await loadImage(canvas, l0Path)
@@ -399,5 +480,7 @@ async function transcode(file, canvas, onStage, options) {
 }
 
 module.exports = {
-  transcode
+  transcode,
+  /** 供离线单测直接锁定 iOS 各种临时路径前缀的本地化行为 */
+  localizePath
 }
