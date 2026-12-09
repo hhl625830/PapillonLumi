@@ -67,6 +67,7 @@
             </view>
           </view>
 
+          <text wx:if="{{reply.selectedMeta}}" class="result-meta">{{reply.selectedMeta}}</text>
           <text class="result-count">{{reply.countText}}</text>
 
           <view

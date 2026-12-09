@@ -107,6 +107,20 @@
     <text class="group-hint">点相框名字可以改叫法（例如「客厅」「爸妈家」）。转赠或解除后该相框回到未配对状态，照片仍留在当前家庭。</text>
 
     <!--
+      V1.6 地点索引：默认开启，只把 EXIF GPS 换成城市/区县文本，不存坐标。
+      关闭时二次确认并清空已记录地名；照片不删、上传不受影响。
+    -->
+    <view class="group">
+      <view class="row row-last">
+        <text class="row-label">地点索引</text>
+        <view class="row-tail">
+          <switch checked="{{placeIndexEnabled}}" bindchange="onPlaceToggle" color="#1C1C1E" />
+        </view>
+      </view>
+    </view>
+    <text class="group-hint">开启后，照片会按拍摄城市/区县归类，方便说「找在杭州的照片」。只记录地名，不记录经纬度，也没有地图。</text>
+
+    <!--
       照片维护（V1.4 §3.5）：重复照片确认的唯一归口。
       原先挂在相册页 banner 上，进页就可能打一次候选择请求、还占首屏黄金位；
       gallery 页删除后搬到这里。设计稿另有一行「已释放空间（只读）」，

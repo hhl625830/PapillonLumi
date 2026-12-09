@@ -49,7 +49,7 @@
         <view class="item-main">
           <text class="item-name">{{item.name}}</text>
           <text wx:if="{{item.status === 'failed'}}" class="item-sub item-error">{{item.errorText}}</text>
-          <text wx:else class="item-sub">{{item.sizeText}}{{item.derivedText ? ' · ' + item.derivedText : ''}}</text>
+          <text wx:else class="item-sub">{{item.sizeText}}{{item.metaText ? ' · ' + item.metaText : ''}}{{item.derivedText ? ' · ' + item.derivedText : ''}}</text>
           <!-- 与行状态**并列**的另一件事：这张有没有上相框（不抢同一位置） -->
           <text wx:if="{{item.pushState === 'shown'}}" class="item-push item-push-on">✓ 在相框上</text>
           <text wx:elif="{{item.pushState === 'pending'}}" class="item-push">⏳ 待显示</text>

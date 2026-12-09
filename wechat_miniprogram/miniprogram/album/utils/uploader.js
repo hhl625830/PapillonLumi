@@ -121,6 +121,14 @@ function ticketBody(item) {
    */
   if (item.mediaType) body.media_type = item.mediaType
   if (item.perceptualHash) body.perceptual_hash = item.perceptualHash
+  // V1.6：只传粗地名文本，绝不传坐标；没有就整个键不加
+  if (item.placeName || item.placeCity || item.placeDistrict) {
+    body.place = {
+      name: item.placeName || '',
+      city: item.placeCity || '',
+      district: item.placeDistrict || ''
+    }
+  }
   return body
 }
 

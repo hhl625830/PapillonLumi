@@ -1,14 +1,16 @@
 /**
  * exif.js — 轻量 EXIF 读取（只读三项，不做全量解析）
  *
- * 目的只有三个：
+ * 目的只有四个：
  *   1. 取 `captured_at`（Exif IFD 的 0x9003 DateTimeOriginal，缺失时退回 IFD0 的 0x0132）
  *      —— 上传 ticket 契约里有这个字段，缺了 chat 的「按时间找照片」就没有数据基础
  *   2. 判断原图是否带 GPS IFD（0x8825），用于日志留痕：剥离前有没有、剥离后是否归零
- *   3. 校验产物是否干净：canvas 重编码后 L0 不应再出现任何 APP1/Exif 段
+ *   3. **V1.6**：读取 GPS IFD 的经纬度（0x0002 / 0x0004），只用于一次逆地理换粗地名；
+ *      坐标不写回文件、不写 ticket，L0 仍由 canvas 重编码 + stripApp1 彻底剥离
+ *   4. 校验产物是否干净：canvas 重编码后 L0 不应再出现任何 APP1/Exif 段
  *
  * 刻意不做的事：
- *   - 不解析 GPS 具体内容（不需要知道坐标，只需要知道「有没有被剥掉」）
+ *   - 不解析 GPS 海拔、速度、时间戳、方向；只取 lat/lng 两对 rational
  *   - 不解析完整 EXIF（含缩略图，可能上百 KB）。只读文件头 128KB
  *   - 不依赖 EXIF Orientation 做方向归一 —— 用 wx.getImageInfo 的 orientation 更可靠
  *
@@ -141,6 +143,35 @@ function readIfd(dv, u8, tiffStart, ifdOffset, le) {
   return out
 }
 
+/**
+ * 读 GPS 的 3 个 RATIONAL（度/分/秒）。
+ * 每个 RATIONAL = 8 字节（numerator u32 + denominator u32），3 个共 24 字节。
+ * 分母为 0、偏移越界、count != 3 一律返回 null —— 坏 EXIF 不阻断上传。
+ */
+function readRational3(u8, dv, tiffStart, entry, le) {
+  if (!entry || entry.type !== 5 || entry.count !== 3) return null
+  const start = tiffStart + entry.value
+  if (start < 0 || start + 24 > u8.length) return null
+  const out = []
+  for (let i = 0; i < 3; i++) {
+    const off = start + i * 8
+    const num = readU32(dv, off, le)
+    const den = readU32(dv, off + 4, le)
+    if (!den) return null
+    out.push(num / den)
+  }
+  return out
+}
+
+/** 度分秒 → 十进制度；非法值返回 null */
+function dmsToDegrees(parts) {
+  if (!parts || parts.length !== 3) return null
+  const [d, m, s] = parts
+  if (![d, m, s].every((v) => Number.isFinite(v))) return null
+  if (d < 0 || m < 0 || m >= 60 || s < 0 || s >= 60) return null
+  return d + m / 60 + s / 3600
+}
+
 /** 按 ASCII 读取条目值；count ≤ 4 时值内联在条目里，否则 value 是偏移 */
 function readAscii(u8, tiffStart, entry) {
   const size = entry.count
@@ -179,13 +210,16 @@ function exifTimeToIso(raw) {
 
 /**
  * 解析一段 JPEG 字节。
- * @returns {{ isJpeg:boolean, hasExif:boolean, hasGps:boolean, orientation:number|null, capturedAt:string|null }}
+ * @returns {{ isJpeg:boolean, hasExif:boolean, hasGps:boolean,
+ *             gps:{lat:number,lng:number}|null,
+ *             orientation:number|null, capturedAt:string|null }}
  */
 function parse(buffer) {
   const out = {
     isJpeg: false,
     hasExif: false,
     hasGps: false,
+    gps: null,
     orientation: null,
     capturedAt: null
   }
@@ -248,13 +282,16 @@ function parse(buffer) {
     // ---- 3. IFD0 ----
     const ifd0 = readIfd(dv, u8, tiffStart, readU32(dv, tiffStart + 4, le), le)
     let exifIfdOffset = 0
+    let gpsIfdOffset = 0
     let dateTime = null
 
     for (let i = 0; i < ifd0.length; i++) {
       const e = ifd0[i]
-      if (e.tag === 0x8825) out.hasGps = true            // GPSInfoIFDPointer
-      else if (e.tag === 0x0112) out.orientation = e.value // Orientation (SHORT 内联)
-      else if (e.tag === 0x8769) exifIfdOffset = e.value   // ExifIFDPointer
+      if (e.tag === 0x8825) {
+        out.hasGps = true
+        gpsIfdOffset = e.value
+      } else if (e.tag === 0x0112) out.orientation = e.value // Orientation (SHORT 内联)
+      else if (e.tag === 0x8769) exifIfdOffset = e.value     // ExifIFDPointer
       else if (e.tag === 0x0132) dateTime = readAscii(u8, tiffStart, e)
     }
 
@@ -266,6 +303,30 @@ function parse(buffer) {
         if (ifdExif[i].tag === 0x9003) {
           dateOriginal = readAscii(u8, tiffStart, ifdExif[i])
           break
+        }
+      }
+    }
+
+    // ---- 5. GPS IFD：只取 lat/lng 两对 rational，不读海拔/速度/时间 ----
+    if (gpsIfdOffset) {
+      const ifdGps = readIfd(dv, u8, tiffStart, gpsIfdOffset, le)
+      let latRef = ''
+      let lngRef = ''
+      let latParts = null
+      let lngParts = null
+      for (let i = 0; i < ifdGps.length; i++) {
+        const e = ifdGps[i]
+        if (e.tag === 0x0001) latRef = readAscii(u8, tiffStart, e) || ''
+        else if (e.tag === 0x0002) latParts = readRational3(u8, dv, tiffStart, e, le)
+        else if (e.tag === 0x0003) lngRef = readAscii(u8, tiffStart, e) || ''
+        else if (e.tag === 0x0004) lngParts = readRational3(u8, dv, tiffStart, e, le)
+      }
+      const lat = dmsToDegrees(latParts)
+      const lng = dmsToDegrees(lngParts)
+      if (lat !== null && lng !== null && lat <= 90 && lng <= 180) {
+        out.gps = {
+          lat: /^s/i.test(latRef) ? -lat : lat,
+          lng: /^w/i.test(lngRef) ? -lng : lng
         }
       }
     }
@@ -359,6 +420,7 @@ async function readExif(filePath) {
     isJpeg: false,
     hasExif: false,
     hasGps: false,
+    gps: null,
     orientation: null,
     capturedAt: null
   }

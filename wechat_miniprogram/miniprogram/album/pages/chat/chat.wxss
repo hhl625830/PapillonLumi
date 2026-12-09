@@ -190,9 +190,18 @@
   font-weight: 500;
 }
 
+.result-meta {
+  display: block;
+  margin-top: 12rpx;
+  font-size: var(--font-caption);
+  line-height: var(--lh-footnote);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 .result-count {
   display: block;
-  margin-top: 8rpx;
+  margin-top: 4rpx;
   font-size: var(--font-caption);
   line-height: var(--lh-footnote);
   color: var(--text-secondary);

@@ -426,6 +426,10 @@ const API = {
   assetDelete: (id) => `/v1/assets/${id}`,
   uploadTickets: '/v1/uploads/tickets',
   assetConfirm: (id) => `/v1/assets/${id}/confirm`,
+  /** V1.6：EXIF GPS → 城市/区县粗地名；坐标只进本次请求，不落库 */
+  geoReverse: '/v1/geo/reverse',
+  /** V1.6：关闭地点索引时清空本户粗地名 */
+  geoPlaces: '/v1/geo/places',
   dialogQuery: '/v1/dialog/query',
   /**
    * 下发「当前展示哪张」（小程序 → 云）。202 受理，命令落 pending_command，

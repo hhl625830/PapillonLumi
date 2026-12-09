@@ -22,6 +22,7 @@ const { planDuplicateRemoval } = require('../../utils/duplicate')
 const store = require('../../utils/store')
 const privacy = require('../../utils/privacy')
 const command = require('../../utils/command')
+const place = require('../../utils/place')
 
 /** 与后端 `NAME_MAX` 同一个数。名字是给家人看的，不是标识符，16 字足够 */
 const NAME_MAX = 16
@@ -49,7 +50,9 @@ Page({
     online: false,
     fw: '—',
     cacheText: '—',
-    version: versionText()
+    version: versionText(),
+    /** V1.6：地点索引开关；默认开，关闭后清空已落库粗地名 */
+    placeIndexEnabled: true
   },
 
   /** 解绑是网络写操作，防连点（第二次一定会 404，用户会看到莫名报错） */
@@ -62,7 +65,32 @@ Page({
   _dupBusy: false,
 
   onLoad() {
+    this.setData({ placeIndexEnabled: place.isEnabled() })
     this.load()
+  },
+
+  /** 地点索引开关：关闭前二次确认，避免用户误以为会删照片 */
+  onPlaceToggle(e) {
+    const on = !!(e && e.detail && e.detail.value)
+    if (on) {
+      place.setEnabled(true)
+      this.setData({ placeIndexEnabled: true })
+      return
+    }
+    wx.showModal({
+      title: '关闭地点索引',
+      content: '关闭后，新照片不再记录城市/区县，已记录的地点会被清空。照片本身不会删除。',
+      confirmText: '关闭并清空',
+      cancelText: '取消',
+      success: (res) => {
+        if (!res.confirm) {
+          this.setData({ placeIndexEnabled: true })
+          return
+        }
+        this.setData({ placeIndexEnabled: false })
+        place.setEnabled(false).catch(() => {})
+      }
+    })
   },
 
   onUnload() {

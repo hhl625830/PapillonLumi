@@ -552,6 +552,8 @@ async function transcode(file, canvas, onStage, options) {
     mediaType: 'image/jpeg',
     perceptualHash,
     capturedAt: meta.capturedAt,
+    /** V1.6：EXIF 经纬度；只在内存里交给一次逆地理，不写回文件、不进产物 */
+    gps: meta.gps || null,
     /** 原图是否带 GPS：仅用于留痕，产物已剥离 */
     sourceHadGps: meta.hasGps,
     sourceHadExif: meta.hasExif,

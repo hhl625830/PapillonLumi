@@ -192,6 +192,10 @@ function fromTicket(item, key, ticket, etags, base) {
     sha: item.contentSha256 || '',
     name: item.name || '',
     capturedAt: item.capturedAt || '',
+    /* V1.6：续传也要保留粗地名，否则重进页面后 ticket 少一个字段 */
+    placeName: item.placeName || '',
+    placeCity: item.placeCity || '',
+    placeDistrict: item.placeDistrict || '',
     originSize: item.size || 0,
     createdAt: (base && base.createdAt) || now(),
     // 0 表示票面没给有效期，按「不可续传」处理，不许当成永久有效
@@ -227,6 +231,17 @@ function layerBytesOf(record, etags) {
     if (!etags || !etags[name]) return sum
     return sum + ((record.bytes && record.bytes[name]) || 0)
   }, 0)
+}
+
+/** 「2024年5月 · 杭州市」；缺一省一，都缺为空串 */
+function metaTextOf(record) {
+  const parts = []
+  if (record && record.capturedAt) {
+    const d = new Date(record.capturedAt)
+    if (!isNaN(d.getTime())) parts.push(`${d.getFullYear()}年${d.getMonth() + 1}月`)
+  }
+  if (record && record.placeName) parts.push(record.placeName)
+  return parts.join(' · ')
 }
 
 function totalBytesOf(record) {
@@ -272,6 +287,10 @@ function toItem(record) {
     layers,
     contentSha256: record.sha || '',
     capturedAt: record.capturedAt || '',
+    placeName: record.placeName || '',
+    placeCity: record.placeCity || '',
+    placeDistrict: record.placeDistrict || '',
+    metaText: metaTextOf(record),
     /* 展示已完成层的字节，让「已传一半」在进入页面时即可见 */
     derivedText: total > 0 ? '三层 ' + formatBytes(total) : '',
     errorCode: '',

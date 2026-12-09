@@ -26,6 +26,7 @@ const privacy = require('../../utils/privacy')
 const { transcode } = require('../../utils/transcode')
 const uploader = require('../../utils/uploader')
 const resume = require('../../utils/resume')
+const place = require('../../utils/place')
 const store = require('../../utils/store')
 const command = require('../../utils/command')
 const { get } = require('../../utils/request')
@@ -193,6 +194,10 @@ Page({
       derivedText: '',
       contentSha256: '',
       capturedAt: '',
+      placeName: '',
+      placeCity: '',
+      placeDistrict: '',
+      metaText: '',
       pushState: ''
     }
   },
@@ -283,6 +288,10 @@ Page({
       derivedText: '',
       contentSha256: '',
       capturedAt: '',
+      placeName: '',
+      placeCity: '',
+      placeDistrict: '',
+      metaText: '',
       /* 与行状态**并列**的另一件事：这张有没有上相框（'' | 'pending' | 'shown'） */
       pushState: ''
     }
@@ -329,7 +338,7 @@ Page({
           canvas
         )
       )
-      .then((res) => {
+      .then(async (res) => {
         // buffer 留在实例字段，setData 的 layers 只带路径/尺寸/字节，避免大对象过桥
         const buffers = {}
         const viewLayers = {}
@@ -344,6 +353,8 @@ Page({
           }
         })
         this._layerBuffers[next.id] = buffers
+        // V1.6：只尝试一次逆地理；失败返回 null，照片照常上传
+        const geo = await place.reverse(res.gps)
         this.patchItem(next.id, {
           status: 'pending',
           layers: viewLayers,
@@ -351,6 +362,10 @@ Page({
           mediaType: res.mediaType,
           perceptualHash: res.perceptualHash,
           capturedAt: res.capturedAt || '',
+          placeName: geo ? geo.name : '',
+          placeCity: geo ? geo.city : '',
+          placeDistrict: geo ? geo.district : '',
+          metaText: place.formatMeta(res.capturedAt, geo && geo.name),
           derivedText: '三层 ' + formatBytes(res.totalBytes),
           exifFree: res.exifFree
         })

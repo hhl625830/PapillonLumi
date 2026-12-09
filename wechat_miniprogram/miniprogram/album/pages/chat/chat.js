@@ -41,15 +41,28 @@ const BTN_TEXT = {
  * 给结果补上按钮与计数文案。
  * 只在「当前选中的就是被下发的那张」时才显示下发态 —— 换选一张必须是可点的新命令。
  */
+function metaOf(item) {
+  if (!item) return ''
+  const parts = []
+  if (item.capture_time) {
+    const d = new Date(item.capture_time)
+    if (!isNaN(d.getTime())) parts.push(`${d.getFullYear()}年${d.getMonth() + 1}月`)
+  }
+  if (item.place_name) parts.push(String(item.place_name).trim())
+  return parts.filter(Boolean).join(' · ')
+}
+
 function decorate(reply) {
   const items = reply.items || []
   const selected = reply.selected || ''
   const count = items.length
+  const selectedItem = items.find((it) => it.asset_id === selected) || null
   const state =
     reply.pushedAssetId && reply.pushedAssetId === selected ? reply.pushState || 'pending' : 'idle'
 
   return Object.assign({}, reply, {
     countText: count > 1 ? '共 ' + count + ' 张 · 点一下换一张' : '共 ' + count + ' 张',
+    selectedMeta: metaOf(selectedItem),
     btnText: BTN_TEXT[state] || BTN_TEXT.idle,
     /* 只有空闲与「没发出去」可点，其余四态都没有可做的事 */
     btnDisabled: state !== 'idle' && state !== 'timeout'
