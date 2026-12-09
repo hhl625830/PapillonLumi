@@ -447,6 +447,36 @@ Page({
   },
 
   /**
+   * 底栏「重试 N 张」：先把失败项复位，再走既有转码/上传队列。
+   * 以前底栏和行内「重试」文案一样，却直接调 startUpload()——它只认 pending，
+   * 失败项仍是 failed，于是按钮看起来能点却什么都不做。这里与 retryItem 同一口径。
+   */
+  retryAll() {
+    const failed = this.data.items.filter((it) => it.status === 'failed' && it.retryable)
+    if (failed.length === 0) return
+
+    this._autoDisplayTried = false
+    this._quietDisplay = false
+
+    const items = this.data.items.map((it) =>
+      it.status === 'failed' && it.retryable
+        ? Object.assign({}, it, {
+            status: it.layers ? 'pending' : 'transcoding',
+            progress: it.layers ? (it.progress || 0) : 0,
+            errorCode: '',
+            errorStage: '',
+            errorText: ''
+          })
+        : it
+    )
+    this.setData({ items }, () => {
+      this.refreshButton()
+      if (items.some((it) => it.status === 'transcoding')) this.runTranscode()
+      else this.startUpload()
+    })
+  },
+
+  /**
    * 起一批上传。
    * 并发单位是照片（≤3），一张内部三层串行：
    * 平台侧在途 PUT 峰值就是 3，既不触发域名并发限制，也让进度逐张推进。
@@ -802,7 +832,7 @@ Page({
     } else if (retryableFailed > 0 && active === 0) {
       btnText = '重试 ' + retryableFailed + ' 张'
       btnDisabled = false
-      btnMode = 'upload'
+      btnMode = 'retry'
     } else if (active > 0) {
       btnText = '上传 ' + active + ' 张'
       btnDisabled = false
@@ -829,6 +859,7 @@ Page({
 
   onMainTap() {
     if (this.data.btnDisabled) return
-    if (this.data.btnMode === 'upload') this.startUpload()
+    if (this.data.btnMode === 'retry') this.retryAll()
+    else if (this.data.btnMode === 'upload') this.startUpload()
   }
 })
