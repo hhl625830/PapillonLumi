@@ -17,7 +17,7 @@
  *   一张照片内部三层串行，最多 3 张同时传 → 在途 PUT ≤ 3（LIMITS.CONCURRENT_UPLOAD）。
  *   这样进度是逐张推进的，不会出现「6 个进度条同时卡在 20%」。
  */
-const { API } = require('./constants')
+const { API, ENV } = require('./constants')
 const { callContainer } = require('./cloud-call')
 const request = require('./request')
 const exif = require('./exif')
@@ -151,7 +151,13 @@ function remainingMs(ticket) {
  *   · wx.request 仍是 120s，abort() 只登记这条路。
  */
 function putLayer(url, buf, headers, token, put) {
-  const viaContainer = !!(put && put.container_path)
+  /*
+   * 只有正式版才走 callContainer。开发版连的是局域网后端，container_path 虽然由票面
+   * 下发，但它指向云托管环境的 host；在开发版用它，PUT 会绕过本机后端去云上（或直接
+   * 因 Cloud API 未开而失败），表现为「ticket 都 201、一张图都没落盘」。
+   * 开发版必须用票面 url + wx.request，才是本机 8000 这条链路。
+   */
+  const viaContainer = ENV === 'prod' && !!(put && put.container_path)
   const forwarded = Object.assign({}, headers || {}, (put && put.headers) || {})
   /*
    * callContainer 的 header 默认 content-type: application/json，会把 ArrayBuffer 序列化成

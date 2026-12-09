@@ -1,8 +1,9 @@
 /**
  * uploader-cloudrun.test.js — 上传层的容器通道接缝（离线桩）
  *
- * 锁死：有 container_path 时走 callContainer、ArrayBuffer 原样传、Content-Type 显式且正确、
- * ETag 从 body 兜底、403 仍归 EXPIRED；没有 container_path 时 wx.request 原样回落。
+ * 锁死：正式版（release）有 container_path 时走 callContainer、ArrayBuffer 原样传、
+ * Content-Type 显式且正确、ETag 从 body 兜底、403 仍归 EXPIRED；没有 container_path 时
+ * wx.request 原样回落。开发版必须忽略 container_path（见 uploader-dev-local.test.js）。
  */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
@@ -13,7 +14,7 @@ let cloudResult = { statusCode: 200, header: {}, data: { etag: '"body-etag"' } }
 let requestResult = { statusCode: 200, header: { ETag: '"header-etag"' }, data: {} }
 
 global.wx = {
-  getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop' } }),
+  getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release' } }),
   cloud: {
     callContainer: (opts) => {
       cloudCalls.push(opts)
