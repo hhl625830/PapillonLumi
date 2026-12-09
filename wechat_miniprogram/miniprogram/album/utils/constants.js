@@ -120,6 +120,14 @@ const DEV_LAN_CANDIDATES = ['http://192.168.1.10:8000']
 /** 探测超时。900ms 够局域网往返，又不至于让首屏白等 */
 const PROBE_MS = 900
 
+/**
+ * 整轮探测的硬上限。
+ * 真机上 wx.request 的 timeout 偶发不回调（fail 不来、success 也不来），
+ * 只靠 PROBE_MS 会让 s_probing 永久挂起：之后所有业务请求都排在它后面，
+ * 界面表现就是「上传中 0%」一直不动。到点一律按「这批地址没应答」收口。
+ */
+const PROBE_TOTAL_MS = 2500
+
 /** 本次冷启动已选定的地址；失败不缓存，下次进页面重试 */
 let s_resolved = ''
 let s_probing = null
@@ -241,6 +249,31 @@ function probeAll(list, probeFn) {
 }
 
 /**
+ * 带整轮硬上限的 probeAll。
+ * probeFn 永不给结果时，到点返回「全部没应答」，让 resolveApiBase 清掉 s_probing
+ * 并抛出可重试错误，而不是让后续请求永久排队。
+ */
+function probeAllWithDeadline(list, probeFn, totalMs = PROBE_TOTAL_MS) {
+  const rows = list || []
+  return new Promise((resolve) => {
+    let settled = false
+    let timer = null
+    const finish = (results) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      resolve(results)
+    }
+    timer = setTimeout(() => {
+      finish(rows.map((base) => ({ base, code: 0, reachable: false, healthy: false })))
+    }, Math.max(1, totalMs))
+    probeAll(rows, probeFn).then(finish, () => {
+      finish(rows.map((base) => ({ base, code: 0, reachable: false, healthy: false })))
+    })
+  })
+}
+
+/**
  * 从探测结果里挑一个可用地址（纯函数）。没有 healthy 的返回 ''。
  *
  * **只认 healthy**：非 healthy 的地址一律不当候选。理由是「有响应」远不等于
@@ -329,7 +362,7 @@ function resolveApiBase() {
   const override = normalizeBase(readOverride())
   const list = buildCandidateList(override, readExtraCandidates(), DEV_LAN_CANDIDATES, API_BASE.dev)
 
-  s_probing = probeAll(list).then(
+  s_probing = probeAllWithDeadline(list).then(
     (results) => {
       s_probing = null
       const hit = pickResolvedBase(results)
@@ -570,6 +603,7 @@ module.exports = {
   buildCandidateList,
   pickResolvedBase,
   probeAll,
+  probeAllWithDeadline,
   makeUnreachableError,
   makeUnhealthyError,
   normalizeBase,
