@@ -196,6 +196,7 @@ function fromTicket(item, key, ticket, etags, base) {
     placeName: item.placeName || '',
     placeCity: item.placeCity || '',
     placeDistrict: item.placeDistrict || '',
+    placeSource: item.placeSource || '',
     originSize: item.size || 0,
     createdAt: (base && base.createdAt) || now(),
     // 0 表示票面没给有效期，按「不可续传」处理，不许当成永久有效
@@ -290,6 +291,7 @@ function toItem(record) {
     placeName: record.placeName || '',
     placeCity: record.placeCity || '',
     placeDistrict: record.placeDistrict || '',
+    placeSource: record.placeSource || '',
     metaText: metaTextOf(record),
     /* 展示已完成层的字节，让「已传一半」在进入页面时即可见 */
     derivedText: total > 0 ? '三层 ' + formatBytes(total) : '',

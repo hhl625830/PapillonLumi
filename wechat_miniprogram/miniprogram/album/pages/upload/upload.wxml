@@ -8,6 +8,34 @@
   </view>
 
   <!--
+    V1.6 iOS 兜底：整批都没有 EXIF 时，给一次可跳过的批量补录。
+    只补当前批次，不拦上传；不填也能继续。
+  -->
+  <view wx:if="{{metaPrompt.visible}}" class="card meta-card">
+    <text class="meta-title">这批照片没有拍摄信息</text>
+    <text class="meta-sub">iPhone 微信会清掉照片的时间和地点。补一次，整批都能按时间/地点找；不补也能传。</text>
+    <view class="meta-row">
+      <text class="meta-label">拍摄时间</text>
+      <picker mode="date" value="{{metaPrompt.date}}" bindchange="onMetaDateChange">
+        <text class="meta-value">{{metaPrompt.date || '选择日期'}}</text>
+      </picker>
+    </view>
+    <view class="meta-row">
+      <text class="meta-label">拍摄城市</text>
+      <input
+        class="meta-input"
+        value="{{metaPrompt.city}}"
+        placeholder="如 杭州（可留空）"
+        bindinput="onMetaCityInput"
+      />
+    </view>
+    <view class="meta-actions">
+      <view class="meta-skip" bindtap="skipMetaPrompt">不用了</view>
+      <view class="btn-primary meta-apply" bindtap="applyMetaPrompt">应用到这批</view>
+    </view>
+  </view>
+
+  <!--
     空态引导卡：**只在没有照片时**出现（D10）。
     列表态下这块 176 高的大卡已删除 —— 一次只能选 9 张，第二批起用户不必再滚回顶部，
     再选图的入口是底栏常驻的「＋」。

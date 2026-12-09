@@ -63,7 +63,12 @@ Page({
      * kind: pending | shown | offline | timeout | unbound | network | partial
      * 它是「已存好之后到底上没上屏」的唯一载体 —— toast 只有 2s，不能当唯一载体（P12）。
      */
-    statusBar: { visible: false, kind: '', text: '', link: false, retry: false }
+    statusBar: { visible: false, kind: '', text: '', link: false, retry: false },
+    /**
+     * V1.6 iOS 兜底：整批都没有 EXIF 时，给一次可跳过的批量补录。
+     * 只在当前批次内生效，不阻塞上传。
+     */
+    metaPrompt: { visible: false, date: '', city: '' }
   },
 
   onLoad() {
@@ -197,6 +202,7 @@ Page({
       placeName: '',
       placeCity: '',
       placeDistrict: '',
+      placeSource: '',
       metaText: '',
       pushState: ''
     }
@@ -227,6 +233,8 @@ Page({
         const added = res.tempFiles.map((f) => this.buildItem(f))
         // 这一批的第一张：上传完成后优先推它，符合「我刚选的就该先看到」
         this._batchHeadId = added.length ? added[0].id : null
+        this._batchIds = added.map((it) => it.id)
+        this._metaPromptShown = false
         // 新一轮上传，允许再次自动上屏
         this._autoDisplayTried = false
         /* 新一批照片意味着上一次的「已存好 · …」结论不再代表当前状态，先撤掉；
@@ -291,6 +299,7 @@ Page({
       placeName: '',
       placeCity: '',
       placeDistrict: '',
+      placeSource: '',
       metaText: '',
       /* 与行状态**并列**的另一件事：这张有没有上相框（'' | 'pending' | 'shown'） */
       pushState: ''
@@ -327,6 +336,7 @@ Page({
     const next = this.data.items.find((it) => it.status === 'transcoding')
     if (!next) {
       this.refreshButton()
+      this.maybePromptMeta()
       return
     }
 
@@ -365,6 +375,7 @@ Page({
           placeName: geo ? geo.name : '',
           placeCity: geo ? geo.city : '',
           placeDistrict: geo ? geo.district : '',
+          placeSource: geo ? 'exif' : '',
           metaText: place.formatMeta(res.capturedAt, geo && geo.name),
           derivedText: '三层 ' + formatBytes(res.totalBytes),
           exifFree: res.exifFree
@@ -800,6 +811,74 @@ Page({
   /** 状态条上的「连接相框」文字链：绑定页只能由用户点击进入（H-R3） */
   goBind() {
     wx.navigateTo({ url: '/album/pages/bind/bind' })
+  },
+
+  /**
+   * 整批都没有 EXIF（iPhone 微信会清掉拍摄时间与 GPS）时，给一次可跳过的批量补录。
+   * 只补当前批次、只在用户点「应用」时写；不点不拦上传。
+   */
+  maybePromptMeta() {
+    if (this._metaPromptShown || !this._batchIds || this._batchIds.length === 0) return
+    const batch = this.data.items.filter((it) => this._batchIds.indexOf(it.id) >= 0)
+    const missing = batch.filter(
+      (it) => it.status === 'pending' && it.layers && !it.capturedAt && !it.placeName
+    )
+    if (missing.length === 0) return
+    this._metaPromptShown = true
+    this._metaMissingIds = missing.map((it) => it.id)
+    const d = new Date()
+    const pad = (n) => (n < 10 ? '0' + n : String(n))
+    this.setData({
+      metaPrompt: {
+        visible: true,
+        date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+        city: ''
+      }
+    })
+  },
+
+  onMetaDateChange(e) {
+    this.setData({ 'metaPrompt.date': (e && e.detail && e.detail.value) || '' })
+  },
+
+  onMetaCityInput(e) {
+    this.setData({ 'metaPrompt.city': (e && e.detail && e.detail.value) || '' })
+  },
+
+  skipMetaPrompt() {
+    this._metaMissingIds = []
+    this.setData({ metaPrompt: { visible: false, date: '', city: '' } })
+  },
+
+  applyMetaPrompt() {
+    const ids = this._metaMissingIds || []
+    if (!ids.length) return this.skipMetaPrompt()
+    const dateStr = String(this.data.metaPrompt.date || '').trim()
+    const city = String(this.data.metaPrompt.city || '').trim()
+    let iso = ''
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr)
+    if (m) {
+      // 取当天中午，避免 UTC 边界把「5月1日」显示成 4月30日
+      const dt = new Date(+m[1], +m[2] - 1, +m[3], 12, 0, 0, 0)
+      if (!isNaN(dt.getTime())) iso = dt.toISOString()
+    }
+    const items = this.data.items.map((it) => {
+      if (ids.indexOf(it.id) < 0) return it
+      const capturedAt = iso || it.capturedAt
+      const placeName = city || it.placeName
+      return Object.assign({}, it, {
+        capturedAt,
+        placeName,
+        placeCity: city || it.placeCity,
+        placeDistrict: city ? '' : it.placeDistrict,
+        placeSource: city ? 'manual' : it.placeSource,
+        metaText: place.formatMeta(capturedAt, placeName)
+      })
+    })
+    this._metaMissingIds = []
+    this.setData({ items, metaPrompt: { visible: false, date: '', city: '' } }, () =>
+      this.refreshButton()
+    )
   },
 
   refreshButton() {

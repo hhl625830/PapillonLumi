@@ -126,7 +126,9 @@ function ticketBody(item) {
     body.place = {
       name: item.placeName || '',
       city: item.placeCity || '',
-      district: item.placeDistrict || ''
+      district: item.placeDistrict || '',
+      // iOS 微信会清 EXIF，用户批量补录的必须显式标 manual，不能冒充自动逆地理
+      source: item.placeSource === 'manual' ? 'manual' : 'exif'
     }
   }
   return body
