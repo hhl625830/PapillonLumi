@@ -27,6 +27,13 @@ const {
   chunkWifiCredentials
 } = require('../../utils/wifi-cred')
 const {
+  MAGIC: FRAG_MAGIC,
+  ACK: FRAG_ACK,
+  makeV2Chunks,
+  bodyFromV1Payload,
+  parseAck
+} = require('./ble-fragment')
+const {
   ALBUM_SVC_UUID,
   ALBUM_INFO_UUID,
   ALBUM_CRED_UUID,
@@ -47,6 +54,10 @@ const CONNECT_TIMEOUT_MS = 12000
 /** 读 INFO 的等待窗口 */
 const INFO_WAIT_MS = 3000
 /** 分片间隔：iOS 微信连续无间隔写多片会 10008，与 nest-provision WRITE_CHUNK_GAP_MS 同值 */
+/** v2 每片等 ACK 的上限。BLE notify 通常百毫秒级，700ms 足够区分「丢了」和「老固件不回」。 */
+const ACK_TIMEOUT_MS = 700
+/** 同一片最多重传次数（不含首片那次「是不是老固件」的探测重试）。 */
+const ACK_RETRY_MAX = 3
 const WRITE_CHUNK_GAP_MS = 50
 
 /** 把 wx 回调式 API 包成 Promise；失败统一过 normalize() */
@@ -168,6 +179,8 @@ function createSession() {
   let statusCb = null
   /** @type {Function|null} 断链回调 */
   let lostCb = null
+  /** @type {{handler:Function, pending:Map}|null} v2 分片的 STATUS ACK 会话 */
+  let ackSession = null
   /**
    * 扫描诊断计数。必须区分三件事，因为它们在界面上都表现为「空列表」，
    * 但排查方向相反：
@@ -220,6 +233,7 @@ function createSession() {
       'res.deviceId=', res && res.deviceId, 'timestamp=', Date.now())
     // 内部清连接状态：否则页面以为「还连着」，后续写特征全部报 10006
     if (connectedId && (!res || res.deviceId === connectedId)) {
+      closeAckSession()
       connectedId = ''
       discoveredSvcId = ''
       discoveredChr = {}
@@ -421,6 +435,59 @@ function createSession() {
   }
 
   /**
+   * v2 分片 ACK 会话。挂一个独立的 value-change 监听，不复用页面的 STATUS 订阅：
+   * 页面可能在写凭据之后才订阅（写前订阅会多一次 CCCD 操作），而 ACK 必须在写之前就位。
+   * 两条监听互不干扰 —— 微信允许同一特征注册多个 handler，ACK 帧由首字节 0xA5 区分。
+   */
+  function ensureAckSession() {
+    if (ackSession) return ackSession
+    const pending = new Map()
+    const handler = (res) => {
+      if (!res || normalizeUuid(res.characteristicId) !== normalizeUuid(ALBUM_STATUS_UUID)) return
+      if (res.deviceId !== connectedId) return
+      const ack = parseAck(new Uint8Array(toBuffer(res.value)))
+      if (!ack) return
+      const waiter = pending.get(ack.seq)
+      if (!waiter) return
+      pending.delete(ack.seq)
+      clearTimeout(waiter.timer)
+      waiter.resolve(ack)
+    }
+    wx.onBLECharacteristicValueChange(handler)
+    ackSession = { handler, pending }
+    return ackSession
+  }
+
+  function closeAckSession() {
+    if (!ackSession) return
+    const session = ackSession
+    ackSession = null
+    wx.offBLECharacteristicValueChange(session.handler)
+    session.pending.forEach((waiter) => {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error('BLE 会话已结束'))
+    })
+    session.pending.clear()
+  }
+
+  /** 先挂 waiter 再写：ACK 可能赶在 writeBLECharacteristicValue 的 success 回调前到达。 */
+  function waitAck(seq) {
+    const session = ensureAckSession()
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, timer: null }
+      waiter.timer = setTimeout(() => {
+        if (session.pending.get(seq) !== waiter) return
+        session.pending.delete(seq)
+        const err = new Error('分片 ACK 超时 seq=' + seq)
+        err.isAckTimeout = true
+        err.seq = seq
+        reject(err)
+      }, ACK_TIMEOUT_MS)
+      session.pending.set(seq, waiter)
+    })
+  }
+
+  /**
    * 等某个特征的一次通知/读回；超时抛错，绝不 resolve undefined。
    *
    * 真机坑（2026-12-04，INFO len=0）：微信在 readBLECharacteristicValue 时会先推一个
@@ -547,6 +614,9 @@ function createSession() {
       if (res.deviceId !== connectedId) return
       const bytes = new Uint8Array(toBuffer(res.value))
       if (bytes.length < 2) return
+      // v2 分片 ACK 是 3 字节 [A5][seq][code]，由内部 ACK 会话消费；
+      // 漏给页面会被 onStatus 当未知 stage 刷警告，且可能误触失败分支。
+      if (bytes.length === 3 && bytes[0] === FRAG_MAGIC) return
       cb({ stage: bytes[0], code: bytes[1] })
     }
     statusCb = handler
@@ -632,6 +702,99 @@ function createSession() {
   }
 
   /**
+   * 降级路径：老固件的 v1 分片（首片带总长，后续裸数据），无序号无 ACK。
+   * 仍保留 50ms 片间隔和带响应写，避免 iOS 10008。
+   */
+  async function writeV1(cid, payload) {
+    const chunks = chunkWifiCredentials(payload)
+    console.info('[album-ble][diag] writeV1 chunks=', chunks.length)
+    for (let i = 0; i < chunks.length; i += 1) {
+      await writeOne(cid, chunks[i])
+      if (i < chunks.length - 1) await sleep(WRITE_CHUNK_GAP_MS)
+    }
+  }
+
+  /**
+   * 可靠下发：v2 序号分片 + 逐片 ACK + 重传；首片确认不了就整包降级 v1。
+   *
+   * 为什么降级而不是直接失败：老固件把 0xA5 当总长（>cap）会回 BAD_CRED，
+   * 但它不会回 3 字节 ACK。首片重试一次仍无 ACK 即可判定为老固件，
+   * 用 v1 重发整包（此时老固件的会话还未建立，可以正常接收）。
+   *
+   * @param characteristicUuid 逻辑 UUID（会在函数内 refresh 后取实际句柄）
+   * @param body               v2 body（SSID\0PSK 或 id\0secret，不含总长头）
+   * @param v1Payload          v1 payload（首字节总长 + body），降级时用
+   */
+  async function writeReliable(characteristicUuid, body, v1Payload) {
+    const chunks = makeV2Chunks(body)
+    if (!chunks) throw new Error('凭据长度超出设备限制')
+    await refreshCharacteristics()
+    const cid = charId(characteristicUuid)
+
+    try {
+      // STATUS 的 CCCD 必须先打开，否则设备 notify 的 ACK 到不了手机。
+      // 订阅失败不致命：接下来首片收不到 ACK，会按老固件降级 v1。
+      await call(wx.notifyBLECharacteristicValueChange, {
+        deviceId: connectedId,
+        serviceId: discoveredSvcId,
+        characteristicId: charId(ALBUM_STATUS_UUID),
+        state: true
+      })
+    } catch (err) {
+      console.warn('[album-ble][diag] STATUS 订阅失败，直接降级 v1', err && err.message)
+      return writeV1(cid, v1Payload)
+    }
+
+    ensureAckSession()
+    try {
+      let seq = 0
+      let retries = 0
+      while (seq < chunks.length) {
+        // 顺序硬约束：先挂 waiter，再写；ACK 常赶在 write 的 success 回调前到达。
+        const waiter = waitAck(seq)
+        waiter.catch(() => {}) // writeOne 抛错时避免 unhandled rejection
+        await writeOne(cid, chunks[seq])
+        let ack
+        try {
+          ack = await waiter
+        } catch (err) {
+          if (!err.isAckTimeout) throw err
+          if (seq === 0 && retries === 0) {
+            retries += 1
+            console.warn('[album-ble][diag] v2 首片 ACK 超时，重试一次以排除老固件')
+            continue
+          }
+          if (retries < ACK_RETRY_MAX) {
+            retries += 1
+            console.warn('[album-ble][diag] v2 片 ' + seq + ' ACK 超时，重传 n=' + retries)
+            continue
+          }
+          // 重传耗尽：整包降级 v1。固件收到非 A5 首片会丢弃半包 v2 会话重开，
+          // 所以不是只有「首片没回应」才能降级，中途 ACK 全丢也能救回来。
+          console.warn('[album-ble][diag] v2 第 ' + seq + ' 片 ACK 重传耗尽，降级 v1')
+          return writeV1(cid, v1Payload)
+        }
+        retries = 0
+        if (ack.code === FRAG_ACK.OK || ack.code === FRAG_ACK.DUP) {
+          seq += 1
+        } else if (ack.code === FRAG_ACK.OUT_OF_ORDER) {
+          // 中间片丢了：设备把期望序号带回，跳回去重发那一片
+          seq = ack.seq
+        } else if (ack.code === FRAG_ACK.BAD_TOTAL) {
+          console.warn('[album-ble][diag] 固件回 BAD_TOTAL，降级 v1')
+          return writeV1(cid, v1Payload)
+        } else {
+          throw new Error('相框返回未知的分片确认码 ' + ack.code)
+        }
+        if (seq < chunks.length) await sleep(WRITE_CHUNK_GAP_MS)
+      }
+      console.info('[album-ble][diag] writeReliable v2 done chunks=', chunks.length)
+    } finally {
+      closeAckSession()
+    }
+  }
+
+  /**
    * 下发 Wi-Fi：编码只走 wifi-cred.js 的 encodeWifiCredentials()。
    * 这里刻意不写任何 UTF-8 / [总长]SSID\0PASSWORD 的拼装 —— 第二份编码会和
    * 蝴蝶/Nest 分叉，症状是「配网看着成功、设备永远连不上」。
@@ -646,25 +809,16 @@ function createSession() {
     if (!payload) throw new Error('Wi‑Fi 名称或密码过长')
 
     /*
-     * 分片必须走 chunkWifiCredentials（首片 16 B = 1 total 头 + 15 B 内容，后续 15 B），
-     * 与蝴蝶/Nest 逐字节同源，**不能**用 writeChunks 的 20 B 自适应切分。
+     * v2 每片 3 字节头 + ≤15B body = ≤18B，仍远离 iOS 微信 20B 临界；
+     * 降级路径才用 wifi-cred.js 的 v1 分片（首片 16B = 1 total 头 + 15B，后续 15B），
+     * 与蝴蝶/Nest 逐字节同源。两条路都不走 writeChunks 的 20B 自适应切分。
      *
      * 真机根因（2026-12-05 三查）：iOS 微信在 setBLEMTU 失败后（该 API 仅 Android 支持，
      * iOS 必 fail），writeBLECharacteristicValue 带响应写的 value 上限是 20 B，且贴近
-     * 20 B 时会走 GATT Prepare Write 长包队列；连续 BLE 操作（读 INFO、订阅 notify、
-     * 重发现特征）之后 prepare queue 已满，微信译成 10008（GATT PREPARE Q FULL）。
-     * Nest 用固定 15 B 分片、永远远离 20 B 临界值，所以量产稳定。照抄其分片协议，
-     * 不再让「单片大小」随 MTU 协商结果漂移。
+     * 20 B 时会走 GATT Prepare Write 长包队列；连续 BLE 操作之后 prepare queue 已满，
+     * 微信译成 10008（GATT PREPARE Q FULL）。固定 15B 负载 + 逐片 ACK 是量产口径。
      */
-    const chunks = chunkWifiCredentials(payload)
-    await refreshCharacteristics()
-    const cid = charId(ALBUM_CRED_UUID)
-    console.info('[album-ble][diag] writeCredentials chunks=', chunks.length,
-      'sizes=', chunks.map((c) => c.byteLength).join(','))
-    for (let i = 0; i < chunks.length; i += 1) {
-      await writeOne(cid, chunks[i])
-      if (i < chunks.length - 1) await sleep(WRITE_CHUNK_GAP_MS)
-    }
+    await writeReliable(ALBUM_CRED_UUID, bodyFromV1Payload(payload), payload)
     console.info('[album-ble][diag] writeCredentials done')
   }
 
@@ -683,18 +837,15 @@ function createSession() {
     const sec = String(deviceSecret || '')
     if (!id || !sec) throw new Error('绑定凭据不完整')
     const body = id + '\0' + sec
-    const bytes = new Uint8Array(body.length + 1)
-    bytes[0] = body.length // 固件按 u8 读总长；id+sec < 96，不会溢出
-    for (let i = 0; i < body.length; i += 1) bytes[i + 1] = body.charCodeAt(i) & 0xff
-
-    const chunks = chunkWifiCredentials(bytes)
-    await refreshCharacteristics()
-    const cid = charId(ALBUM_BIND_UUID)
-    console.info('[album-ble][diag] writeBindCredentials chunks=', chunks.length)
-    for (let i = 0; i < chunks.length; i += 1) {
-      await writeOne(cid, chunks[i])
-      if (i < chunks.length - 1) await sleep(WRITE_CHUNK_GAP_MS)
+    const bodyBytes = new Uint8Array(body.length)
+    const v1Payload = new Uint8Array(body.length + 1)
+    v1Payload[0] = body.length // v1 首字节总长；id+sec < 96，不会溢出
+    for (let i = 0; i < body.length; i += 1) {
+      bodyBytes[i] = body.charCodeAt(i) & 0xff
+      v1Payload[i + 1] = bodyBytes[i]
     }
+
+    await writeReliable(ALBUM_BIND_UUID, bodyBytes, v1Payload)
     console.info('[album-ble][diag] writeBindCredentials done')
   }
 
@@ -720,6 +871,7 @@ function createSession() {
     }
     valueWaiters.forEach((handler) => wx.offBLECharacteristicValueChange(handler))
     valueWaiters.clear()
+    closeAckSession()
     if (connectedId) {
       await call(wx.closeBLEConnection, { deviceId: connectedId }).catch(() => {})
       connectedId = ''

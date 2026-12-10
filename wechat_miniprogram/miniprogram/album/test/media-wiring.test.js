@@ -162,7 +162,8 @@ test('home.onImgError：打出 asset_id 与 errMsg（唯一可观测出口）', 
   assert.match(text, /asset=asset-9/)
   assert.match(text, /err=load image failed/)
   /* src 一并打出来：真机 errMsg 里没有 URL，只有它才能和接口基址对上号 */
-  assert.match(text, /src=http:\/\/192\.168\.1\.10:8000/)
+  // 不断言具体 IP：开发机地址会变，测的是「src 原样打出来」这个可观测出口
+  assert.ok(text.indexOf('src=' + BASE + '/dev/storage') >= 0)
 })
 
 test('home.onImgLoad：只记录一次，作为「图片链路已通」的正向信号', () => {
