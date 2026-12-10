@@ -168,13 +168,17 @@ async function main() {
     assert.strictEqual(page.data.deviceName, '卧室新相框')
   })
 
-  await chk('SN 不命中 → 判为别人的相框，不可重试', async () => {
+  // 旧断言写的是 errorCanRetry===false，那是修复前的死路：用户在相框上解绑后
+  // 无法在本页重试，只能退出重进。实现早已改为 true（并给出长按 3s + 确认框的
+  // 具体手势），脚本没跟上，长期假失败。这里锁的是修复后的语义。
+  await chk('SN 不命中 → 判为别人的相框，但可在相框解绑后重试', async () => {
     getImpl = () => Promise.resolve({ devices: [OLD] })
     const page = makePage()
     await page.finishIfAlreadyMine({ sn: 'SN-NEW', paired: 1 })
     assert.strictEqual(page.data.scene, 'error')
-    assert.strictEqual(page.data.errorCanRetry, false)
-    assert(/别的账号/.test(page.data.errorText), '文案应指向「已绑别的账号」')
+    assert.strictEqual(page.data.errorCanRetry, true)
+    assert(/其他账号|别的账号/.test(page.data.errorText), '文案应指向「已绑在其他账号」')
+    assert(/解除绑定/.test(page.data.errorText), '文案要给可执行的手势')
   })
 
   await chk('相框没上报 SN → 可重试，且不套用「别的账号」误导用户', async () => {

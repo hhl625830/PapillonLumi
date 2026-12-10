@@ -115,7 +115,7 @@ function getApiBase() {
  *   3. 全表探不通时不再假装「网络中断」，抛 BACKEND_UNREACHABLE 并列出试过的每个地址，
  *      见 makeUnreachableError 与 home 页的提示。
  */
-const DEV_LAN_CANDIDATES = ['http://192.168.1.10:8000']
+const DEV_LAN_CANDIDATES = ['http://192.168.1.7:8000']
 
 /** 探测超时。900ms 够局域网往返，又不至于让首屏白等 */
 const PROBE_MS = 900
@@ -438,6 +438,11 @@ const API = {
   deviceDisplay: (deviceId) => `/v1/devices/${deviceId}/display`,
   /** 家庭会话发起，生成一次性 6 位码（TTL 600s）供相框输入（小程序出码 / 相框输码） */
   deviceClaimCode: '/v1/devices/claim-code',
+  /**
+   * 扫码绑定：小程序凭 BLE 读到的 sn + nonce 直接定归属，不依赖设备联网 claim。
+   * 与 claim-code 的本质区别：归属不再排在 Wi-Fi 之后，Wi-Fi 失败也能稍后补。
+   */
+  deviceBindByQr: '/v1/devices/bind-by-qr',
   /**
    * 解除绑定。服务端置 unbound_at 并清 secret_hash；
    * 相框下次拉 pending 得到 404，据此清掉本地准入窗口与缓存归属（设备侧自清理）。

@@ -11,8 +11,26 @@ const { parseFrameInfo } = require('../utils/ble-info')
 
 test('完整 JSON 走正常解析', () => {
   const info = parseFrameInfo('{"paired":0,"wifi":0,"sn":"SN-1C2904D0586C"}')
-  assert.deepEqual(info, { sn: 'SN-1C2904D0586C', paired: false, wifi: false })
+  assert.deepEqual(info, { sn: 'SN-1C2904D0586C', paired: false, wifi: false, nonce: '' })
   assert.equal(info.truncated, undefined)
+})
+
+test('扫码绑定：INFO 的 nonce 被解析且统一小写', () => {
+  const info = parseFrameInfo('{"paired":0,"wifi":0,"sn":"SN-1","n":"A1B2C3D4E5F60718"}')
+  assert.equal(info.nonce, 'a1b2c3d4e5f60718')
+})
+
+test('nonce 形状非法时留空串，走 6 位码降级而不是判 INFO 非法', () => {
+  for (const n of ['', 'abc', 'a1b2c3d4e5f6071z', 123, null]) {
+    const text = '{"paired":0,"wifi":0,"sn":"SN-1","n":"' + n + '"}'
+    assert.equal(parseFrameInfo(text).nonce, '', 'nonce=' + String(n))
+  }
+})
+
+test('截断 INFO 也能抠出 nonce（字段在尾部时按实际可读部分）', () => {
+  const info = parseFrameInfo('{"paired":0,"wifi":1,"sn":"SN-1","n":"a1b2c3d4e5f60718"}')
+  assert.equal(info.truncated, undefined)
+  assert.equal(info.nonce, 'a1b2c3d4e5f60718')
 })
 
 test('新固件 61B 内完整，sn 也在', () => {

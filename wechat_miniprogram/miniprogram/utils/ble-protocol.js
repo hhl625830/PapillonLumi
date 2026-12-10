@@ -89,6 +89,13 @@ const ALBUM_INFO_UUID = '9f7d0021-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const ALBUM_CRED_UUID = '9f7d0022-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const ALBUM_STATUS_UUID = '9f7d0023-3d5a-4f6b-9f8d-8b6f3a2c0001'
 const ALBUM_PAIR_UUID = '9f7d0024-3d5a-4f6b-9f8d-8b6f3a2c0001'
+// 绑定凭据写入（扫码绑定新路）：[总长]device_id\0device_secret，分片协议与 CRED 相同。
+// 与 PAIR(0024) 分开：混在一个特征里一旦拼错段，设备会拿 secret 当 SSID 写进 NVS。
+const ALBUM_BIND_UUID = '9f7d0025-3d5a-4f6b-9f8d-8b6f3a2c0001'
+
+// 与 INFO(0021) 分开：INFO 含 sn 后 45B，加 nonce 会到 67B 超过微信单帧，
+// nonce 在尾部被切 → 误判老固件降级 6 位码。16B 独立短特征单帧必达。
+const ALBUM_NONCE_UUID = '9f7d0026-3d5a-4f6b-9f8d-8b6f3a2c0001'
 
 // 固件 ATT_PREFERRED_MTU=64（为省内部 RAM 硬压下来的），不是蝴蝶/Nest 的 247。
 // 协商失败回退 ATT 默认 23 → 单片 20 B，传输层按当前 chunk 自适应。
@@ -434,9 +441,11 @@ module.exports = {
   ACK_STATUS_TEXT,
   ACK_UUID,
   ALBUM_CODE,
+  ALBUM_BIND_UUID,
   ALBUM_CRED_UUID,
   ALBUM_INFO_UUID,
   ALBUM_MTU,
+  ALBUM_NONCE_UUID,
   ALBUM_NAME_PREFIX,
   ALBUM_PAIR_UUID,
   ALBUM_SVC_UUID,

@@ -30,6 +30,8 @@ const {
   ALBUM_SVC_UUID,
   ALBUM_INFO_UUID,
   ALBUM_CRED_UUID,
+  ALBUM_BIND_UUID,
+  ALBUM_NONCE_UUID,
   ALBUM_STATUS_UUID,
   ALBUM_PAIR_UUID,
   ALBUM_MTU,
@@ -494,6 +496,42 @@ function createSession() {
     return waiter
   }
 
+  /**
+   * 读绑定 nonce（16B ASCII hex，独立特征 0026）。
+   * 老固件没有这个特征 → 返回空串，调用方走 6 位码降级，不打断配网。
+   * 不从 INFO 读：INFO 含 sn 后 45B，追加 nonce 到 67B 会超微信单帧被截断。
+   */
+  async function readNonce() {
+    if (!connectedId || !discoveredSvcId) return ''
+    await refreshCharacteristics().catch(() => {})
+    let cid
+    try {
+      cid = charId(ALBUM_NONCE_UUID)
+    } catch (err) {
+      console.info('[album-ble][diag] nonce 特征不存在（老固件），走 6 位码降级')
+      return ''
+    }
+    const waiter = waitValue(ALBUM_NONCE_UUID, INFO_WAIT_MS)
+    const res = await call(wx.readBLECharacteristicValue, {
+      deviceId: connectedId,
+      serviceId: discoveredSvcId,
+      characteristicId: cid
+    }).catch(() => null)
+    if (res && res.value) waiter.feed(res.value)
+    let buffer
+    try {
+      buffer = await waiter
+    } catch (err) {
+      console.warn('[album-ble][diag] nonce 读超时，走 6 位码降级', err && err.message)
+      return ''
+    }
+    const bytes = new Uint8Array(buffer || new ArrayBuffer(0))
+    let text = ''
+    for (let i = 0; i < bytes.length; i += 1) text += String.fromCharCode(bytes[i])
+    console.info('[album-ble][diag] nonce len=' + bytes.length + ' text=' + text)
+    return /^[0-9a-f]{16}$/i.test(text) ? text.toLowerCase() : ''
+  }
+
   /** 订阅 STATUS（2 字节 [stage, code]），返回具名取消函数 */
   async function subscribeStatus(cb) {
     if (!connectedId) throw normalize({ errCode: 10006 })
@@ -630,6 +668,36 @@ function createSession() {
     console.info('[album-ble][diag] writeCredentials done')
   }
 
+  /**
+   * 下发绑定凭据（扫码绑定路径）：`[总长]device_id\0device_secret`。
+   *
+   * 与 Wi-Fi 凭据同构、同分片（15 B 固定、首片带 total 头），原因也相同：
+   * id(36) + secret(48) 远超单片，20 B 临界会撞 iOS GATT Prepare Write 队列。
+   * 固件 BIND 特征收齐后才写 NVS —— 半截 secret 落盘等于永久换不到令牌。
+   *
+   * 这里只编码字节、不校验 uuid 形状：服务端 bind-by-qr 是唯一签发者，
+   * 若它返回坏 id，写下去也只会在设备侧被 36 字节校验挡掉并回 BAD_CRED。
+   */
+  async function writeBindCredentials(deviceId, deviceSecret) {
+    const id = String(deviceId || '')
+    const sec = String(deviceSecret || '')
+    if (!id || !sec) throw new Error('绑定凭据不完整')
+    const body = id + '\0' + sec
+    const bytes = new Uint8Array(body.length + 1)
+    bytes[0] = body.length // 固件按 u8 读总长；id+sec < 96，不会溢出
+    for (let i = 0; i < body.length; i += 1) bytes[i + 1] = body.charCodeAt(i) & 0xff
+
+    const chunks = chunkWifiCredentials(bytes)
+    await refreshCharacteristics()
+    const cid = charId(ALBUM_BIND_UUID)
+    console.info('[album-ble][diag] writeBindCredentials chunks=', chunks.length)
+    for (let i = 0; i < chunks.length; i += 1) {
+      await writeOne(cid, chunks[i])
+      if (i < chunks.length - 1) await sleep(WRITE_CHUNK_GAP_MS)
+    }
+    console.info('[album-ble][diag] writeBindCredentials done')
+  }
+
   /** 下发 6 位配对码（ASCII 数字，不带 NUL） */
   async function writePairCode(code) {
     const c = String(code || '')
@@ -670,8 +738,10 @@ function createSession() {
     connect,
     discover,
     readInfo,
+    readNonce,
     subscribeStatus,
     writeCredentials,
+    writeBindCredentials,
     writePairCode,
     onDisconnect,
     close,

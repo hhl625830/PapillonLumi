@@ -32,7 +32,10 @@ function parseFrameInfo(text) {
     return {
       sn: String(info.sn || ''),
       paired: !!info.paired,
-      wifi: !!info.wifi
+      wifi: !!info.wifi,
+      // nonce 是扫码绑定的在场凭证（BLE 近场才读得到）。老固件没有这个字段，
+      // 留空串让调用方走 6 位码降级，不因为它缺失就判 INFO 非法。
+      nonce: /^[0-9a-f]{16}$/i.test(info.n || '') ? String(info.n).toLowerCase() : ''
     }
   } catch (err) {
     // 只救 JSON 前缀截断：必须以 { 开头，且 paired/wifi 两个决定流程的字段都在
@@ -40,7 +43,14 @@ function parseFrameInfo(text) {
     const paired = pickFlag(text, 'paired', err)
     const wifi = pickFlag(text, 'wifi', err)
     const sn = /"sn"\s*:\s*"([^"]*)"/.exec(text)
-    return { sn: sn ? sn[1] : '', paired, wifi, truncated: true }
+    const nonce = /"n"\s*:\s*"([0-9a-f]{16})"/i.exec(text)
+    return {
+      sn: sn ? sn[1] : '',
+      paired,
+      wifi,
+      nonce: nonce ? nonce[1].toLowerCase() : '',
+      truncated: true
+    }
   }
 }
 

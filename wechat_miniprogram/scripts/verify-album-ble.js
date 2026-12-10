@@ -67,7 +67,8 @@ const uniq = arr => Array.from(new Set(arr))
 
 chk('蝴蝶 000x 段数量（源文件去重）', uniq(bySegment['000']).length >= 5, true)
 chk('Nest 001x 段数量（源文件去重）', uniq(bySegment['001']).length >= 4, true)
-chk('相框 002x 段数量（源文件去重）', uniq(bySegment['002']).length, 5)
+// 0020~0025 共 6 个：SVC / INFO / CRED / STATUS / PAIR / BIND（BIND = 扫码绑定凭据）
+chk('相框 002x 段数量（源文件去重）', uniq(bySegment['002']).length, 7)
 const albumSet = uniq(bySegment['002'])
 const overlapLegacy = albumSet.filter(u => bySegment['000'].includes(u) || bySegment['001'].includes(u))
 chk('002x 与 000x/001x 交集为空', overlapLegacy.length ? overlapLegacy.join(',') : '无', '无')
@@ -201,8 +202,13 @@ console.log('\n[6] 绑定页编排 / UI 场景覆盖')
 
 const startBleBody = bindSrc.slice(bindSrc.indexOf('startBle() {'), bindSrc.indexOf('async beginScan()'))
 assume('entry tap 内同步调用 ensureAuthorized()', /ensureAuthorized\(\)/.test(startBleBody))
+// 真正要守的是「进页面不自动起 BLE / 不自动出码」：授权必须走 tap 同步栈。
+// 旧正则写死 `this.setData({scene:'entry'})`，但实现早已改成先 checkExisting
+// （避免已绑定用户误入配网），规则没跟着改，长期假失败。改成抓 onLoad 函数体。
+const onLoadBody = bindSrc.slice(bindSrc.indexOf('onLoad('), bindSrc.indexOf('async checkExisting()'))
 assume('onLoad 不自动扫描 / 不出码',
-  /onLoad\(\)\s*\{\s*\/\/[^\n]*\n\s*this\.setData\(\{\s*scene:\s*'entry'/.test(bindSrc))
+  /onLoad\(/.test(onLoadBody) && !/startBle\(\)/.test(onLoadBody) &&
+  !/deviceClaimCode/.test(onLoadBody) && /checkExisting\(\)/.test(onLoadBody))
 assume('doPair 有 _pairing 幂等守卫', /_pairing\s*\|\|/.test(bindSrc))
 assume('BOUND / 云端确认后都断开 BLE', (bindSrc.match(/this\.cleanupBle\(\)/g) || []).length >= 4)
 assume('awaitBound 与 generate 共用 checkBound', (bindSrc.match(/this\.checkBound\(\)/g) || []).length >= 2)

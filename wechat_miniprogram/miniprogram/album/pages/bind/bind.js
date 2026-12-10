@@ -186,6 +186,8 @@ Page({
   _info: null,
   /** 本次要绑的这台相框的 SN（BLE INFO 上报）。为空说明走的是拿不到 INFO 的降级路 */
   _bindSn: '',
+  /** 扫码绑定时云端直接签发的 device_id：轮询据此精确命中，不走 SN/基线猜测 */
+  _boundId: '',
   /** 开始绑定前家里已有的 device_id 列表；没有 SN 时靠「新增一台」认设备 */
   _baselineIds: null,
   /** 扫码异步链令牌：页面重进或切路径后，旧回调不得继续改 UI */
@@ -653,6 +655,15 @@ Page({
       }
       console.info('[bind][diag] INFO 解析', info.truncated ? '前缀截断兜底' : '完整 JSON',
         'paired=' + info.paired + ' wifi=' + info.wifi + ' sn=' + info.sn)
+      /* nonce 走独立短特征 0026：INFO 里曾塞 "n":"16hex" 使整串 67B，
+       * 超过微信单次 BLE 帧（iOS 20B / 安卓 61B），尾部 nonce 被切 →
+       * 误判老固件降级 6 位码 → 未配网设备 claim 失败（真机踩过）。
+       * 老固件无此特征时 readNonce 返回空串，bindByQr 自动走 6 位码降级。 */
+      if (!info.paired) {
+        const nonce = await session.readNonce()
+        if (nonce) info.nonce = nonce
+        console.info('[bind][diag] nonce=' + (nonce ? nonce.slice(0, 8) + '…' : '(无，走降级)'))
+      }
       this._info = info
       this._bindSn = String(info.sn || '')
       /*
@@ -834,6 +845,11 @@ Page({
         this._unsubStatus()
         this._unsubStatus = null
       }
+      /* 归属优先于联网：先把 device_id/secret 写进设备，再写 Wi-Fi。
+       * 老固件无 nonce 时 bindByQr 返回 false，退回原路（设备联网后自己 claim）。
+       * 新路即使 Wi-Fi 失败，归属也已经定了，用户稍后补网即可，不用重扫重绑。 */
+      await this.bindByQr(session)
+      if (this._leaving || this._session !== session) return
       /*
        * 顺序：**先写凭据，写完再订阅 STATUS**。
        *
@@ -1008,6 +1024,46 @@ Page({
 
   /* ------------------------------------------------------------ 配对 */
 
+  /**
+   * 扫码绑定（新主路）：用 BLE 读到的 sn + nonce 向云端直接定归属，
+   * 再把 device_secret 写回设备。**不依赖设备联网** —— 这是它取代 claim 的唯一理由。
+   *
+   * 与 claim 的分工：
+   *   - 老固件 INFO 没有 nonce → 返回 false，调用方走 6 位码降级；
+   *   - 新固件有 nonce → 云端当场定归属，Wi-Fi 失败也只影响联网、不影响归属。
+   *
+   * 幂等：同户重复调用云端返回同一台设备的 secret（重放），可安全重试；
+   * 跨户夺机由云端闸门拒绝（409），这里只负责把错误翻成人话。
+   *
+   * @returns {Promise<boolean>} true=已完成绑定凭据写入；false=老固件无 nonce，需降级
+   */
+  async bindByQr(session) {
+    const info = this._info || {}
+    const sn = String(info.sn || this._bindSn || '')
+    const nonce = String(info.nonce || '')
+    if (!sn || !/^[0-9a-f]{16}$/i.test(nonce)) {
+      console.info('[bind] bind-by-qr 降级：INFO 缺 sn/nonce', 'sn=' + (sn ? 'ok' : 'empty'),
+        'nonce=' + (nonce ? 'ok' : 'empty'))
+      return false
+    }
+
+    const res = await post(API.deviceBindByQr, { sn, nonce })
+    if (this._leaving || this._session !== session) return true
+    const deviceId = String((res && res.device_id) || '')
+    const secret = String((res && res.device_secret) || '')
+    if (!deviceId || !secret) {
+      throw Object.assign(new Error('绑定凭据缺失'), { code: 'BAD_BIND_RESPONSE' })
+    }
+
+    this.setData({ stepIndex: 2, stepText: '正在把身份信息送给相框…' })
+    await session.writeBindCredentials(deviceId, secret)
+    if (this._leaving || this._session !== session) return true
+    // 记下 device_id：awaitBound 优先按 id 命中，不必再靠「多了一台」猜
+    this._boundId = deviceId
+    console.info('[bind] bind-by-qr ok', 'id=' + deviceId.slice(0, 8))
+    return true
+  },
+
   async doPair() {
     // 重复 NET_UP / 重复 tap 都不能出第二张码
     if (this._pairing || this._bound || this._leaving || !this._session) return
@@ -1018,15 +1074,26 @@ Page({
         this._unsubStatus = await session.subscribeStatus((s) => this.onStatus(s))
         if (this._leaving || this._session !== session) return
       }
-      this.setData({ stepIndex: 2, stepText: '正在获取配对码…' })
+      /* 新主路：BLE 读到 nonce → 云端定归属 → 写回凭据。成功则不需要 6 位码，
+       * 也不需要设备自己 claim（那条路必须先联网，Wi-Fi 不通就全白做）。 */
+      const done = await this.bindByQr(session)
+      if (this._leaving || this._session !== session) return
+      if (done) {
+        // 已配网设备：凭据写回后固件尚不重启（等 on_net_up），BLE 仍可收尾
+        this.setData({ stepIndex: 3, stepText: '正在确认绑定结果…' })
+        this.awaitBound()
+        return
+      }
 
+      /* 降级：老固件 INFO 没有 nonce，仍走「云端出码 → 设备输码 → 设备 claim」。
+       * 这是过渡兼容，不是主路 —— 新固件一律走上面。 */
+      this.setData({ stepIndex: 2, stepText: '正在获取配对码…' })
       const res = await post(API.deviceClaimCode, {})
       if (this._leaving || this._session !== session) return
       const code = (res && res.code) || ''
       if (!/^\d{6}$/.test(code)) {
         throw Object.assign(new Error('配对码格式异常'), { code: 'BAD_CODE' })
       }
-      // expires_at（绝对时间）优先，本机时钟被改过也不会错得太离谱
       const serverAt = res.expires_at ? new Date(res.expires_at).getTime() : 0
       const ttl = (res.expires_in || 600) * 1000
       this._expiresAt = serverAt > 0 ? serverAt : Date.now() + ttl
@@ -1077,6 +1144,13 @@ Page({
   pickBoundDevice(devices) {
     const list = devices || []
     if (list.length === 0) return null
+    // 扫码绑定：云端返回 device_id 当场就知道绑的是哪台，不用靠 SN/基线猜
+    if (this._boundId) {
+      for (let i = 0; i < list.length; i += 1) {
+        if (String(list[i].device_id || '') === this._boundId) return list[i]
+      }
+      return null
+    }
     if (this._bindSn) {
       for (let i = 0; i < list.length; i += 1) {
         if (String(list[i].sn || '') === this._bindSn) return list[i]
