@@ -188,6 +188,8 @@ Page({
   _bindSn: '',
   /** 扫码绑定时云端直接签发的 device_id：轮询据此精确命中，不走 SN/基线猜测 */
   _boundId: '',
+  /** 已经绑成功的那条 BLE 连接：同一连接上不重复 bind（doPair 与 submitWifi 都会调） */
+  _boundSession: null,
   /** 开始绑定前家里已有的 device_id 列表；没有 SN 时靠「新增一台」认设备 */
   _baselineIds: null,
   /** 扫码异步链令牌：页面重进或切路径后，旧回调不得继续改 UI */
@@ -847,8 +849,13 @@ Page({
       }
       /* 归属优先于联网：先把 device_id/secret 写进设备，再写 Wi-Fi。
        * 老固件无 nonce 时 bindByQr 返回 false，退回原路（设备联网后自己 claim）。
-       * 新路即使 Wi-Fi 失败，归属也已经定了，用户稍后补网即可，不用重扫重绑。 */
-      await this.bindByQr(session)
+       * 新路即使 Wi-Fi 失败，归属也已经定了，用户稍后补网即可，不用重扫重绑。
+       *
+       * 同一连接上 doPair 可能已经绑过（已配网自动路径），此时不重复写：
+       * 两轮 6 片分片 + 两次 nonce 读纯属浪费，真机上还多 1s 才进下一步。 */
+      if (this._boundSession !== session) {
+        await this.bindByQr(session)
+      }
       if (this._leaving || this._session !== session) return
       /*
        * 顺序：**先写凭据，写完再订阅 STATUS**。
@@ -1060,6 +1067,10 @@ Page({
     if (this._leaving || this._session !== session) return true
     // 记下 device_id：awaitBound 优先按 id 命中，不必再靠「多了一台」猜
     this._boundId = deviceId
+    // 记下是**哪条连接**绑成功的：doPair 与 submitWifi 都会调本函数，同一台设备
+    // 在已配网路径下会被 bind 两次（真机 2026-12-10 实测：两轮 6 片全写，白花约 1s）。
+    // 用连接对象而不是 device_id 判重，换一台相框（新 session）仍会重新绑定。
+    this._boundSession = session
     console.info('[bind] bind-by-qr ok', 'id=' + deviceId.slice(0, 8))
     return true
   },

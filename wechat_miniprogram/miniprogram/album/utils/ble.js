@@ -447,9 +447,22 @@ function createSession() {
       if (res.deviceId !== connectedId) return
       const ack = parseAck(new Uint8Array(toBuffer(res.value)))
       if (!ack) return
-      const waiter = pending.get(ack.seq)
+      let key = ack.seq
+      let waiter = pending.get(key)
+      if (!waiter && ack.code === FRAG_ACK.OUT_OF_ORDER) {
+        // 真机语义坑（2026-12-10 行为测试抓到）：固件 OUT_OF_ORDER 帧里的 seq 是
+        // **它期望收到的下一片**，不是「这一片被确认了」。按 ack.seq 查 pending 必然
+        // 落空（期望片 ≠ 当前在等的那片），ACK 被当成无关帧丢掉，只能白等 700ms 超时，
+        // OUT_OF_ORDER 的回退提示等于没生效。写片严格串行，pending 至多一个 waiter，
+        // 直接唤醒它，让 writeReliable 拿 ack.seq 立刻回退重传。
+        const first = pending.entries().next()
+        if (!first.done) {
+          key = first.value[0]
+          waiter = first.value[1]
+        }
+      }
       if (!waiter) return
-      pending.delete(ack.seq)
+      pending.delete(key)
       clearTimeout(waiter.timer)
       waiter.resolve(ack)
     }
@@ -749,7 +762,21 @@ function createSession() {
     try {
       let seq = 0
       let retries = 0
+      /**
+       * 总写入步数上限，防「回退不收敛」原地打转。
+       * 不能用「连续 OUT_OF_ORDER 计数」——OK/OUT_OF_ORDER 交替出现时计数器被
+       * 正常前进清零，照样无限循环（行为测试抓到过一次真打转）。这里按总步数封顶：
+       * 理论最坏 = 每片都重传满 3 次，再留 8 步余量；超了说明两端序号已经谈不拢，
+       * 整包降级 v1（整包重发能从任意错位自愈）。
+       */
+      let steps = 0
+      const stepsMax = chunks.length * (ACK_RETRY_MAX + 1) + 8
       while (seq < chunks.length) {
+        steps += 1
+        if (steps > stepsMax) {
+          console.warn('[album-ble][diag] 分片步数超限 ' + steps + '/' + stepsMax + '，降级 v1')
+          return writeV1(cid, v1Payload)
+        }
         // 顺序硬约束：先挂 waiter，再写；ACK 常赶在 write 的 success 回调前到达。
         const waiter = waitAck(seq)
         waiter.catch(() => {}) // writeOne 抛错时避免 unhandled rejection
