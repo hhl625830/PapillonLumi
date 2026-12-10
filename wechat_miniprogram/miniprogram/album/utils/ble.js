@@ -31,8 +31,10 @@ const {
   ACK: FRAG_ACK,
   makeV2Chunks,
   bodyFromV1Payload,
-  parseAck
+  parseAck,
+  appendBaseUrl
 } = require('./ble-fragment')
+const { getResolvedApiBase } = require('./constants')
 const {
   ALBUM_SVC_UUID,
   ALBUM_INFO_UUID,
@@ -845,8 +847,19 @@ function createSession() {
      * 20 B 时会走 GATT Prepare Write 长包队列；连续 BLE 操作之后 prepare queue 已满，
      * 微信译成 10008（GATT PREPARE Q FULL）。固定 15B 负载 + 逐片 ACK 是量产口径。
      */
-    await writeReliable(ALBUM_CRED_UUID, bodyFromV1Payload(payload), payload)
-    console.info('[album-ble][diag] writeCredentials done')
+    /*
+     * 第三段 = 小程序此刻实际在用的接口基址。设备把它落 NVS，从此「Mac 换 IP →
+     * 设备静默离线」这种故障靠重新配网就能自愈，不必接串口改（2026-12-10 真机踩过）。
+     * 老固件读到 PSK 结束的 NUL 就停，第三段对它不可见，所以不需要能力协商；
+     * 但放不进 BODY_MAX 时必须退回两段体，否则老固件会按总长非法回 BAD_CRED。
+     */
+    const body = appendBaseUrl(bodyFromV1Payload(payload), getResolvedApiBase())
+    // 降级重发的 v1 payload 由同一份 body 重建，保证两版内容逐字节一致
+    const v1 = new Uint8Array(body.length + 1)
+    v1[0] = body.length
+    v1.set(body, 1)
+    await writeReliable(ALBUM_CRED_UUID, body, v1)
+    console.info('[album-ble][diag] writeCredentials done', 'body_len=' + body.length)
   }
 
   /**

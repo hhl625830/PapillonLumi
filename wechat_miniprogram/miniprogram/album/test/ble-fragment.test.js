@@ -13,7 +13,7 @@ const path = require('node:path')
 
 const {
   MAGIC, PAYLOAD_MAX, BODY_MAX, ACK,
-  makeV2Chunks, bodyFromV1Payload, parseAck
+  makeV2Chunks, bodyFromV1Payload, parseAck, appendBaseUrl
 } = require('../utils/ble-fragment')
 const BLE = fs.readFileSync(path.join(__dirname, '..', 'utils', 'ble.js'), 'utf8')
 const FRAG_C = fs.readFileSync(
@@ -113,4 +113,50 @@ test('固件 v1/v2 会话只判一次协议，避免 body 里的 A5 被误判', 
   assert.match(FRAG_C, /协议只在会话开始时判一次/)
   assert.match(FRAG_C, /seq < f->next_seq/)
   assert.match(FRAG_C, /seq > f->next_seq/)
+})
+
+test('appendBaseUrl：基址作为第三段追加，两段体保持原样', () => {
+  const two = new Uint8Array([...Buffer.from('home'), 0, ...Buffer.from('password123')])
+  const noBase = appendBaseUrl(two, '')
+  assert.deepEqual(Array.from(noBase), Array.from(two), '没基址时一字节都不改')
+
+  const withBase = appendBaseUrl(two, 'http://192.168.1.7:8000')
+  assert.equal(withBase.length, two.length + 1 + 'http://192.168.1.7:8000'.length)
+  assert.equal(withBase[two.length], 0, '第三段前必须有 NUL 分隔')
+  assert.equal(Buffer.from(withBase.subarray(two.length + 1)).toString(), 'http://192.168.1.7:8000')
+  // 老固件只读到 PSK 的那个 NUL，所以前两段必须逐字节不变
+  assert.deepEqual(Array.from(withBase.subarray(0, two.length)), Array.from(two))
+})
+
+test('appendBaseUrl：非法或放不下时宁可不带，绝不把整包撑过 BODY_MAX', () => {
+  const two = new Uint8Array([...Buffer.from('home'), 0, ...Buffer.from('password123')])
+  assert.equal(appendBaseUrl(two, '192.168.1.7:8000').length, two.length, '缺 scheme 不带')
+  assert.equal(appendBaseUrl(two, 'ftp://x').length, two.length, '非 http(s) 不带')
+  assert.equal(appendBaseUrl(two, 'http://例子.com').length, two.length, '非 ASCII 不带')
+  const longBase = 'http://' + 'a'.repeat(BODY_MAX) + ':8000'
+  assert.equal(appendBaseUrl(two, longBase).length, two.length, '放不下必须退回两段体')
+  // 正好压线：body + 1 + base == BODY_MAX 允许
+  const exact = 'http://' + 'a'.repeat(BODY_MAX - two.length - 1 - 7)
+  assert.equal(appendBaseUrl(two, exact).length, BODY_MAX)
+})
+
+test('ble.js：writeCredentials 把实际在用的基址随凭据下发', () => {
+  const wc = BLE.slice(BLE.indexOf('async function writeCredentials('),
+    BLE.indexOf('async function writeBindCredentials('))
+  assert.match(wc, /appendBaseUrl\(/, '要经过统一的追加函数')
+  assert.match(wc, /getResolvedApiBase\(\)/, '要用探测命中的地址，不能用编译期默认')
+  assert.match(wc, /const v1 = new Uint8Array\(body\.length \+ 1\)/, 'v1 降级包要按同一份 body 重建')
+})
+
+test('固件：凭据体第三段落到 NVS，并把基址打进开机日志', () => {
+  const BLE_C = fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', '..', '..', 'album_firmware',
+      'firmware', 'components', 'app_ble', 'app_ble.c'), 'utf8')
+  assert.match(BLE_C, /cred_body_parse\(/, '切分走纯逻辑模块')
+  assert.match(BLE_C, /net_set_base_url\(cb\.base_url\)/, '第三段要落 NVS')
+  const NET_C = fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', '..', '..', 'album_firmware',
+      'firmware', 'components', 'app_net', 'app_net.c'), 'utf8')
+  assert.match(NET_C, /"base_url", "url=%s \(source=%s\)"/, '开机必须打印生效的基址')
+  assert.match(NET_C, /"open_fail", "len=%u url=%s"/, '连不上时要带目标地址')
 })

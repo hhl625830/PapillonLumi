@@ -91,16 +91,22 @@ test('submitWifi 先写凭据再订阅 STATUS（订阅内部 read 拿当前值�
   assert.ok(iWrite < iSub, '必须先写凭据、后订阅 STATUS')
 })
 
-test('submitWifi 不在已绑过的同一连接上重复 bind（真机实测会白写两轮分片）', () => {
+test('同一连接只绑一次：守卫在 bindByQr 内部，doPair 与 submitWifi 都覆盖', () => {
   const bind = fs.readFileSync(
     path.join(__dirname, '..', 'pages', 'bind', 'bind.js'), 'utf8')
+  /* 守卫必须在 bindByQr 里。真机 2026-12-10 日志证明：只写在 submitWifi 不够 ——
+   * NET_UP 会把 doPair 又叫一遍，bindByQr 照样再写一轮 6 片（220643 与 223763 两次）。 */
+  const fn = bind.slice(bind.indexOf('async bindByQr(session)'),
+    bind.indexOf('async doPair()'))
+  assert.match(fn, /if \(this\._boundSession && this\._boundSession === session\) return true/)
+  // 判重按连接对象，不按 device_id/SN：换一台相框（新 session）必须能重新绑
+  assert.doesNotMatch(fn, /if \(this\._boundId/)
+  // 两个调用点都必须走同一个入口
+  const doPair = bind.slice(bind.indexOf('async doPair()'), bind.indexOf('async awaitBound'))
+  assert.match(doPair, /await this\.bindByQr\(session\)/)
   const submit = bind.slice(bind.indexOf('async submitWifi()'),
     bind.indexOf('async submitWifiScan'))
-  // doPair 已配网路径会先 bind 一次；submitWifi 再绑就是同一台设备写两遍
-  assert.match(submit, /if \(this\._boundSession !== session\) \{/)
   assert.match(submit, /await this\.bindByQr\(session\)/)
-  // 判重必须按连接对象，不能按 device_id（换一台相框还要能重新绑）
-  assert.doesNotMatch(submit, /if \(!this\._boundId\)/)
 })
 
 test('writeChunks 逐片串行 + 片间 sleep + 复用 writeOne', () => {

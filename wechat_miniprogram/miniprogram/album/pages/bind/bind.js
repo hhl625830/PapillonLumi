@@ -851,11 +851,9 @@ Page({
        * 老固件无 nonce 时 bindByQr 返回 false，退回原路（设备联网后自己 claim）。
        * 新路即使 Wi-Fi 失败，归属也已经定了，用户稍后补网即可，不用重扫重绑。
        *
-       * 同一连接上 doPair 可能已经绑过（已配网自动路径），此时不重复写：
-       * 两轮 6 片分片 + 两次 nonce 读纯属浪费，真机上还多 1s 才进下一步。 */
-      if (this._boundSession !== session) {
-        await this.bindByQr(session)
-      }
+       * 「同一连接只绑一次」的判断在 bindByQr 内部（doPair 那条路也从那里过），
+       * 这里直接调即可，不再重复判。 */
+      await this.bindByQr(session)
       if (this._leaving || this._session !== session) return
       /*
        * 顺序：**先写凭据，写完再订阅 STATUS**。
@@ -1045,6 +1043,14 @@ Page({
    * @returns {Promise<boolean>} true=已完成绑定凭据写入；false=老固件无 nonce，需降级
    */
   async bindByQr(session) {
+    /**
+     * 同一连接上只绑一次。守卫放在**本函数里**而不是调用点：
+     * doPair（连上/NET_UP 触发）与 submitWifi（提交 Wi-Fi 前）都会调到这里，
+     * 只在 submitWifi 加判断挡不住 NET_UP 之后那一路 —— 2026-12-10 真机日志里
+     * `bind id_len=36` 仍出现两次（220643 与 223763），就是 net_up 把 doPair
+     * 又叫了一遍。放在这里两条路径一起覆盖；换一台相框仍是新 session，照旧绑。
+     */
+    if (this._boundSession && this._boundSession === session) return true
     const info = this._info || {}
     const sn = String(info.sn || this._bindSn || '')
     const nonce = String(info.nonce || '')

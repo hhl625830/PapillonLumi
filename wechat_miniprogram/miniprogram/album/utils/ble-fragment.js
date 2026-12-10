@@ -6,8 +6,9 @@
  *   v1（老固件/老小程序）：[总长 u8][body 15B] [body 15B] ...
  *   v2（本版）：            [A5][seq][total][body ≤15B] ...
  *
- * body 在两版里都是同一串：`SSID\0PSK` 或 `device_id\0device_secret`，
- * 不含"总长"头 —— v2 的 total 字节就是 body 长度。
+ * body 在两版里都是同一串：`SSID\0PSK\0BASE_URL`（第三段可选）或
+ * `device_id\0device_secret`，不含"总长"头 —— v2 的 total 字节就是 body 长度。
+ * 第三段是接口基址，老固件按 C 字符串读 PSK 读完第二个 NUL 就停，所以它不可见。
  *
  * ACK 走 STATUS 特征（0023）的 3 字节帧：[A5][seq][code]，与 2 字节
  * [stage, code] 按首字节区分。code 见固件 ble_frag.h：
@@ -64,6 +65,49 @@ function parseAck(value) {
   return { seq: view[1], code: view[2] }
 }
 
+/**
+ * 把「小程序实际在用的接口基址」追加成凭据体的第三段：`SSID\0PSK\0BASE`。
+ *
+ * 为什么要带这段：设备把 base_url 存 NVS，NVS 值**永久覆盖**编译期默认值，且只有
+ * 串口 `url` 命令能改。Mac 换了 IP / 换了路由器之后，设备表现是「一切正常但云端
+ * 永远离线」——心跳不上报、送图命令永远排队，屏上和日志都看不出来（2026-12-10 踩过）。
+ * 小程序本来就知道自己连的是哪个后端，顺手写给设备，用户重配一次网就自愈。
+ *
+ * 兼容性：老固件按 C 字符串读 PSK，读完第二个 NUL 就停，第三段对它不可见 ——
+ * 所以不需要能力协商。但**整包长度必须还在 BODY_MAX 内**，否则老固件会按
+ * 「总长非法」回 BAD_CRED，反而把配网搞坏。放不下就退回两段体，让设备继续用
+ * 原有地址（至少 Wi-Fi 能连上）。
+ */
+function appendBaseUrl(body, baseUrl) {
+  const view = body instanceof Uint8Array ? body : new Uint8Array(body || [])
+  if (!view.length) return view
+  const base = String(baseUrl || '').trim()
+  // 只接受完整 URL：设备侧 net_set_base_url 也只认 http(s)://
+  if (!/^https?:\/\/[^\s]+$/i.test(base)) return view
+  const bytes = asciiBytes(base)
+  if (!bytes) return view
+  if (view.length + 1 + bytes.length > BODY_MAX) {
+    console.warn('[album-ble][diag] 基址放不进凭据体，退回两段 body', 'base_len=' + bytes.length)
+    return view
+  }
+  const out = new Uint8Array(view.length + 1 + bytes.length)
+  out.set(view, 0)
+  out[view.length] = 0
+  out.set(bytes, view.length + 1)
+  return out
+}
+
+/** URL 只可能是 ASCII；出现非 ASCII 说明配置写错了，宁可不带也别写进设备 */
+function asciiBytes(str) {
+  const out = new Uint8Array(str.length)
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str.charCodeAt(i)
+    if (c > 0x7f) return null
+    out[i] = c
+  }
+  return out
+}
+
 module.exports = {
   MAGIC,
   PAYLOAD_MAX,
@@ -71,5 +115,6 @@ module.exports = {
   ACK,
   makeV2Chunks,
   bodyFromV1Payload,
-  parseAck
+  parseAck,
+  appendBaseUrl
 }
