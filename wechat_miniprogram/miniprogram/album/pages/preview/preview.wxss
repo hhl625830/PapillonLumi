@@ -95,7 +95,7 @@
   justify-content: center;
 }
 
-/* ================= 底部三控件 ================= */
+/* ================= 底部两个操作 ================= */
 
 .pv-foot {
   padding: 24rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
@@ -103,8 +103,7 @@
 }
 
 /*
- * 内容区 686rpx：主按钮 462 + 16 + 星标 96 + 16 + 删除 96 = 686。
- * 三个热区都 ≥88×88（§6.2），靠尺寸本身达标，不靠透明 padding 撑。
+ * 主按钮与收藏按钮共用整行宽度，两者热区均不小于 88×88rpx。
  */
 .pv-row {
   display: flex;
@@ -113,7 +112,8 @@
 
 .pv-primary {
   box-sizing: border-box;
-  width: 462rpx;
+  flex: 1;
+  min-width: 0;
   min-height: 96rpx;
   margin-right: 16rpx;
   /* 圆角 48 无对应 Token，取最近档 --radius-l(40)：96 高的盒子上两者都是胶囊观感 */
@@ -130,6 +130,10 @@
 }
 
 /* 发送中：不可点 + .55 透明度（§3.4）。与 .is-disabled 的 .45 是两个规格，故单列 */
+.pv-primary-sending {
+  opacity: 0.55;
+}
+
 .pv-primary-pending {
   opacity: 0.55;
 }
@@ -140,32 +144,28 @@
   color: var(--status-online-text);
 }
 
-/* 离线已排队：排队橙，文案本身说明了「等联网后显示」 */
+/* 离线已排队：排队橙，文案本身说明了联网后会显示。 */
 .pv-primary-offline {
   background-color: var(--tag-indexing-bg);
   color: var(--tag-indexing-text);
 }
 
-.pv-circle {
+.pv-favorite {
   box-sizing: border-box;
-  width: 96rpx;
-  height: 96rpx;
-  margin-right: 16rpx;
+  width: 144rpx;
+  min-height: 96rpx;
   border-radius: 50%;
   background-color: var(--pv-scrim);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
 }
 
-.pv-circle:last-child {
-  margin-right: 0;
-}
-
-/* 星标字形：40rpx = --font-title-3，正好是规格里的图标尺寸 */
+/* 星标与文字共同表达收藏状态。 */
 .pv-glyph {
   font-size: var(--font-title-3);
-  line-height: var(--font-title-3);
+  line-height: 40rpx;
   color: var(--pv-icon);
 }
 
@@ -173,46 +173,10 @@
   color: var(--star-on);
 }
 
-/* ================= 垃圾桶图标（纯 CSS，避免为单图标引入切图） ================= */
-
-.pv-trash {
-  position: relative;
-  width: 40rpx;
-  height: 40rpx;
-}
-
-.pv-trash-lid {
-  position: absolute;
-  left: 4rpx;
-  top: 11rpx;
-  width: 32rpx;
-  height: 4rpx;
-  /* 装饰性线帽圆角，非设计圆角档，故不引 Token */
-  border-radius: 2rpx;
-  background-color: var(--danger);
-}
-
-.pv-trash-lid::before {
-  content: "";
-  position: absolute;
-  left: 10rpx;
-  top: -6rpx;
-  width: 12rpx;
-  height: 4rpx;
-  border-radius: 2rpx;
-  background-color: var(--danger);
-}
-
-.pv-trash-body {
-  position: absolute;
-  left: 9rpx;
-  top: 17rpx;
-  box-sizing: border-box;
-  width: 22rpx;
-  height: 20rpx;
-  border: 3rpx solid var(--danger);
-  border-top: none;
-  border-radius: 0 0 4rpx 4rpx;
+.pv-favorite-label {
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  color: var(--pv-icon);
 }
 
 /* ================= 连不上服务 ================= */

@@ -118,6 +118,7 @@ function normalizePush(res, device) {
   }
   return {
     commandId: body.command_id,
+    deviceId: device.deviceId,
     generation: typeof body.generation === 'number' ? body.generation : 0,
     accepted: body.accepted !== false,
     // 服务端没回 device_online 时退到本地摘要：两者都可能过期，但比默认 true 更保守
@@ -131,7 +132,7 @@ function normalizePush(res, device) {
  * 下发「显示这张照片」命令。
  * @param {{assetId: string, turnId?: string}} options
  * @returns {Promise<{commandId:string, generation:number, accepted:boolean,
- *                    deviceOnline:boolean, expiresAt:string, duplicate:boolean}>}
+ *                    deviceId:string, deviceOnline:boolean, expiresAt:string, duplicate:boolean}>}
  */
 async function pushDisplay(options) {
   const assetId = options && options.assetId

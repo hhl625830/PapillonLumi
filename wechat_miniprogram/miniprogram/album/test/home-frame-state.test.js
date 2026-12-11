@@ -211,31 +211,31 @@ test('优先级：device.online === false 且 displayState 为 shown → S3（�
 
 /* ================================================================ S5 / S6 / S7 渲染映射 */
 
-test('S5：pending → 「正在发送…」，缩略图**不得**乐观替换（M3 / AC-13）', () => {
+test('S5：pending → 「已发送」状态，缩略图**不得**乐观替换（M3 / AC-13）', () => {
   const f = frameOf({ device: onlineDevice(), displayState: dsOf('pending') })
 
   assert.equal(f.state, 'S5')
-  assert.match(f.line1, /发送/)
-  assert.match(f.line2, /几秒内|相框/)
+  assert.equal(f.line1, '已发送')
+  assert.equal(f.line2, '相框联网后会显示')
   assert.equal(f.pill, 'online', 'S5 保留原在线态')
   assert.ok(f.thumb.indexOf(THUMB_KEY) >= 0, 'M3：缩略图永远等于 now_showing，点了按钮也不换')
 })
 
-test('S6：shown → ✓ 已上屏（文案来自 §7.5，页面不自造）', () => {
+test('S6：shown → 已在相框上', () => {
   const f = frameOf({ device: onlineDevice(), displayState: dsOf('shown') })
 
   assert.equal(f.state, 'S6')
-  assert.match(f.line1, /已经显示|✓/)
+  assert.equal(f.line1, '已在相框上')
   assert.equal(f.pill, 'online')
   assert.ok(f.thumb.indexOf(THUMB_KEY) >= 0)
 })
 
-test('S7：timeout → 「相框还没换图」+ 可点的重发指引', () => {
+test('S7：timeout → 「相框还没换图」并引导到照片预览重试', () => {
   const f = frameOf({ device: onlineDevice(), displayState: dsOf('timeout') })
 
   assert.equal(f.state, 'S7')
   assert.match(f.line1, /还没换图/)
-  assert.match(f.line2, /再发一次|重发/)
+  assert.match(f.line2, /照片预览中重试/)
   assert.equal(f.pill, 'online')
   assert.ok(f.thumb.indexOf(THUMB_KEY) >= 0)
 })
@@ -280,7 +280,7 @@ test('S2：在线但从未显示过 → 占位灰 + 「相框还没显示过照�
 
   assert.equal(f.state, 'S2')
   assert.match(f.line1, /还没显示过/)
-  assert.match(f.line2, /让相框显示这张|点开/)
+  assert.match(f.line2, /预览照片并设为相框当前照片/)
   assert.equal(f.pill, 'online')
   assert.equal(f.thumb, '', 'S2 是占位灰，wxml 会渲染「还没有照片」')
 })

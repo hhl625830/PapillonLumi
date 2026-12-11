@@ -7,31 +7,35 @@
     <view class="resume-close" catchtap="dismissBanner"></view>
   </view>
 
-  <!--
-    V1.6 iOS 兜底：整批都没有 EXIF 时，给一次可跳过的批量补录。
-    只补当前批次，不拦上传；不填也能继续。
-  -->
+  <!-- 当前批次任一照片缺少拍摄时间或地点时，给一次可跳过的补录。 -->
   <view wx:if="{{metaPrompt.visible}}" class="card meta-card">
-    <text class="meta-title">这批照片没有拍摄信息</text>
-    <text class="meta-sub">iPhone 微信会清掉照片的时间和地点。补一次，整批都能按时间/地点找；不补也能传。</text>
+    <text class="meta-title">补充这批照片的信息</text>
+    <text class="meta-sub">微信可能无法读取照片的拍摄时间或地点。可以补充一次；不补也能上传。</text>
     <view class="meta-row">
-      <text class="meta-label">拍摄时间</text>
+      <text class="meta-label">拍摄日期</text>
       <picker mode="date" value="{{metaPrompt.date}}" bindchange="onMetaDateChange">
         <text class="meta-value">{{metaPrompt.date || '选择日期'}}</text>
       </picker>
     </view>
-    <view class="meta-row">
-      <text class="meta-label">拍摄城市</text>
-      <input
-        class="meta-input"
-        value="{{metaPrompt.city}}"
-        placeholder="如 杭州（可留空）"
-        bindinput="onMetaCityInput"
-      />
-    </view>
+    <block wx:if="{{metaPrompt.cityVisible}}">
+      <view class="meta-row">
+        <text class="meta-label">拍摄城市</text>
+        <input
+          class="meta-input"
+          value="{{metaPrompt.city}}"
+          placeholder="城市名称（可留空）"
+          bindinput="onMetaCityInput"
+        />
+      </view>
+      <text wx:if="{{metaPrompt.cityError}}" class="meta-error">{{metaPrompt.cityError}}</text>
+    </block>
+    <text wx:else class="meta-disabled-note">地点索引已关闭，不会保存城市</text>
     <view class="meta-actions">
       <view class="meta-skip" bindtap="skipMetaPrompt">不用了</view>
-      <view class="btn-primary meta-apply" bindtap="applyMetaPrompt">应用到这批</view>
+      <view
+        class="btn-primary meta-apply {{metaPrompt.applyDisabled ? 'is-disabled' : ''}}"
+        bindtap="applyMetaPrompt"
+      >应用到这批</view>
     </view>
   </view>
 
@@ -48,25 +52,16 @@
     </view>
   </view>
 
-  <!--
-    上传完成后的状态条（§3.2 状态矩阵）。它是「已存好之后到底上没上屏」的唯一持久载体：
-    toast 只有 2s，用户抬头看相框没变就会以为没传上（P12）。
-  -->
-  <view
-    wx:if="{{statusBar.visible}}"
-    class="status-bar status-bar-{{statusBar.kind}}"
-    bindtap="onStatusRetry"
-  >
+  <!-- 仅报告部分上传结果；设备下发状态在首页/预览页展示。 -->
+  <view wx:if="{{statusBar.visible}}" class="status-bar status-bar-{{statusBar.kind}}">
     <text class="status-text">{{statusBar.text}}</text>
-    <!-- 未绑定：一个 88 热区的「连接相框」文字链（bind 只能由用户点击进入，H-R3） -->
-    <text wx:if="{{statusBar.link}}" class="status-link" catchtap="goBind">连接相框</text>
   </view>
 
   <!-- 列表 -->
   <block wx:if="{{items.length > 0}}">
     <view class="section-head">
-      <text class="section-title">待上传 {{items.length}} 张</text>
-      <text wx:if="{{doneCount > 0}}" class="section-count">已存好 {{doneCount}} 张</text>
+      <text class="section-title">本次选择 {{items.length}} 张</text>
+      <text wx:if="{{doneCount > 0}}" class="section-count">已收到 {{doneCount}} 张</text>
     </view>
 
     <view class="list">
@@ -76,31 +71,28 @@
 
         <view class="item-main">
           <text class="item-name">{{item.name}}</text>
-          <text wx:if="{{item.status === 'failed'}}" class="item-sub item-error">{{item.errorText}}</text>
+          <text wx:if="{{item.status === 'failed'}}" class="item-sub item-error">上传失败：{{item.errorText}}</text>
           <text wx:else class="item-sub">{{item.sizeText}}{{item.metaText ? ' · ' + item.metaText : ''}}{{item.derivedText ? ' · ' + item.derivedText : ''}}</text>
-          <!-- 与行状态**并列**的另一件事：这张有没有上相框（不抢同一位置） -->
-          <text wx:if="{{item.pushState === 'shown'}}" class="item-push item-push-on">✓ 在相框上</text>
-          <text wx:elif="{{item.pushState === 'pending'}}" class="item-push">⏳ 待显示</text>
         </view>
 
         <view class="item-status">
           <!--
             状态词汇表只有这 7 个词中的三个用于行状态（D11）：
-            准备中… / 上传中 N% / 已存好。transcoding、queued、pending 合并成同一个词。
+            准备照片 / 正在上传 N% / 已收到。transcoding、queued、pending 合并为准备照片。
           -->
           <text
             wx:if="{{item.status === 'transcoding' || item.status === 'queued' || item.status === 'pending'}}"
             class="st-pill st-pill-wait"
-          >准备中…</text>
+          >准备照片</text>
 
           <block wx:elif="{{item.status === 'uploading'}}">
-            <text class="st-pill st-pill-live">上传中 {{item.progress}}%</text>
+            <text class="st-pill st-pill-live">正在上传 {{item.progress}}%</text>
             <view class="bar">
               <view class="bar-fill" style="width: {{item.progress}}%;"></view>
             </view>
           </block>
 
-          <text wx:elif="{{item.status === 'done'}}" class="st-pill st-pill-done">已存好</text>
+          <text wx:elif="{{item.status === 'done'}}" class="st-pill st-pill-done">已收到</text>
 
           <block wx:else>
             <!-- 失败：不可重试的（如原图已失效）只给「移除」，绝不静默消失 -->

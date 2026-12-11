@@ -1,8 +1,8 @@
 <!--
-  preview.wxml — 整页通栏黑底 + 底部三控件
+  preview.wxml — 整页通栏黑底 + 底部两个操作
 
   没有自定义顶栏、没有计数、没有关闭键：原生导航栏已经提供返回，
-  swiper 滑动本身就说明「还有别的图」。界面元素越少，底部三个动作越明确。
+  swiper 滑动本身就说明「还有别的图」。界面元素越少，底部操作越明确。
 -->
 <view class="pv">
   <swiper class="pv-body" current="{{index}}" bindchange="onSwiperChange" duration="220">
@@ -48,25 +48,17 @@
     <text class="pv-hint">这张还在处理，稍后再看</text>
   </view>
 
-  <!--
-    底部三控件：内容区 686 = 462 + 16 + 96 + 16 + 96。
-    星标与删除是 96×96 圆形热区，图标 40rpx。
-  -->
+  <!-- 底部两个操作：设为当前照片与收藏。 -->
   <view wx:if="{{list.length > 0}}" class="pv-foot">
-    <view class="pv-row {{netBlocked ? 'is-disabled' : ''}}">
-      <view class="pv-primary pv-primary-{{btnKind}}" bindtap="onSetCurrent">{{btnText}}</view>
+    <view class="pv-row">
+      <view
+        class="pv-primary pv-primary-{{btnKind}} {{btnDisabled ? 'is-disabled' : ''}}"
+        bindtap="onSetCurrent"
+      >{{btnText}}</view>
 
-      <!-- 收藏：描边星 ☆ / 实心星 ★ 是状态的主载体，颜色只是第二载体 -->
-      <view class="pv-circle" bindtap="onToggleFavorite">
+      <view class="pv-favorite" bindtap="onToggleFavorite">
         <text class="pv-glyph {{favOn ? 'pv-glyph-on' : ''}}">{{favOn ? '★' : '☆'}}</text>
-      </view>
-
-      <!-- 删除：点击后二次确认，不直接删 -->
-      <view class="pv-circle" bindtap="onDelete">
-        <view class="pv-trash">
-          <view class="pv-trash-lid"></view>
-          <view class="pv-trash-body"></view>
-        </view>
+        <text class="pv-favorite-label">{{favOn ? '已收藏' : '收藏'}}</text>
       </view>
     </view>
 

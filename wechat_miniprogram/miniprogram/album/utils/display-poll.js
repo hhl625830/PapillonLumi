@@ -1,12 +1,10 @@
 /**
  * display-poll.js — 「命令已发出 → 相框已上屏」的对账循环（§7.2）
  *
- * **三页共用的唯一一份轮询实现**（预览 / 传照片 / 找照片）。
+ * 预览页使用的唯一轮询实现。
  *
- * 之前三页各抄了一遍：同一套 +2/+6/+14/+30s 时序、同一条「单次请求失败不改判」
- * 规则、同一段 globalData 跨页写入 —— 三份各约 50 行，只有日志标签不同。
- * 改一处忘另两处，就会有一页开始骗人（说「没发出去」或说「已经显示」），
- * 而这恰恰是 V1.4 要消灭的模式：同一份逻辑不许有第二套渲染。
+ * 轮询只发生在用户明确操作后的预览页。首页读取这份共享状态，不另发命令；
+ * 上传完成不启动显示轮询。
  *
  * 职责边界（三者严格分工，互不越界）：
  *   display-state.js  纯判定，无 IO 无定时器          ← 判
@@ -18,14 +16,14 @@
  */
 const { decide, MAX_ATTEMPT } = require('./display-state')
 
-/** 4 次对账的时点。改这里 = 改三页，不许各页各写一份 */
+/** 4 次对账的时点。 */
 const POLL_OFFSETS_MS = [2000, 6000, 14000, 30000]
 
 /**
  * @param {object} opts
  * @param {() => Promise<object>} opts.fetchHousehold 拉 GET /v1/households/me（由页面注入，本模块不碰网络层）
  * @param {(verdict: object) => void} opts.onVerdict 拿到结论后怎么渲染（页面自己的 applyDisplayState）
- * @param {string} [opts.tag] console 前缀，'preview' / 'upload' / 'chat'
+ * @param {string} [opts.tag] console 前缀
  * @param {() => boolean} [opts.isAlive] 页面是否还活着（onUnload 后不再回写，避免 setData on unmounted page）
  * @returns {{start: Function, stop: Function, assetId: Function, polls: Function}}
  */
@@ -43,6 +41,7 @@ function createTracker(opts) {
 
   /** 当前在追的那张。换张时旧定时器必须全部失效 */
   let current = ''
+  let currentDeviceId = ''
   /** 已经拿到的对账结果，按 attempt 递增喂给 decide() */
   let polls = []
   let timers = []
@@ -75,7 +74,10 @@ function createTracker(opts) {
     let poll = null
     try {
       const household = await fetchHousehold()
-      const device = ((household && household.devices) || [])[0]
+      const devices = (household && household.devices) || []
+      const device = currentDeviceId
+        ? devices.find((candidate) => candidate && candidate.device_id === currentDeviceId)
+        : devices[0]
       poll = {
         attempt,
         nowShowingAssetId: (device && device.now_showing && device.now_showing.asset_id) || '',
@@ -105,9 +107,10 @@ function createTracker(opts) {
     emit(decide({ wantAssetId, polls }))
   }
 
-  function start(assetId) {
+  function start(assetId, deviceId) {
     stop()
     current = assetId || ''
+    currentDeviceId = deviceId || ''
     polls = []
     stopped = false
     timers = offsets.map((offset, i) =>

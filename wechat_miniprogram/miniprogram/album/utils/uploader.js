@@ -21,6 +21,7 @@ const { API, ENV } = require('./constants')
 const { callContainer } = require('./cloud-call')
 const request = require('./request')
 const exif = require('./exif')
+const place = require('./place')
 
 /** 单层 PUT 超时：1MB 以内的图在弱网下 120s 足够（wx.request 通道） */
 const PUT_TIMEOUT_MS = 120000
@@ -99,7 +100,7 @@ function pickHeader(header, name) {
  * 服务端配额扣减与实际存储量一致，也才能校验单张 ≤2MB 的上限。
  * 若后端理解为「原图字节」，双方需对齐后再改，不改会造成配额口径偏差。
  */
-function ticketBody(item) {
+function ticketBody(item, includePlace) {
   const layers = []
   LAYER_ORDER.forEach((name) => {
     const l = item.layers[name]
@@ -122,7 +123,8 @@ function ticketBody(item) {
   if (item.mediaType) body.media_type = item.mediaType
   if (item.perceptualHash) body.perceptual_hash = item.perceptualHash
   // V1.6：只传粗地名文本，绝不传坐标；没有就整个键不加
-  if (item.placeName || item.placeCity || item.placeDistrict) {
+  const placeAllowed = typeof includePlace === 'boolean' ? includePlace : place.isEnabled()
+  if (placeAllowed && (item.placeName || item.placeCity || item.placeDistrict)) {
     body.place = {
       name: item.placeName || '',
       city: item.placeCity || '',
@@ -270,7 +272,9 @@ async function putWithRetry(put, buf, token) {
 
 /** 三步之一：申请票 */
 async function requestTicket(item, idemKey) {
-  const res = await request.post(API.uploadTickets, ticketBody(item), { idempotencyKey: idemKey })
+  const res = await place.withTicket((includePlace) =>
+    request.post(API.uploadTickets, ticketBody(item, includePlace), { idempotencyKey: idemKey })
+  )
   if (!res || !res.asset_id) throw fail('SERVER', 'ticket missing asset_id')
   res.__fetchedAt = Date.now()
   return res
@@ -498,6 +502,7 @@ module.exports = {
   runPool,
   makeKeys,
   abort,
+  ticketBody,
   /* 单测可直接驱动一层 PUT（容器 / wx.request 两条分支） */
   putLayer,
   CONTAINER_PUT_TIMEOUT_MS

@@ -31,7 +31,7 @@ function poll(attempt, nowShowingAssetId, deviceOnline, assetDeleted) {
 test('① 首次（attempt 1）即命中 → shown', () => {
   const r = decide({ wantAssetId: WANT, polls: [poll(1, WANT, true)] })
   assert.equal(r.state, 'shown')
-  assert.match(r.text, /已经显示/)
+  assert.match(r.text, /已在相框上/)
   assert.equal(r.canRetry, false)
   assert.equal(r.continuePolling, false)
 })
@@ -46,7 +46,7 @@ test('③ 四次都不命中且始终在线 → timeout，且可重试', () => {
   const polls = [1, 2, 3, 4].map((n) => poll(n, OTHER, true))
   const r = decide({ wantAssetId: WANT, polls })
   assert.equal(r.state, 'timeout')
-  assert.match(r.text, /没反应|再试/)
+  assert.match(r.text, /相框还没换图/)
   assert.equal(r.canRetry, true)
   assert.equal(r.continuePolling, false)
 })
@@ -89,7 +89,7 @@ test('⑧ 命中后才掉线 → 仍是 shown，不回退', () => {
 test('⑨ 空 polls（刚受理，尚无结果）→ pending 且继续轮询', () => {
   const r = decide({ wantAssetId: WANT, polls: [] })
   assert.equal(r.state, 'pending')
-  assert.match(r.text, /几秒内|已发送/)
+  assert.match(r.text, /已发送，相框联网后会显示/)
   assert.equal(r.canRetry, false)
   assert.equal(r.continuePolling, true)
 })

@@ -131,72 +131,46 @@
 
 .result-cell {
   position: relative;
-  /*
-   * 311 → 303：设计稿 §3.3 写 263×158，但 686 卡 − padding 48 = 638，
-   * 两格 263+16 只有 542，剩 96rpx 空档（设计稿自身的算术疏漏）。
-   * 居中摆会像"少了一列"，所以按可用宽度反推：
-   *   638 = 303×2 + 8×4（左右各 8 外边距）→ 正好填满，且 1 张时仍然居中。
-   * 高度 182 维持 5:3（与相框 800×480 同比，303/182 = 1.665）。
-   */
   width: 303rpx;
-  height: 182rpx;
-  margin: 0 8rpx 16rpx 8rpx;
+  margin: 0 8rpx 20rpx;
   border-radius: var(--radius-s);
-  background-color: var(--separator);
-  overflow: hidden;
-}
-
-/* 选中载体①：4rpx 描边（box-shadow 不占布局，网格不会因为选中而错位） */
-.result-cell-on {
-  box-shadow: 0 0 0 4rpx var(--text-primary);
+  overflow: visible;
 }
 
 .result-img {
+  display: block;
   width: 100%;
-  height: 100%;
+  height: 182rpx;
+  border-radius: var(--radius-s);
+  background-color: var(--separator);
 }
 
 .result-img-empty {
   background-color: var(--separator);
 }
 
-/* 选中载体③：未选中格压暗 */
-.result-veil {
+/* 结果卡片可点击进入大图预览。 */
+.result-open-hint {
   position: absolute;
-  left: 0;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  top: 8rpx;
+  right: 8rpx;
+  padding: 6rpx 12rpx;
+  border-radius: var(--radius-s);
   background-color: var(--img-scrim);
-}
-
-/* 选中载体②：右上角「已选」徽标（高 40，22rpx 白字，不透明胶囊底） */
-.result-badge {
-  position: absolute;
-  right: 0;
-  top: 0;
-  height: 40rpx;
-  padding: 0 12rpx;
-  border-radius: 0 var(--radius-s) 0 var(--radius-s);
-  background-color: var(--tag-ready-bg);
-  display: flex;
-  align-items: center;
-}
-
-.result-badge-text {
-  font-size: var(--font-badge);
-  line-height: var(--lh-badge);
-  color: var(--tag-ready-text);
-  font-weight: 500;
+  color: var(--pv-icon);
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
 }
 
 .result-meta {
   display: block;
-  margin-top: 12rpx;
+  margin-top: 8rpx;
   font-size: var(--font-caption);
   line-height: var(--lh-footnote);
   color: var(--text-primary);
-  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .result-count {
@@ -205,17 +179,6 @@
   font-size: var(--font-caption);
   line-height: var(--lh-footnote);
   color: var(--text-secondary);
-}
-
-/* 主按钮 638 = 686 − 48（卡的净宽），字号/字重按 §3.3 的 34/600 */
-.result-btn {
-  margin-top: 16rpx;
-  width: 100%;
-}
-
-.main-btn {
-  font-size: var(--font-body);
-  font-weight: 600;
 }
 
 /* ================= 空结果 / 发送失败 ================= */
@@ -240,6 +203,19 @@
   line-height: var(--lh-footnote);
   color: var(--text-secondary);
   text-align: center;
+}
+
+.result-action {
+  margin-top: 24rpx;
+  min-height: 88rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-m);
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font-size: var(--font-body);
+  font-weight: 600;
 }
 
 .scroll-gap {

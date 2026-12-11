@@ -105,6 +105,59 @@
   min-width: 0;
 }
 
+.place-state {
+  margin-right: 16rpx;
+  padding: 6rpx 14rpx;
+  border-radius: var(--radius-l);
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+}
+
+.place-state-on {
+  background-color: var(--status-online-bg);
+  color: var(--status-online-text);
+}
+
+.place-state-off {
+  background-color: var(--status-offline-bg);
+  color: var(--status-offline-text);
+}
+
+.place-state-progress {
+  background-color: var(--status-offline-bg);
+  color: var(--status-offline-text);
+}
+
+.place-state-error {
+  background-color: var(--status-offline-bg);
+  color: var(--danger);
+}
+
+.place-error {
+  padding: 0 32rpx 20rpx;
+}
+
+.place-error-text,
+.place-error-detail {
+  display: block;
+  font-size: var(--font-caption);
+  line-height: var(--lh-caption);
+}
+
+.place-error-text {
+  color: var(--text-primary);
+}
+
+.place-error-detail {
+  margin-top: 8rpx;
+  color: var(--danger);
+}
+
+.place-retry .row-label {
+  color: var(--danger);
+}
+
 /* ================= 右箭头 ================= */
 
 .chev {

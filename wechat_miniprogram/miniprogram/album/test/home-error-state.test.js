@@ -227,6 +227,34 @@ test('H11 applyData 黑盒：合法设备 → ready，且摘要写进 globalData
   assert.equal(p.data.cacheCount, '3 张')
 })
 
+test('已有照片刷新失败时保留网格，显示明确重试入口；相框状态条不触发下发', async () => {
+  requestImpl = (opts) => opts.fail(new Error('offline'))
+  const p = fresh()
+  const cachedPhotos = [{ asset_id: 'cached-1', thumb_url: 'wxfile://cached.jpg' }]
+  p.data.scene = 'ready'
+  p.data.photos = cachedPhotos
+
+  await quiet(() => p.load(false))
+
+  assert.equal(p.data.scene, 'ready')
+  assert.equal(p.data.photos, cachedPhotos)
+  assert.equal(p.data.staleError, true)
+  let showSkeleton
+  p.load = (value) => {
+    showSkeleton = value
+  }
+  p.retry()
+  assert.equal(showSkeleton, false, '已有照片时重试不应清空网格显示骨架')
+
+  const wxml = fs.readFileSync(path.join(__dirname, '../pages/home/home.wxml'), 'utf8')
+  const js = fs.readFileSync(path.join(__dirname, '../pages/home/home.js'), 'utf8')
+  assert.match(wxml, /连接中断，已显示的照片仍可查看/)
+  assert.match(wxml, /class="foot-retry" bindtap="retry">重试/)
+  assert.doesNotMatch(wxml, /frame-card" bindtap=/)
+  assert.match(wxml, /bindtap="goSettings"/)
+  assert.doesNotMatch(js, /onFrameTap|retrySend/)
+})
+
 test('H4 WXML 真的绑定了 errDesc，且错误块里不再有硬编码正文', () => {
   const wxml = fs.readFileSync(path.join(__dirname, '../pages/home/home.wxml'), 'utf8')
   assert.ok(wxml.indexOf('{{errDesc}}') >= 0, 'home.wxml 必须绑定 {{errDesc}}')

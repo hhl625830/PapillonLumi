@@ -52,7 +52,9 @@ Page({
     cacheText: '—',
     version: versionText(),
     /** V1.6：地点索引开关；默认开，关闭后清空已落库粗地名 */
-    placeIndexEnabled: true
+    placeIndexEnabled: true,
+    placeState: 'enabled',
+    placeError: ''
   },
 
   /** 解绑是网络写操作，防连点（第二次一定会 404，用户会看到莫名报错） */
@@ -65,32 +67,111 @@ Page({
   _dupBusy: false,
 
   onLoad() {
-    this.setData({ placeIndexEnabled: place.isEnabled() })
+    this.syncPlaceState()
     this.load()
   },
 
-  /** 地点索引开关：关闭前二次确认，避免用户误以为会删照片 */
+  onShow() {
+    this.syncPlaceState()
+  },
+
+  syncPlaceState() {
+    const state = place.getState()
+    const placeState = state.storageError
+      ? 'storage_error'
+      : state.clearing
+      ? 'clearing'
+      : state.cleanupPending
+      ? 'failed'
+      : state.enabled
+      ? 'enabled'
+      : 'disabled'
+    this.setData({
+      placeIndexEnabled: state.enabled,
+      placeState,
+      placeError: state.storageError ? '无法读取地点设置，当前按关闭处理。' : ''
+    })
+  },
+
+  /** 地点索引开关：确认后关闭并等待旧地点清理完成。 */
   onPlaceToggle(e) {
     const on = !!(e && e.detail && e.detail.value)
     if (on) {
-      place.setEnabled(true)
-      this.setData({ placeIndexEnabled: true })
+      if (this._placeBusy) return this.syncPlaceState()
+      place
+        .setEnabled(true)
+        .then(() => this.syncPlaceState())
+        .catch((err) => {
+          console.error('[settings] 开启地点索引失败', err)
+          this.syncPlaceState()
+          wx.showToast({ title: '地点索引暂时无法开启', icon: 'none' })
+        })
       return
     }
+    this.syncPlaceState()
     wx.showModal({
       title: '关闭地点索引',
       content: '关闭后，新照片不再记录城市/区县，已记录的地点会被清空。照片本身不会删除。',
       confirmText: '关闭并清空',
       cancelText: '取消',
       success: (res) => {
-        if (!res.confirm) {
-          this.setData({ placeIndexEnabled: true })
-          return
-        }
-        this.setData({ placeIndexEnabled: false })
-        place.setEnabled(false).catch(() => {})
+        if (res.confirm) this.closePlaceIndex()
+        else this.syncPlaceState()
+      },
+      fail: (err) => {
+        this.syncPlaceState()
+        console.warn('[settings] 关闭地点索引确认弹窗失败', (err && err.errMsg) || err)
+        wx.showToast({ title: '无法打开确认窗口', icon: 'none' })
       }
     })
+  },
+
+  async closePlaceIndex() {
+    if (this._placeBusy) return
+    this._placeBusy = true
+    this.setData({
+      placeIndexEnabled: false,
+      placeState: 'clearing',
+      placeError: ''
+    })
+    try {
+      await place.setEnabled(false)
+      this.syncPlaceState()
+    } catch (err) {
+      console.error('[settings] 地点清理失败', err)
+      this.setData({
+        placeIndexEnabled: false,
+        placeState: 'failed',
+        placeError: (err && err.message) || '清除地点失败，请重试。'
+      })
+      wx.showToast({ title: '地点清理未完成', icon: 'none' })
+    } finally {
+      this._placeBusy = false
+    }
+  },
+
+  async retryPlaceClear() {
+    if (this._placeBusy || this.data.placeState !== 'failed') return
+    this._placeBusy = true
+    this.setData({ placeState: 'clearing', placeError: '' })
+    try {
+      await place.setEnabled(false)
+      this.syncPlaceState()
+    } catch (err) {
+      console.error('[settings] 重试地点清理失败', err)
+      this.setData({
+        placeIndexEnabled: false,
+        placeState: 'failed',
+        placeError: (err && err.message) || '清除地点失败，请重试。'
+      })
+      wx.showToast({ title: '地点清理未完成', icon: 'none' })
+    } finally {
+      this._placeBusy = false
+    }
+  },
+
+  retryPlaceState() {
+    this.syncPlaceState()
   },
 
   onUnload() {

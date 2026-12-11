@@ -4,7 +4,7 @@
  * 设计规格：V1.4 §3.2（传照片页；原 upload-v1.0.md 的底部栏与状态词汇已被本版取代）
  *
  * 链路：选图 → 隐私闸门 → 三层转码（串行，单 canvas）→ 申请票 → 三层 PUT（并发单位=照片，≤3）
- *      → confirm 回填 etags → 已存好
+ *      → confirm 回填 etags → 已收到
  *
  * 续传（开发文档 §6.3）：每层 PUT 成功即把 ETag 落盘，重进页面按 upload_id 还原，
  * 已完成的层直接跳过。票过期则降级为普通重传 —— 契约没有续签接口，不假装能续。
@@ -15,7 +15,6 @@
  *   D13 删掉从未被 wxml 绑定的 goBack()。
  */
 const {
-  API,
   UPLOAD_ERROR_TEXT,
   UPLOAD_ERROR_RETRYABLE,
   exifStageText,
@@ -28,20 +27,6 @@ const uploader = require('../../utils/uploader')
 const resume = require('../../utils/resume')
 const place = require('../../utils/place')
 const store = require('../../utils/store')
-const command = require('../../utils/command')
-const { get } = require('../../utils/request')
-const { createTracker } = require('../../utils/display-poll')
-
-/**
- * 下发结果 → 状态条文案（V1.4 §7.5 的「上传页状态条」列）。
- * 页面只做渲染映射，判定全在 utils/display-state.js 的纯函数里（AC-31）。
- */
-const DISPLAY_TEXT = {
-  pending: '正在发送到相框',
-  shown: '✓ 在相框上',
-  offline: '相框离线，联网后自动显示',
-  timeout: '相框还没换图，点这里重发'
-}
 
 let seq = 0
 
@@ -58,17 +43,17 @@ Page({
     btnMode: 'noop',
     /** 续传提示条（upload-v1.0.md §6 变体）：{ visible, text } */
     resumeBanner: { visible: false, text: '' },
-    /**
-     * 上传完成后浮出的持久状态条（§3.2 状态矩阵）。
-     * kind: pending | shown | offline | timeout | unbound | network | partial
-     * 它是「已存好之后到底上没上屏」的唯一载体 —— toast 只有 2s，不能当唯一载体（P12）。
-     */
-    statusBar: { visible: false, kind: '', text: '', link: false, retry: false },
-    /**
-     * V1.6 iOS 兜底：整批都没有 EXIF 时，给一次可跳过的批量补录。
-     * 只在当前批次内生效，不阻塞上传。
-     */
-    metaPrompt: { visible: false, date: '', city: '' }
+    /** 仅用于部分成功提示；设备展示状态由首页/预览页负责。 */
+    statusBar: { visible: false, kind: '', text: '' },
+    /** 当前批次有照片缺少可搜索信息时，给一次可跳过的批量补录。 */
+    metaPrompt: {
+      visible: false,
+      date: '',
+      city: '',
+      cityVisible: false,
+      cityError: '',
+      applyDisabled: true
+    }
   },
 
   onLoad() {
@@ -81,6 +66,19 @@ Page({
      */
     this._layerBuffers = {}
     this.restore()
+  },
+
+  onShow() {
+    if (!this.data.metaPrompt.visible) return
+    const cityVisible = place.isEnabled()
+    const prompt = this.data.metaPrompt
+    const date = String(prompt.date || '').trim()
+    const city = cityVisible ? String(prompt.city || '').trim() : ''
+    const cityTooLong = cityVisible && Array.from(city).length > 32
+    this.setData({
+      'metaPrompt.cityVisible': cityVisible,
+      'metaPrompt.applyDisabled': cityTooLong || (!date && !city)
+    })
   },
 
   onReady() {
@@ -101,12 +99,6 @@ Page({
     items.forEach((it) => uploader.abort(it.id))
     this._layerBuffers = {}
     this._destroyed = true
-    this.stopDisplayTracking()
-  },
-
-  /** 切后台立即停对账轮询（§7.2），不在后台耗流量 */
-  onHide() {
-    this.stopDisplayTracking()
   },
 
   /**
@@ -203,8 +195,7 @@ Page({
       placeCity: '',
       placeDistrict: '',
       placeSource: '',
-      metaText: '',
-      pushState: ''
+      metaText: ''
     }
   },
 
@@ -231,19 +222,12 @@ Page({
       sizeType: ['original'],
       success: (res) => {
         const added = res.tempFiles.map((f) => this.buildItem(f))
-        // 这一批的第一张：上传完成后优先推它，符合「我刚选的就该先看到」
-        this._batchHeadId = added.length ? added[0].id : null
         this._batchIds = added.map((it) => it.id)
         this._metaPromptShown = false
-        // 新一轮上传，允许再次自动上屏
-        this._autoDisplayTried = false
-        /* 新一批照片意味着上一次的「已存好 · …」结论不再代表当前状态，先撤掉；
-         * 同时解除对状态条的锁，让 refreshButton 能重新接管（部分失败那种情况） */
-        this._statusSource = ''
         this.setData(
           {
             items: this.data.items.concat(added),
-            statusBar: { visible: false, kind: '', text: '', link: false, retry: false }
+            statusBar: { visible: false, kind: '', text: '' }
           },
           () => {
             this.refreshButton()
@@ -283,7 +267,7 @@ Page({
       /*
        * 选完图先入 transcoding，不是直接进 pending。
        * 转码没跑完就允许上传，等于把原图和元数据一起发出去 —— 违反「本期不上传原始原图」。
-       * 界面上 transcoding / queued / pending 三个内部态合并成同一个词「准备中…」（D11）。
+       * 界面上 transcoding / queued / pending 三个内部态合并为「准备照片」。
        */
       status: tooLarge ? 'failed' : 'transcoding',
       errorCode: tooLarge ? 'TOO_LARGE' : '',
@@ -300,9 +284,7 @@ Page({
       placeCity: '',
       placeDistrict: '',
       placeSource: '',
-      metaText: '',
-      /* 与行状态**并列**的另一件事：这张有没有上相框（'' | 'pending' | 'shown'） */
-      pushState: ''
+      metaText: ''
     }
   },
 
@@ -433,10 +415,7 @@ Page({
     const items = this.data.items.filter((it) => it.id !== id)
     this.setData({ items }, () => {
       this.refreshButton()
-      /* 移除的常常是最后一条失败项。此时队列已经空了，必须重新判一次「都做完了吗」，
-       * 否则状态条停在「已存好 N 张」，那唯一一张成功照片的上屏结论永远不出现 */
-      this._autoDisplayTried = false
-      this._quietDisplay = false
+      /* 移除最后一条失败项后，重新检查当前批次是否已结束。 */
       this.checkAllDone()
     })
   },
@@ -446,11 +425,6 @@ Page({
     const id = e.currentTarget.dataset.id
     const target = this.data.items.find((it) => it.id === id)
     if (!target) return
-
-    /* 重试成功意味着「全部完成」，那时应当重新自动上屏一次并把状态条交还给推送结论 ——
-     * 上一轮因为「还有的失败」而让位给了「已存好 N 张」，这里把闸门放开 */
-    this._autoDisplayTried = false
-    this._quietDisplay = false
 
     const backTo = target.layers ? 'pending' : 'transcoding'
     const items = this.data.items.map((it) =>
@@ -480,9 +454,6 @@ Page({
   retryAll() {
     const failed = this.data.items.filter((it) => it.status === 'failed' && it.retryable)
     if (failed.length === 0) return
-
-    this._autoDisplayTried = false
-    this._quietDisplay = false
 
     const items = this.data.items.map((it) =>
       it.status === 'failed' && it.retryable
@@ -514,7 +485,7 @@ Page({
     if (targets.length === 0) return
 
     this._uploading = true
-    // 先把全部待传项标成 queued，再由并发池把前 3 张转成 uploading（两者界面上都是「准备中…」/进度）
+    // 先把全部待传项标成 queued，再由并发池把前 3 张转成 uploading。
     const queued = this.data.items.map((it) =>
       it.status === 'pending' ? Object.assign({}, it, { status: 'queued' }) : it
     )
@@ -643,174 +614,7 @@ Page({
     if (active.length === 0) {
       this.setData({ phase: 'done' })
       this.refreshButton()
-      this.autoDisplayFirst()
     }
-  },
-
-  /* ================= 上屏：下发 → 对账（V1.4 §7） ================= */
-
-  /**
-   * 状态条写入的唯一入口。
-   *
-   * `_statusSource = 'push'` 表示当前这条是「下发/对账」的结论，refreshButton()
-   * 就不再拿「部分失败」把它盖掉；新一批照片进来时该锁被清空（见 doChooseImages）。
-   */
-  setStatusBar(next) {
-    const kind = next.kind || ''
-    this._statusSource = kind === 'partial' ? '' : 'push'
-    this.setData({
-      statusBar: {
-        visible: true,
-        kind,
-        text: next.text || '',
-        link: !!next.link,
-        retry: !!next.retry
-      }
-    })
-  },
-
-  /**
-   * 状态条的对外写入口。
-   *
-   * 部分失败时状态条归「已存好 N 张」所有（§3.2 状态矩阵）：推送照做，但结论只写行内徽标，
-   * 不抢状态条 —— 否则用户看不到「还有 2 张要重试」这件事，而那是他此刻唯一能做的动作。
-   */
-  writeBar(next) {
-    if (this._quietDisplay && next.kind !== 'partial') return
-    this.setStatusBar(next)
-  },
-
-  /**
-   * 上传完成后直接把第一张推到相框。
-   *
-   * 用户传照片的唯一目的就是「让相框显示它」。原来传完只停在「已完成」，
-   * 还要切到相册页长按那张图才会出现「设为相框当前照片」—— 这一步纯属多余，
-   * 而多数人会以为「传完就该自己显示」，看不到就会怀疑没传成功。
-   *
-   * 只推一张（第一张成功的），不批量刷屏：一次上传 9 张全推过去，
-   * 相框会连续换图，反而像个故障。
-   *
-   * 成功 = 服务端**受理**（202 + command_id），不是上屏。上屏由 decide() 的 4 态判定，
-   * 结论落在状态条上 —— toast 只有 2s，不能当唯一载体（P12）。
-   */
-  autoDisplayFirst() {
-    if (this._autoDisplayTried) return
-
-    const head = this.data.items.find(
-      (it) => it.id === this._batchHeadId && it.status === 'done' && it.assetId
-    )
-    const first = head || this.data.items.find((it) => it.status === 'done' && it.assetId)
-    // 首批全失败时不能置位：用户重试成功后仍要自动上屏，否则核心承诺失效
-    if (!first) return
-    this._autoDisplayTried = true
-
-    this._displayItemId = first.id
-    this._trackAssetId = first.assetId
-    /* 还有可重试的失败时，状态条留给「已存好 N 张」，这次推送只更新行内徽标 */
-    this._quietDisplay = this.data.items.some((it) => it.status === 'failed' && it.retryable)
-    /* 立刻写「正在发送到相框」：这是本机事实（请求正在路上），不是对相框的猜测 */
-    this.writeBar({ kind: 'pending', text: '已存好 · ' + DISPLAY_TEXT.pending })
-    this.patchItem(first.id, { pushState: 'pending' })
-
-    command
-      .pushDisplay({ assetId: first.assetId })
-      .then((res) => {
-        if (this._destroyed) return
-        wx.showToast({ title: command.toastFor(res), icon: 'none', duration: 2000 })
-        if (res.deviceOnline === false) {
-          /* 发送时就离线：命令已落库排队，直接落 offline，不在离线设备上耗 30s */
-          this.applyDisplayState({ state: 'offline', canRetry: false, continuePolling: false })
-          return
-        }
-        this.startDisplayTracking(first.assetId)
-      })
-      .catch((err) => {
-        if (this._destroyed) return
-        const d = command.describeError(err)
-        if (d.code === 'NO_DEVICE' || d.code === 'DEVICE_NOT_FOUND') {
-          /* 可预知、可引导：状态条 + 一个「连接相框」文字链（88 热区）。
-           * 什么都不说用户只会以为传丢了，然后重传一遍。 */
-          this.patchItem(first.id, { pushState: '' })
-          this.writeBar({
-            kind: 'unbound',
-            text: '已存好 · 绑定相框后才会显示',
-            link: true
-          })
-          if (d.code === 'DEVICE_NOT_FOUND') command.resetCache()
-          return
-        }
-        if (d.code === 'NETWORK' || /^BACKEND_/.test(d.code)) {
-          /* 网络/后端不可达：与「相框离线」是两件事，不能混（§7.5 末行） */
-          this.patchItem(first.id, { pushState: '' })
-          this.writeBar({ kind: 'network', text: '连不上服务' })
-          return
-        }
-        /* 其余（限流、5xx）：照片已经存好这个事实不受影响，仍给一个可重发的出口 */
-        this.patchItem(first.id, { pushState: '' })
-        this.writeBar({
-          kind: 'timeout',
-          text: '已存好 · ' + DISPLAY_TEXT.timeout,
-          retry: true
-        })
-      })
-  },
-
-  /**
-   * 对账器（懒建，不依赖 onLoad 跑没跑过）。
-   * 时序与「4 次都失败才算超时」的规则在 utils/display-poll.js，三页共用一份。
-   */
-  tracker() {
-    if (!this._tracker) {
-      this._tracker = createTracker({
-        fetchHousehold: () => get(API.householdMe),
-        onVerdict: (verdict) => this.applyDisplayState(verdict),
-        tag: 'upload',
-        isAlive: () => !this._destroyed
-      })
-    }
-    return this._tracker
-  },
-
-  /** 起 4 次对账（+2 / +6 / +14 / +30s）。时序改动只在 utils/display-poll.js 一处 */
-  startDisplayTracking(wantAssetId) {
-    this._trackAssetId = wantAssetId
-    this.tracker().start(wantAssetId)
-  },
-
-  stopDisplayTracking() {
-    if (this._tracker) this._tracker.stop()
-  },
-
-  /**
-   * 把 decide() 的结论落到状态条 + 行内徽标上。
-   * 这是**渲染映射**（§7.5），不是第二套状态机：这里没有一处额外判定条件。
-   */
-  applyDisplayState(verdict) {
-    const state = (verdict && verdict.state) || 'timeout'
-    /* 行内徽标只两种（§6.6）：待显示 ⏳ / 在相框上 ✓。超时不算结论，清空徽标 */
-    const badge = state === 'shown' ? 'shown' : state === 'timeout' ? '' : 'pending'
-
-    this.writeBar({
-      kind: state,
-      text: '已存好 · ' + (DISPLAY_TEXT[state] || DISPLAY_TEXT.timeout),
-      retry: !!(verdict && verdict.canRetry)
-    })
-    if (this._displayItemId) this.patchItem(this._displayItemId, { pushState: badge })
-    if (!verdict || !verdict.continuePolling) this.stopDisplayTracking()
-
-    /* globalData 的写入由 utils/display-poll.js 统一做（唯一写者），本页只管画 */
-  },
-
-  /** 状态条上的「点这里重发」：重新下发同一张（不是新一批照片） */
-  onStatusRetry() {
-    if (!this.data.statusBar.retry) return
-    this._autoDisplayTried = false
-    this.autoDisplayFirst()
-  },
-
-  /** 状态条上的「连接相框」文字链：绑定页只能由用户点击进入（H-R3） */
-  goBind() {
-    wx.navigateTo({ url: '/album/pages/bind/bind' })
   },
 
   /**
@@ -819,65 +623,128 @@ Page({
    */
   maybePromptMeta() {
     if (this._metaPromptShown || !this._batchIds || this._batchIds.length === 0) return
+    const placeEnabled = place.isEnabled()
     const batch = this.data.items.filter((it) => this._batchIds.indexOf(it.id) >= 0)
     const missing = batch.filter(
-      (it) => it.status === 'pending' && it.layers && !it.capturedAt && !it.placeName
+      (it) =>
+        it.status === 'pending' &&
+        it.layers &&
+        (!it.capturedAt ||
+          (placeEnabled && !it.placeName && !it.placeCity && !it.placeDistrict))
     )
     if (missing.length === 0) return
     this._metaPromptShown = true
     this._metaMissingIds = missing.map((it) => it.id)
-    const d = new Date()
-    const pad = (n) => (n < 10 ? '0' + n : String(n))
     this.setData({
       metaPrompt: {
         visible: true,
-        date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
-        city: ''
+        date: '',
+        city: '',
+        cityVisible: placeEnabled,
+        cityError: '',
+        applyDisabled: true
       }
     })
   },
 
   onMetaDateChange(e) {
-    this.setData({ 'metaPrompt.date': (e && e.detail && e.detail.value) || '' })
+    const date = (e && e.detail && e.detail.value) || ''
+    const cityEnabled = place.isEnabled()
+    const city = cityEnabled ? String(this.data.metaPrompt.city || '').trim() : ''
+    const cityTooLong = cityEnabled && Array.from(city).length > 32
+    this.setData({
+      'metaPrompt.date': date,
+      'metaPrompt.applyDisabled': cityTooLong || (!date && !city)
+    })
   },
 
   onMetaCityInput(e) {
-    this.setData({ 'metaPrompt.city': (e && e.detail && e.detail.value) || '' })
+    const city = (e && e.detail && e.detail.value) || ''
+    const cityEnabled = place.isEnabled()
+    const tooLong = cityEnabled && Array.from(String(city).trim()).length > 32
+    this.setData({
+      'metaPrompt.city': city,
+      'metaPrompt.cityError': tooLong ? '城市名称不能超过 32 个字' : '',
+      'metaPrompt.applyDisabled':
+        tooLong ||
+        (!String(this.data.metaPrompt.date || '').trim() &&
+          (!cityEnabled || !String(city).trim()))
+    })
   },
 
   skipMetaPrompt() {
     this._metaMissingIds = []
-    this.setData({ metaPrompt: { visible: false, date: '', city: '' } })
+    this.setData({
+      metaPrompt: {
+        visible: false,
+        date: '',
+        city: '',
+        cityVisible: false,
+        cityError: '',
+        applyDisabled: true
+      }
+    })
   },
 
   applyMetaPrompt() {
     const ids = this._metaMissingIds || []
     if (!ids.length) return this.skipMetaPrompt()
     const dateStr = String(this.data.metaPrompt.date || '').trim()
-    const city = String(this.data.metaPrompt.city || '').trim()
+    const placeEnabled = place.isEnabled()
+    const city = placeEnabled ? String(this.data.metaPrompt.city || '').trim() : ''
+    if (Array.from(city).length > 32) {
+      this.setData({ 'metaPrompt.cityError': '城市名称不能超过 32 个字' })
+      return
+    }
+    if (!dateStr && !city) return
+
     let iso = ''
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr)
     if (m) {
       // 取当天中午，避免 UTC 边界把「5月1日」显示成 4月30日
       const dt = new Date(+m[1], +m[2] - 1, +m[3], 12, 0, 0, 0)
-      if (!isNaN(dt.getTime())) iso = dt.toISOString()
+      if (
+        !isNaN(dt.getTime()) &&
+        dt.getFullYear() === Number(m[1]) &&
+        dt.getMonth() === Number(m[2]) - 1 &&
+        dt.getDate() === Number(m[3])
+      ) {
+        iso = dt.toISOString()
+      }
     }
+    if (dateStr && !iso) {
+      wx.showToast({ title: '日期无效，请重新选择', icon: 'none' })
+      return
+    }
+
     const items = this.data.items.map((it) => {
       if (ids.indexOf(it.id) < 0) return it
-      const capturedAt = iso || it.capturedAt
-      const placeName = city || it.placeName
+      const capturedAt = !it.capturedAt && iso ? iso : it.capturedAt
+      const hasPlace = !!(it.placeName || it.placeCity || it.placeDistrict)
+      const appliedCity = city && !hasPlace ? city : ''
       return Object.assign({}, it, {
         capturedAt,
-        placeName,
-        placeCity: city || it.placeCity,
-        placeDistrict: city ? '' : it.placeDistrict,
-        placeSource: city ? 'manual' : it.placeSource,
-        metaText: place.formatMeta(capturedAt, placeName)
+        placeName: it.placeName,
+        placeCity: appliedCity || it.placeCity,
+        placeDistrict: appliedCity ? '' : it.placeDistrict,
+        placeSource: appliedCity ? 'manual' : it.placeSource,
+        metaText: place.formatMeta(capturedAt, it.placeName || appliedCity)
       })
     })
     this._metaMissingIds = []
-    this.setData({ items, metaPrompt: { visible: false, date: '', city: '' } }, () =>
-      this.refreshButton()
+    this.setData(
+      {
+        items,
+        metaPrompt: {
+          visible: false,
+          date: '',
+          city: '',
+          cityVisible: false,
+          cityError: '',
+          applyDisabled: true
+        }
+      },
+      () => this.refreshButton()
     )
   },
 
@@ -903,10 +770,9 @@ Page({
     } else if (transcoding > 0) {
       /*
        * 转码未完成不允许上传：此时还没有 L0/L1/L2，也没有 content_sha256。
-       * 文案必须是「准备中…」—— 内部状态 transcoding / queued / pending 对用户是
-       * 同一件事（V1.4 §3.2 状态词汇表，D11），不能把内部机制写成用户文案。
+       * 内部状态 transcoding / queued / pending 对用户是同一件事，不能暴露内部机制。
        */
-      btnText = '准备中…'
+      btnText = '准备照片'
       btnDisabled = true
     } else if (this.data.phase === 'uploading' && active > 0) {
       /*
@@ -921,7 +787,7 @@ Page({
         if (it.status === 'uploading' || it.status === 'queued') return s + (it.progress || 0)
         return s
       }, 0)
-      btnText = '上传中 ' + Math.round(sum / live) + '%'
+      btnText = '正在上传 ' + Math.round(sum / live) + '%'
       btnDisabled = true
     } else if (retryableFailed > 0 && active === 0) {
       btnText = '重试 ' + retryableFailed + ' 张'
@@ -939,16 +805,25 @@ Page({
        * 也已经自动推给相框，却还要点一下才回去 —— 这一步对用户零收益，纯属流程尾巴。
        * 现在只陈述事实，返回靠系统返回键/侧滑；底栏仍保留「＋」，让他能继续加照片。
        */
-      btnText = done > 0 ? '已存好 ' + done + ' 张' : '请先选择照片'
+      btnText = done > 0 ? '已收到 ' + done + ' 张' : '请先选择照片'
       btnDisabled = true
     }
 
-    this.setData({ doneCount: done, failedCount: failed, btnText, btnDisabled, btnMode })
-
-    /* 部分失败：上方浮一条「已存好 N 张」，与底栏「重试 M 张」并存（§3.2 状态矩阵） */
-    if (this.data.phase === 'done' && done > 0 && retryableFailed > 0 && this._statusSource !== 'push') {
-      this.setStatusBar({ kind: 'partial', text: '已存好 ' + done + ' 张' })
-    }
+    const showPartialResult = this.data.phase === 'done' && done > 0 && failed > 0
+    this.setData({
+      doneCount: done,
+      failedCount: failed,
+      btnText,
+      btnDisabled,
+      btnMode,
+      statusBar: showPartialResult
+        ? {
+            visible: true,
+            kind: 'partial',
+            text: '已收到 ' + done + ' 张，' + failed + ' 张未成功'
+          }
+        : { visible: false, kind: '', text: '' }
+    })
   },
 
   onMainTap() {

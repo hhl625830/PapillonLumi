@@ -3,22 +3,66 @@
 /**
  * home.wxss — 相册页（V1.4 合并 home + gallery）
  *
- * 数值直接对应 docs/design/V1.4-小程序相册UI与交互重构.md §3.1 线框图。
- * 画板 750rpx，1rpx = 1px，内容区宽 = 750 − 32×2 = 686rpx。
+ * 版式沿用 docs/design/V1.4-小程序相册UI与交互重构.md §3.1 的交互结构，
+ * 视觉采用品牌暖纸色、编辑式标题与无重卡片的照片优先布局。
  *
- * 两条取值纪律：
- *   · **不出现任何十六进制色值**：颜色 / 字号 / 行高 / 圆角全部引用
- *     styles/variables.wxss 的 Token；视觉最小尺寸一律 ≥ 22rpx（AC-10）。
+ * 取值纪律：
+ *   · 不在本文件写死颜色；优先使用 app.wxss 的品牌 Token。
+ *   · 视觉最小尺寸一律 ≥ 22rpx（AC-10）。
  *   · 基础控件类（.card / .btn-primary / .btn-secondary / .skeleton / .is-disabled）
  *     定义在 styles/page-base.wxss，本文件**只做版式修饰**，不重复定义。
- *
- * 一处 Token 替换：设计稿写的是 `--radius-pill`，variables.wxss 里没有这个 Token
- * （本版不允许新增），一律用 `--radius-l`(40rpx) 代替 —— 它在 40 / 48 / 80 高
- * 的胶囊上都会被浏览器钳到高度的一半，视觉结果与「全圆角胶囊」完全一致。
  */
+
+page {
+  --bg-grouped: var(--color-paper);
+  --bg-card: var(--color-paper-raised);
+  --text-primary: var(--color-ink);
+  --text-secondary: var(--ink-64);
+  --text-tertiary: var(--ink-48);
+  --accent: var(--color-vermilion);
+  --accent-soft: var(--color-paper-deep);
+  --btn-primary-bg: var(--color-ink);
+  --btn-primary-text: var(--color-paper-raised);
+  --separator: var(--ink-10);
+  background-color: var(--bg-grouped);
+  color: var(--text-primary);
+}
 
 .page {
   padding: 0 32rpx;
+}
+
+/* ================= 编辑式标题 ================= */
+
+.album-heading {
+  padding-top: 44rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.heading-kicker {
+  font-size: var(--font-badge);
+  line-height: var(--lh-badge);
+  font-weight: 600;
+  letter-spacing: 2rpx;
+  color: var(--accent);
+}
+
+.heading-title {
+  margin-top: 8rpx;
+  font-size: var(--font-title-1);
+  line-height: var(--lh-title-1);
+  font-weight: 600;
+  letter-spacing: 1rpx;
+  color: var(--text-primary);
+}
+
+.heading-subtitle {
+  margin-top: 8rpx;
+  font-size: var(--font-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--text-secondary);
 }
 
 /* ================= 相框条（686×168，整条不可点） ================= */
@@ -27,11 +71,11 @@
   box-sizing: border-box;
   width: 100%;
   height: 168rpx;
-  margin-top: 24rpx;
-  /* 左留白 24；右侧不留，把 88×88 热区直接顶到卡片右边缘 */
-  padding-left: 24rpx;
-  /* 设计稿是 --radius-l(40)，比 .card 的 --radius-m 大一档，所以覆盖一次 */
-  border-radius: var(--radius-l);
+  margin-top: 32rpx;
+  padding-left: 0;
+  border-bottom: 2rpx solid var(--separator);
+  border-radius: 0;
+  background-color: transparent;
   display: flex;
   align-items: center;
 }
@@ -233,8 +277,13 @@
 /* ================= 动作行（331 + 24 + 331 = 686） ================= */
 
 .actions {
-  margin-top: 24rpx;
+  margin-top: 28rpx;
   display: flex;
+}
+
+.btn-primary,
+.btn-secondary {
+  border-radius: var(--radius-l);
 }
 
 .act-btn {
@@ -268,7 +317,7 @@
   position: sticky;
   top: 0;
   z-index: 10;
-  margin: 32rpx -32rpx 0 -32rpx;
+  margin: 28rpx -32rpx 0 -32rpx;
   /* 上下各 4：胶囊视觉 80，触摸高度 88 */
   padding: 4rpx 0;
   background-color: var(--bg-grouped);
@@ -302,7 +351,7 @@
   height: 80rpx;
   padding: 0 28rpx;
   border-radius: var(--radius-l);
-  background-color: var(--bg-card);
+  background-color: transparent;
   display: flex;
   align-items: center;
 }
@@ -344,7 +393,7 @@
   width: 218rpx;
   height: 218rpx;
   margin: 0 16rpx 24rpx 0;
-  border-radius: var(--radius-s);
+  border-radius: 20rpx;
   overflow: hidden;
   position: relative;
   /* 底灰：图没到时不是纯白洞，而是「这里有一张图待加载」 */
@@ -353,7 +402,8 @@
 
 /* 可点就要有按下去的反馈：不然用户以为这块网格是死的 */
 .grid-item-hover {
-  opacity: 0.86;
+  opacity: 0.82;
+  transform: scale(0.985);
 }
 
 .grid-img {
@@ -427,11 +477,13 @@
 /* ================= 空 / 错误 ================= */
 
 .center-block {
-  margin-top: 32rpx;
-  padding: 64rpx 32rpx;
+  margin-top: 48rpx;
+  padding: 72rpx 32rpx;
   display: flex;
   flex-direction: column;
   align-items: center;
+  background-color: transparent;
+  border-radius: 0;
 }
 
 .block-title {
@@ -478,10 +530,28 @@
   justify-content: center;
 }
 
+.foot-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
 .foot-text {
   font-size: var(--font-caption);
   line-height: var(--lh-caption);
   color: var(--text-secondary);
+}
+
+.foot-retry {
+  min-width: 88rpx;
+  min-height: 88rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  font-size: var(--font-callout);
+  line-height: var(--lh-callout);
+  font-weight: 500;
 }
 
 /* ================= 底部留白 ================= */

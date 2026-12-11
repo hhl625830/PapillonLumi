@@ -31,21 +31,19 @@
       <block wx:elif="{{reply}}">
         <!-- 有结果 -->
         <view wx:if="{{reply.kind === 'results'}}" class="card result-card">
-          <view wx:if="{{reply.ambiguous}}" class="tip-bar">
-            <text class="tip-text">不太确定，这是最接近的几张</text>
-          </view>
           <view wx:if="{{reply.degraded}}" class="tip-bar">
-            <text class="tip-text">图片理解暂时降级，结果可能不全</text>
+            <text class="tip-text">只检查了部分照片，结果可能不完整</text>
           </view>
 
           <view class="result-grid">
             <view
               wx:for="{{reply.items}}"
               wx:for-item="photo"
+              wx:for-index="photoIndex"
               wx:key="asset_id"
-              class="result-cell {{photo.asset_id === reply.selected ? 'result-cell-on' : ''}}"
-              data-id="{{photo.asset_id}}"
-              bindtap="selectPhoto"
+              class="result-cell"
+              data-index="{{photoIndex}}"
+              bindtap="openPhoto"
             >
               <image
                 wx:if="{{photo.thumb_local || photo.thumb_url}}"
@@ -58,35 +56,26 @@
               />
               <view wx:else class="result-img result-img-empty"></view>
 
-              <!-- 载体③：未选中格压暗（--img-scrim） -->
-              <view wx:if="{{photo.asset_id !== reply.selected}}" class="result-veil"></view>
-              <!-- 载体②：右上角「已选」徽标（载体①是 .result-cell-on 的 4rpx 描边） -->
-              <view wx:if="{{photo.asset_id === reply.selected}}" class="result-badge">
-                <text class="result-badge-text">已选</text>
-              </view>
+              <view class="result-open-hint">查看照片</view>
+              <text class="result-meta">{{photo.displayMeta}}</text>
             </view>
           </view>
 
-          <text wx:if="{{reply.selectedMeta}}" class="result-meta">{{reply.selectedMeta}}</text>
           <text class="result-count">{{reply.countText}}</text>
-
-          <view
-            class="btn-primary result-btn main-btn {{reply.btnDisabled ? 'is-disabled' : ''}}"
-            bindtap="setCurrent"
-          >{{reply.btnText}}</view>
         </view>
 
         <!-- 0 结果 -->
         <view wx:elif="{{reply.kind === 'empty'}}" class="card result-card result-empty">
-          <text class="result-empty-title">没找到相关的照片</text>
-          <text class="result-empty-desc">换个说法试试，加上时间、地点或画面内容。刚上传的照片可能要过几分钟。</text>
+          <text class="result-empty-title">没找到符合条件的照片</text>
+          <text class="result-empty-desc">可以修改搜索条件，再试一次。</text>
+          <view class="result-action" bindtap="editQuery">修改条件</view>
         </view>
 
-        <!-- 发送失败 / 网络不可达：两种原因共用一个结构，只换说明 -->
+        <!-- 搜索错误与零结果使用不同状态 -->
         <view wx:else class="card result-card result-empty">
-          <text class="result-empty-title">没发出去</text>
-          <text class="result-empty-desc">{{reply.kind === 'network' ? '「没找到服务」不是你的网络问题，稍后自动重试。' : '检查网络后，点下面重发。'}}</text>
-          <view class="btn-primary result-btn main-btn" bindtap="resend">重发</view>
+          <text class="result-empty-title">暂时无法查找照片</text>
+          <text class="result-empty-desc">请稍后重试。</text>
+          <view class="result-action" bindtap="resend">重试</view>
         </view>
       </block>
     </block>
@@ -99,6 +88,7 @@
     <input
       class="input"
       value="{{inputValue}}"
+      focus="{{focusInput}}"
       placeholder="写下想找什么照片…"
       placeholder-class="input-ph"
       bindinput="onInput"

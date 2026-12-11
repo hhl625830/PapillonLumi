@@ -155,44 +155,12 @@
 }
 
 /* 已上屏：文字 + 底色双载体（文案自带 ✓） */
-.status-bar-shown {
-  background-color: var(--status-online-bg);
-}
-
-.status-bar-shown .status-text {
-  color: var(--status-online-text);
-}
-
-/* 离线排队：常态，不是错误 —— 用排队橙而不是错误红 */
-.status-bar-offline {
+.status-bar-partial {
   background-color: var(--tag-indexing-bg);
 }
 
-.status-bar-offline .status-text {
+.status-bar-partial .status-text {
   color: var(--tag-indexing-text);
-}
-
-/* 未绑定：可引导，不是失败 */
-.status-bar-unbound {
-  background-color: var(--tag-indexing-bg);
-}
-
-.status-bar-unbound .status-text {
-  color: var(--tag-indexing-text);
-}
-
-/* 「连接相框」文字链：视觉一行字，热区补到 88×88（§6.2） */
-.status-link {
-  min-width: 88rpx;
-  min-height: 88rpx;
-  padding-left: 24rpx;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  font-size: var(--font-callout);
-  line-height: var(--lh-callout);
-  font-weight: 500;
-  color: var(--accent);
 }
 
 /* ================= 区块标题 ================= */
@@ -276,21 +244,9 @@
   text-overflow: ellipsis;
 }
 
-/* 失败副行：具体原因（「照片超过 30MB」「网络中断」…），绝不用「上传失败」四个字概括 */
+/* 失败副行展示可操作的具体原因。 */
 .item-error {
   color: var(--danger);
-}
-
-/* 上屏徽标：与行状态并列的第二行信息，24rpx */
-.item-push {
-  display: block;
-  font-size: var(--font-caption);
-  line-height: var(--lh-caption);
-  color: var(--tag-indexing-text);
-}
-
-.item-push-on {
-  color: var(--status-online-text);
 }
 
 /* 状态区右对齐，垂直居中于 128rpx 缩略图 */
@@ -447,7 +403,7 @@
   height: 10px;
 }
 
-/* V1.6 iOS 兜底：批量补录卡。只在整批无 EXIF 时出现，可跳过。 */
+/* 缺少可搜索信息时出现的批量补录卡。 */
 .meta-card {
   margin: 24rpx 32rpx 0;
   padding: 28rpx 28rpx 24rpx;
@@ -493,6 +449,23 @@
   text-align: right;
   font-size: var(--font-body);
   color: var(--text-primary);
+}
+
+.meta-error {
+  display: block;
+  margin-top: 4rpx;
+  color: var(--danger);
+  font-size: var(--font-caption);
+  line-height: var(--lh-footnote);
+  text-align: right;
+}
+
+.meta-disabled-note {
+  display: block;
+  margin-top: 12rpx;
+  color: var(--text-secondary);
+  font-size: var(--font-caption);
+  line-height: var(--lh-footnote);
 }
 
 .meta-actions {

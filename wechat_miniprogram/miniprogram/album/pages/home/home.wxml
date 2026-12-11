@@ -2,6 +2,7 @@
   home.wxml — 相册页（V1.4 合并 home + gallery，唯一的照片主页）
 
   结构对应 docs/design/V1.4-...md §3.1 线框图：
+    编辑式标题
     相框条 686×168（整条不可点，只有箭头 88×88 / S4 的「连接相框」可点）
     → 动作行 传照片 331×96 + 找照片 331×96
     → 筛选条（sticky top:0，滚动时始终可见）
@@ -15,12 +16,15 @@
 -->
 <view class="page">
 
+  <view class="album-heading">
+    <text class="heading-kicker">PAPILLON · 相册</text>
+    <text class="heading-title">好好珍藏</text>
+    <text class="heading-subtitle">把喜欢的照片，留在相框里</text>
+  </view>
+
   <!-- ================= 相框条：§3.1.1 九态 S0–S8 ================= -->
-  <!--
-    整条只有 S7（超时未上屏）可点（onFrameTap 内部按状态短路），其余状态下点了没反应 ——
-    这是 P4 的正面修复：旧版整卡 bindtap 直通设置页，「解除绑定」就在一屏内。
-  -->
-  <view class="card frame-card" bindtap="onFrameTap">
+  <!-- 状态条不可点击；只有右侧明确的连接/设置入口可操作。 -->
+  <view class="card frame-card">
     <!-- 镜像缩略图 192×115（5:3，与相框 800×480 同比）。内容永远来自 now_showing（M3） -->
     <view class="frame-thumb">
       <view wx:if="{{frame.state === 'S0'}}" class="frame-thumb-img skeleton"></view>
@@ -60,8 +64,8 @@
     </view>
 
     <!-- 右侧 88×88：S4 换成「连接相框」文字按钮，其余状态是进设置的箭头 -->
-    <view wx:if="{{frame.state === 'S4'}}" class="frame-cta" catchtap="goBind">连接相框</view>
-    <view wx:else class="frame-arrow" catchtap="goSettings">
+    <view wx:if="{{frame.state === 'S4'}}" class="frame-cta" bindtap="goBind">连接相框</view>
+    <view wx:else class="frame-arrow" bindtap="goSettings">
       <view class="chev"></view>
     </view>
   </view>
@@ -199,10 +203,13 @@
     </view>
   </view>
 
-  <!-- 正常：网格已渲染后，底部只留一行状态（正在加载 / 没有更多了 / 刚才没加载成功）。
+  <!-- 正常：网格已渲染后，底部显示刷新结果或分页状态。
        只有 1 张时不出「没有更多了」—— 那句话在有下一页时才有信息量 -->
   <view class="foot">
-    <text wx:if="{{staleError}}" class="foot-text">刚才没加载成功，下拉重试</text>
+    <view wx:if="{{staleError}}" class="foot-error">
+      <text class="foot-text">连接中断，已显示的照片仍可查看</text>
+      <view class="foot-retry" bindtap="retry">重试</view>
+    </view>
     <text wx:elif="{{loadingMore}}" class="foot-text">正在加载…</text>
     <text wx:elif="{{noMore && photos.length > 1}}" class="foot-text">没有更多了</text>
   </view>

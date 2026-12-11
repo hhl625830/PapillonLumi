@@ -1,7 +1,7 @@
 /**
  * display-poll.test.js — 「命令已发出 → 相框已上屏」对账循环
  *
- * 这段循环原来在预览 / 传照片 / 找照片三页各有一份（约 50 行，只有日志标签不同）。
+ * 轮询只应由预览页启动；其他流程不能自行发起显示命令或轮询。
  * 收成 utils/display-poll.js 一份之后，最容易回归的四件事由这里锁住：
  *
  *   1. 单次请求失败**不改判**，跑满 4 次才落 timeout
@@ -78,6 +78,28 @@ test('命中 now_showing 立刻判 shown 并停表，后续时点不再发请求
   assert.equal(verdicts[0].state, 'shown')
   assert.equal(calls, 1, 'shown 是终态，后面 3 个定时器不该再问')
   assert.equal(tracker.polls().length, 1)
+})
+
+test('多设备时只用命令目标设备的 now_showing 和在线状态', async () => {
+  global.getApp = () => makeGlobalApp()
+
+  const verdicts = []
+  const tracker = createTracker({
+    fetchHousehold: () => Promise.resolve({
+      devices: [
+        { device_id: 'frame-1', online: true, now_showing: null },
+        { device_id: 'frame-2', online: true, now_showing: { asset_id: 'asset-a' } }
+      ]
+    }),
+    onVerdict: (v) => verdicts.push(v),
+    offsets: [1]
+  })
+
+  tracker.start('asset-a', 'frame-2')
+  await flush()
+
+  assert.equal(verdicts.length, 1)
+  assert.equal(verdicts[0].state, 'shown')
 })
 
 test('相框离线时判 offline，且不被后续的 shown 翻回去', async () => {

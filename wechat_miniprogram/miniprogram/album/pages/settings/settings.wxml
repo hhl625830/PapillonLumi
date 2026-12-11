@@ -107,20 +107,6 @@
     <text class="group-hint">点相框名字可以改叫法（例如「客厅」「爸妈家」）。转赠或解除后该相框回到未配对状态，照片仍留在当前家庭。</text>
 
     <!--
-      V1.6 地点索引：默认开启，只把 EXIF GPS 换成城市/区县文本，不存坐标。
-      关闭时二次确认并清空已记录地名；照片不删、上传不受影响。
-    -->
-    <view class="group">
-      <view class="row row-last">
-        <text class="row-label">地点索引</text>
-        <view class="row-tail">
-          <switch checked="{{placeIndexEnabled}}" bindchange="onPlaceToggle" color="#1C1C1E" />
-        </view>
-      </view>
-    </view>
-    <text class="group-hint">开启后，照片会按拍摄城市/区县归类，方便说「找在杭州的照片」。只记录地名，不记录经纬度，也没有地图。</text>
-
-    <!--
       照片维护（V1.4 §3.5）：重复照片确认的唯一归口。
       原先挂在相册页 banner 上，进页就可能打一次候选择请求、还占首屏黄金位；
       gallery 页删除后搬到这里。设计稿另有一行「已释放空间（只读）」，
@@ -151,6 +137,49 @@
 
     <view class="bottom-gap"></view>
   </block>
+
+  <view class="group">
+    <view class="row row-last">
+      <text class="row-label">地点索引</text>
+      <view class="row-tail">
+        <text wx:if="{{placeState === 'enabled'}}" class="place-state place-state-on">已开启</text>
+        <text wx:elif="{{placeState === 'disabled'}}" class="place-state place-state-off">已关闭</text>
+        <text wx:elif="{{placeState === 'clearing'}}" class="place-state place-state-progress">正在清除地点</text>
+        <text wx:elif="{{placeState === 'failed'}}" class="place-state place-state-error">清除未完成</text>
+        <text wx:else class="place-state place-state-error">设置不可用</text>
+        <switch
+          checked="{{placeIndexEnabled}}"
+          disabled="{{placeState === 'clearing' || placeState === 'failed' || placeState === 'storage_error'}}"
+          bindchange="onPlaceToggle"
+          color="#1C1C1E"
+        />
+      </view>
+    </view>
+    <view wx:if="{{placeState === 'failed'}}" class="place-error">
+      <text class="place-error-text">地点索引已关闭，但已有地点尚未清除。</text>
+      <text wx:if="{{placeError}}" class="place-error-detail">{{placeError}}</text>
+    </view>
+    <view wx:elif="{{placeState === 'storage_error'}}" class="place-error">
+      <text class="place-error-text">{{placeError}}</text>
+    </view>
+    <view
+      wx:if="{{placeState === 'failed'}}"
+      class="row row-center row-last place-retry"
+      hover-class="row-hover"
+      bindtap="retryPlaceClear"
+    >
+      <text class="row-label">重试清除</text>
+    </view>
+    <view
+      wx:if="{{placeState === 'storage_error'}}"
+      class="row row-center row-last place-retry"
+      hover-class="row-hover"
+      bindtap="retryPlaceState"
+    >
+      <text class="row-label">重试读取设置</text>
+    </view>
+  </view>
+  <text class="group-hint">开启后可按拍摄城市/区县查找照片；关闭后会清空已记录的地点，之后不再记录，照片不会删除。仅保存地名，不保存坐标。</text>
 
 </view>
 

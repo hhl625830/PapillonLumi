@@ -13,7 +13,7 @@
  * @param {string} assetId 想先看的那一张；找不到时从第一张开始
  */
 function openPreview(items, assetId) {
-  const list = (items || []).filter((it) => it && it.thumb_url && it.asset_id)
+  const list = (items || []).filter((it) => it && (it.thumb_url || it.preview_url) && it.asset_id)
   if (list.length === 0) return
 
   const found = list.findIndex((it) => it.asset_id === assetId)

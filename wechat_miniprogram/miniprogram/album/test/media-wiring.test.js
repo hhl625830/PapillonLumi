@@ -233,7 +233,7 @@ test('home.applyData：now_showing 为空时相框条走占位灰，绝不拿「
   assert.equal(inst.data.frame.state, 'S3')
 })
 
-test('chat.normalizeReply：结果卡缩略图同样归一化，selected 仍指向第一张', async () => {
+test('chat.normalizeReply：结果卡归一化且不默认选中照片', async () => {
   const page = loadPage('../pages/chat/chat')
   await resolveBase()
 
@@ -250,10 +250,71 @@ test('chat.normalizeReply：结果卡缩略图同样归一化，selected 仍指�
   })
 
   assert.equal(reply.items.length, 2)
-  assert.equal(reply.selected, 'c1')
+  assert.equal(reply.selected, undefined)
   assert.equal(reply.items[0].thumb_url, BASE + '/dev/storage?op=get&key=h/ab/L2.jpg&exp=1765000000&sig=sig1')
+  assert.equal(inst.decorate(reply).items[0].displayMeta, '拍摄时间未知')
   /* 本地临时文件路径不归它管，原样保留 */
   assert.equal(reply.items[1].thumb_url, 'wxfile://tmp.jpg')
+})
+
+test('chat.openPhoto：点击结果把原列表和正确下标传入预览页', () => {
+  const page = loadPage('../pages/chat/chat')
+  const app = { globalData: {} }
+  const oldGetApp = global.getApp
+  const oldNavigateTo = global.wx.navigateTo
+  let destination = ''
+  global.getApp = () => app
+  global.wx.navigateTo = (options) => {
+    destination = options.url
+  }
+
+  try {
+    const items = [
+      { asset_id: 'c1', thumb_url: 'https://example.test/1.jpg' },
+      { asset_id: 'c2', thumb_url: 'https://example.test/2.jpg' }
+    ]
+    const inst = makeInstance(page, { query: '海边', reply: { items } })
+    inst.openPhoto({ currentTarget: { dataset: { index: '1' } } })
+
+    assert.equal(destination, '/album/pages/preview/preview')
+    assert.equal(app.globalData.albumPreview.index, 1)
+    assert.equal(app.globalData.albumPreview.list[1].asset_id, 'c2')
+    assert.equal(inst.data.query, '海边', '返回搜索页时保留查询')
+    assert.equal(inst.data.reply.items.length, 2, '返回搜索页时保留结果')
+  } finally {
+    global.getApp = oldGetApp
+    global.wx.navigateTo = oldNavigateTo
+  }
+})
+
+test('搜索/预览模板使用独立搜索错误、空结果与收藏文案，预览不含删除入口', () => {
+  const chatWxml = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../pages/chat/chat.wxml'),
+    'utf8'
+  )
+  const previewWxml = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../pages/preview/preview.wxml'),
+    'utf8'
+  )
+  const previewWxss = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../pages/preview/preview.wxss'),
+    'utf8'
+  )
+  const previewJs = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../pages/preview/preview.js'),
+    'utf8'
+  )
+
+  assert.match(chatWxml, /没找到符合条件的照片/)
+  assert.match(chatWxml, /暂时无法查找照片/)
+  assert.match(chatWxml, /只检查了部分照片，结果可能不完整/)
+  assert.match(previewWxml, /已收藏/)
+  assert.match(previewWxml, /'收藏'/)
+  assert.match(previewWxml, /pv-primary-\{\{btnKind\}\}/)
+  assert.doesNotMatch(previewWxml, /pv-row[^>]*netBlocked/)
+  assert.match(previewWxss, /\.pv-primary-sending\s*\{[^}]*opacity/s)
+  assert.doesNotMatch(previewWxml, /onDelete|删除/)
+  assert.doesNotMatch(previewJs, /onDelete|doDelete|assetDelete/)
 })
 
 /* ---------------------------------------------------------------- 本地化接线

@@ -1,40 +1,127 @@
 /**
- * place.js — V1.6 照片粗地名
+ * place.js — 粗地点元数据及地点索引开关。
  *
- * 边界：
- *   - 坐标只在 reverse() 的请求体里出现一次，不写 storage、不进 ticket、不进日志；
- *   - 逆地理失败返回 null，绝不阻断上传；
- *   - 用户关闭地点索引后，新照片不再请求逆地理，并清空服务端已落库地名。
+ * 坐标只用于 reverse() 的请求体；票据只可包含城市/区县文本。
  */
 const { API } = require('./constants')
 const { post, del } = require('./request')
 
 const KEY = 'place_index_enabled'
+const CLEAR_PENDING_KEY = 'place_index_clear_pending'
 
-function isEnabled() {
+let clearPromise = null
+let runtimeDisabled = false
+const placeTickets = new Set()
+
+function isTrue(value) {
+  return value === true || value === 'true' || value === 1 || value === '1'
+}
+
+function getState() {
   try {
-    const v = wx.getStorageSync(KEY)
-    return v !== false && v !== 'false' && v !== 0
-  } catch (e) {
-    return true
+    const cleanupPending = runtimeDisabled || isTrue(wx.getStorageSync(CLEAR_PENDING_KEY))
+    const stored = wx.getStorageSync(KEY)
+    return {
+      enabled: !cleanupPending && stored !== false && stored !== 'false' && stored !== 0,
+      cleanupPending,
+      clearing: !!clearPromise,
+      storageError: false
+    }
+  } catch (error) {
+    console.error('[place] 读取地点索引状态失败，按关闭处理', error)
+    return {
+      enabled: false,
+      cleanupPending: true,
+      clearing: !!clearPromise,
+      storageError: true,
+      error
+    }
   }
 }
 
-function setEnabled(on) {
-  const enabled = !!on
+function isEnabled() {
+  return getState().enabled
+}
+
+function writeStorage(key, value) {
   try {
-    wx.setStorageSync(KEY, enabled)
-  } catch (e) {
-    /* 存储不可用不阻断开关本身；本页仍按本次选择工作 */
+    wx.setStorageSync(key, value)
+  } catch (cause) {
+    const error = new Error('地点索引设置无法保存')
+    error.code = 'PLACE_STORAGE_FAILED'
+    error.cause = cause
+    throw error
   }
-  if (enabled) return Promise.resolve({ cleared: 0 })
-  // 关闭时清空已落库地名；失败不回滚开关，下次再清
-  return del(API.geoPlaces).catch(() => ({ cleared: 0 }))
 }
 
 /**
- * EXIF GPS → { name, city, district }。
- * 无 GPS / 开关关闭 / 请求失败 / 返回空 → null。
+ * Creates a ticket request with a last-moment preference check.
+ * Enabled requests are registered synchronously before their network work starts,
+ * so a close operation can wait for them before clearing server-side locations.
+ */
+function withTicket(send) {
+  if (typeof send !== 'function') {
+    return Promise.reject(new TypeError('地点 ticket 请求必须是函数'))
+  }
+
+  const request = Promise.resolve().then(() => send(isEnabled()))
+  placeTickets.add(request)
+  return request.finally(() => placeTickets.delete(request))
+}
+
+function setEnabled(on) {
+  if (on) {
+    const state = getState()
+    if (state.storageError) return Promise.reject(state.error)
+    if (state.cleanupPending || clearPromise) {
+      const error = new Error('地点清理完成前不能重新开启')
+      error.code = 'PLACE_CLEAR_PENDING'
+      return Promise.reject(error)
+    }
+
+    try {
+      writeStorage(KEY, true)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    runtimeDisabled = false
+    return Promise.resolve({ cleared: 0 })
+  }
+
+  runtimeDisabled = true
+  if (clearPromise) return clearPromise
+
+  try {
+    // The pending bit is the fail-closed guard if either synchronous write fails.
+    writeStorage(CLEAR_PENDING_KEY, true)
+    writeStorage(KEY, false)
+  } catch (error) {
+    return Promise.reject(error)
+  }
+
+  const operation = (async () => {
+    const settledTickets = Array.from(placeTickets, (request) =>
+      Promise.resolve(request).then(
+        () => undefined,
+        () => undefined
+      )
+    )
+    await Promise.all(settledTickets)
+    const result = await del(API.geoPlaces)
+    writeStorage(CLEAR_PENDING_KEY, false)
+    runtimeDisabled = false
+    return result || { cleared: 0 }
+  })()
+
+  clearPromise = operation.finally(() => {
+    clearPromise = null
+  })
+  return clearPromise
+}
+
+/**
+ * EXIF GPS → { name, city, district }.
+ * Missing/invalid GPS, a disabled setting, or a reverse-lookup failure returns null.
  */
 async function reverse(gps) {
   if (!gps || !isEnabled()) return null
@@ -45,23 +132,23 @@ async function reverse(gps) {
 
   try {
     const res = await post(API.geoReverse, { lat, lng })
-    const name = typeof res?.name === 'string' ? res.name.trim() : ''
-    const city = typeof res?.city === 'string' ? res.city.trim() : ''
-    const district = typeof res?.district === 'string' ? res.district.trim() : ''
+    const name = res && typeof res.name === 'string' ? res.name.trim() : ''
+    const city = res && typeof res.city === 'string' ? res.city.trim() : ''
+    const district = res && typeof res.district === 'string' ? res.district.trim() : ''
     if (!name && !city && !district) return null
     return { name: name || city + district, city, district }
-  } catch (e) {
-    console.warn('[place] 逆地理失败，照片照常上传', (e && e.message) || e)
+  } catch (error) {
+    console.warn('[place] 逆地理失败，照片照常上传', (error && error.message) || error)
     return null
   }
 }
 
-/** 结果副行/卡片用：2024年5月 · 杭州市西湖区；缺一省一，都缺为空串 */
+/** Result metadata line: capture month and coarse place, omitting missing values. */
 function formatMeta(captureTime, placeName) {
   const parts = []
   if (captureTime) {
-    const d = new Date(captureTime)
-    if (!isNaN(d.getTime())) parts.push(`${d.getFullYear()}年${d.getMonth() + 1}月`)
+    const date = new Date(captureTime)
+    if (!isNaN(date.getTime())) parts.push(`${date.getFullYear()}年${date.getMonth() + 1}月`)
   }
   if (placeName) parts.push(String(placeName).trim())
   return parts.filter(Boolean).join(' · ')
@@ -69,8 +156,11 @@ function formatMeta(captureTime, placeName) {
 
 module.exports = {
   KEY,
+  CLEAR_PENDING_KEY,
+  getState,
   isEnabled,
   setEnabled,
+  withTicket,
   reverse,
   formatMeta
 }

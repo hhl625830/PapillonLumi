@@ -23,7 +23,7 @@
  *      没有 now_showing 就用占位灰，绝不拿「最近上传的一张」冒充相框画面。
  *   2. 离线（S3）与未绑定（S4）判据完全独立：devices[] 非空 + online===false → S3；
  *      devices[] 为空 → S4。离线时禁止把用户引向配网（H-R5）。
- *   3. 全页无长按手势（M2）。收藏/删除/上屏都在大图预览页的可见控件上。
+ *   3. 全页无长按手势（M2）。收藏与上屏都在大图预览页的可见控件上。
  */
 const { API, ENV } = require('../../utils/constants')
 const { get } = require('../../utils/request')
@@ -33,7 +33,6 @@ const { openPreview } = require('../../utils/preview-nav')
 const { resolveMediaUrl } = require('../../utils/media-url')
 const { preload, downloadToLocal } = require('../../utils/media-loader')
 const command = require('../../utils/command')
-const { decide } = require('../../utils/display-state')
 
 /** 切回页面的刷新节流，避免反复 onShow 打爆接口（E-07） */
 const REFRESH_THROTTLE = 30 * 1000
@@ -53,12 +52,6 @@ const SHOWN_WINDOW_MS = 5000
 
 /** 切换相框后状态位短暂显示「已切到 {name}」 */
 const SWITCH_HINT_MS = 2000
-
-/**
- * §7.2 轮询时序：+2/+6/+14/+30s，最多 4 次 GET。
- * 只在「重发」后跑这一串，onHide 立即停 —— 不做常驻轮询（§7.6 边界 3）。
- */
-const POLL_DELAYS = [2000, 6000, 14000, 30000]
 
 /**
  * 开发期诊断文案。正式版不显示（见 load 里的 ENV 判断）。
@@ -183,32 +176,20 @@ Page({
   _device: null,
   /** 当前摘要里 now_showing 的 asset_id（格内 ✓ 角标的服务端判据） */
   _nowShowingId: '',
-  /** 重发单飞：连点「再发一次」不能连发多条 show_assets */
-  _pushing: false,
-  /** 重发目标（S7 整条可点时重发的那一张） */
-  _pendingAssetId: '',
-  _polls: [],
-  _pollTimers: [],
   _hintTimer: null,
 
   onLoad() {
-    this._pollTimers = []
-    this._polls = []
     this.loadTemplates()
     this.load(true)
   },
 
   onShow() {
     /*
-     * 先按 globalData 里的下发状态刷一遍：从预览页返回时，那边可能刚发过命令，
-     * 相框条要立刻从 S1 变 S5/S6，而不是等一次网络往返（§7.3 同屏闭环）。
+     * 先按 globalData 里的下发状态刷新相框条，不额外发命令或请求。
      */
     this.syncDisplayState()
 
-    /*
-     * 刚在预览页删过图、或刚传完一张：本地列表已经过期，30s 节流必须让路 ——
-     * 否则用户删掉一张返回首页，那张还挂在照片流里，看着像没删成功。
-     */
+    /* 刚在预览页收藏照片、或刚传完一张：本地列表已经过期，30s 节流必须让路。 */
     if (store.assetsChangedAfter(this._lastLoadAt)) {
       this.load(false)
       return
@@ -225,13 +206,7 @@ Page({
     this.loadMore()
   },
 
-  onHide() {
-    /* §7.2：切到后台立即停轮询，不在离线设备上耗满 30s */
-    this.stopPolling()
-  },
-
   onUnload() {
-    this.stopPolling()
     if (this._hintTimer) {
       clearTimeout(this._hintTimer)
       this._hintTimer = null
@@ -582,14 +557,14 @@ Page({
     const thumb = resolveMediaUrl((showing && showing.thumb_url) || '')
 
     /* S3 离线：常态，不是错误。禁止出现「重新配网」类文案（H-R5） */
-    if (!online) return frameOf('S3', '相框离线', '照片会在相框联网后送达', 'offline', thumb)
+    if (!online) return frameOf('S3', '相框离线', '联网后会显示', 'offline', thumb)
 
     /* S5 / S6 / S7：§7 状态机的渲染映射（不是新状态，页面不自造文案） */
     const ds = i.displayState !== undefined ? i.displayState : this.currentDisplayState()
-    if (ds && ds.state === 'offline') return frameOf('S3', '相框离线', '照片会在相框联网后送达', 'offline', thumb)
-    if (ds && ds.state === 'pending') return frameOf('S5', '正在发送…', '相框几秒内换图', 'online', thumb)
-    if (ds && ds.state === 'shown') return frameOf('S6', '✓ 已经显示在相框上', '', 'online', thumb)
-    if (ds && ds.state === 'timeout') return frameOf('S7', '相框还没换图', '点这里再发一次 →', 'online', thumb)
+    if (ds && ds.state === 'offline') return frameOf('S3', '相框离线', '联网后会显示', 'offline', thumb)
+    if (ds && ds.state === 'pending') return frameOf('S5', '已发送', '相框联网后会显示', 'online', thumb)
+    if (ds && ds.state === 'shown') return frameOf('S6', '已在相框上', '', 'online', thumb)
+    if (ds && ds.state === 'timeout') return frameOf('S7', '相框还没换图', '可在照片预览中重试', 'online', thumb)
 
     /*
      * S1 在线且**相框上有照片**。
@@ -606,7 +581,7 @@ Page({
     }
 
     /* S2 在线但从未显示过照片 */
-    return frameOf('S2', '相框还没显示过照片', '点开任意照片，选「让相框显示这张」', 'online', '')
+    return frameOf('S2', '相框还没显示过照片', '预览照片并设为相框当前照片', 'online', '')
   },
 
   /* ------------------------------------------------------------ 多台相框（§3.1.7） */
@@ -662,103 +637,14 @@ Page({
 
   /* ------------------------------------------------------------ 下发状态（§7） */
 
-  /** 相框条：只有 S7（超时未上屏）整条可点，其余状态一律不响应（D8） */
-  onFrameTap() {
-    if (this.data.frame.state !== 'S7') return
-    this.retrySend()
-  },
-
-  /** 把 §7 状态机的新结论写回 globalData，并立刻刷新相框条与格内角标 */
-  setDisplayState(ds) {
-    const app = typeof getApp === 'function' ? getApp() : null
-    if (app && app.globalData) app.globalData.displayState = ds
-    this._pendingAssetId = ds && ds.assetId ? ds.assetId : ''
-    this.syncDisplayState()
-  },
-
-  /** 按 globalData 里的结论重算相框条与角标（不发起网络请求） */
+  /** 按共享状态归一结果重算相框条与角标，不发起命令或轮询。 */
   syncDisplayState() {
     if (!this._device) return
     const ds = this.currentDisplayState()
-    /* 从预览页返回时，S5/S7 可能是那边写的：把重发目标接过来，
-     * 否则「点这里再发一次」会因为没有 assetId 而静默失效 */
-    if (ds && ds.assetId) this._pendingAssetId = ds.assetId
     this.setData({
       frame: this.resolveFrame({ device: this._device, displayState: ds }),
       photos: this.markDisplayBadges(this.data.photos)
     })
-  },
-
-  /**
-   * S7「点这里再发一次」。
-   * 重发后进入 S5（正在发送…），并用 §7.2 的时序去对账，直到落到 shown / offline / timeout。
-   */
-  async retrySend() {
-    const assetId = this._pendingAssetId
-    if (!assetId || this._pushing) return
-    this._pushing = true
-    this.setDisplayState({ assetId: assetId, state: 'pending', at: Date.now() })
-    if (typeof wx.showLoading === 'function') wx.showLoading({ title: '正在发送', mask: true })
-
-    try {
-      await command.pushDisplay({ assetId: assetId })
-      if (typeof wx.hideLoading === 'function') wx.hideLoading()
-    } catch (err) {
-      if (typeof wx.hideLoading === 'function') wx.hideLoading()
-      console.error('[home] 重发失败', err)
-      wx.showToast({ title: command.describeError(err).toast, icon: 'none', duration: 2000 })
-      this.setDisplayState({ assetId: assetId, state: 'timeout', at: Date.now() })
-      this._pushing = false
-      return
-    }
-
-    this._pushing = false
-    this.startPolling(assetId)
-  },
-
-  startPolling(assetId) {
-    this.stopPolling()
-    /* attempt 0 = 刚受理、尚无轮询结果；deviceOnline 取当前摘要，发送时离线就直接 S-C */
-    this._polls = [{ attempt: 0, deviceOnline: !!this.data.online }]
-    POLL_DELAYS.forEach((delay, idx) => {
-      const timer = setTimeout(() => this.pollOnce(assetId, idx + 1), delay)
-      this._pollTimers.push(timer)
-    })
-  },
-
-  async pollOnce(assetId, attempt) {
-    try {
-      const household = await get(API.householdMe)
-      const devices = (household && household.devices) || []
-      const device = this.resolveDevice(devices) || {}
-      const showing = device.now_showing || null
-      this._polls.push({
-        attempt: attempt,
-        nowShowingAssetId: (showing && showing.asset_id) || '',
-        deviceOnline: !!device.online
-      })
-
-      const verdict = decide({ wantAssetId: assetId, polls: this._polls })
-
-      /* 先把最新事实换到相框条上（now_showing 变了就换图 —— 这不是乐观替换，
-       * 是服务端已 ack 的事实），再落状态机结论。两步读同一份响应，没有中间态。 */
-      this._device = device
-      this._nowShowingId = (showing && showing.asset_id) || ''
-      this.applyDevice(device, devices)
-      this.setDisplayState({ assetId: assetId, state: verdict.state, at: Date.now() })
-      /* 新的 now_showing 要重新本地化：真机上 <image> 读不了远程 URL */
-      this.fillLocal([], this.data.coverUrl)
-
-      if (!verdict.continuePolling) this.stopPolling()
-    } catch (err) {
-      console.error('[home] 上屏对账失败', err)
-      this.stopPolling()
-    }
-  },
-
-  stopPolling() {
-    (this._pollTimers || []).forEach((t) => clearTimeout(t))
-    this._pollTimers = []
   },
 
   /* ------------------------------------------------------------ 图片 */
@@ -862,7 +748,7 @@ Page({
   },
 
   /**
-   * 点任意照片格 → 大图预览（底部三个可见控件：让相框显示这张 / 收藏 / 删除）。
+   * 点任意照片格 → 大图预览（设为相框当前照片 / 收藏）。
    *
    * 先判**点中的这一张**有没有图，而不是「整个列表里有没有图」：索引中的照片
    * thumb_url 是空的，若只判列表非空就会打开预览器并跳去第一张 ——
@@ -879,8 +765,8 @@ Page({
     openPreview(this.data.photos, current.asset_id)
   },
 
-  /** 重试（错误态按钮 / S4 归属不明的「重新确认」） */
+  /** 错误态按钮刷新；已有照片时保留网格并安静重试。 */
   retry() {
-    this.load(true)
+    this.load(this.data.photos.length === 0)
   }
 })
