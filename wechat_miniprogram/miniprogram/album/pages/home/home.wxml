@@ -24,7 +24,7 @@
 
   <!-- ================= 相框条：§3.1.1 九态 S0–S8 ================= -->
   <!-- 状态条不可点击；只有右侧明确的连接/设置入口可操作。 -->
-  <view class="card frame-card">
+  <view class="card frame-card {{frame.variant === 'warning' ? 'is-warning' : ''}}">
     <!-- 镜像缩略图 192×115（5:3，与相框 800×480 同比）。内容永远来自 now_showing（M3） -->
     <view class="frame-thumb">
       <view wx:if="{{frame.state === 'S0'}}" class="frame-thumb-img skeleton"></view>

@@ -52,7 +52,7 @@
   <view wx:if="{{list.length > 0}}" class="pv-foot">
     <view class="pv-row">
       <view
-        class="pv-primary pv-primary-{{btnKind}} {{btnDisabled ? 'is-disabled' : ''}}"
+        class="pv-primary pv-primary-{{btnKind}} {{btnTone === 'warning' ? 'pv-primary-warning' : ''}} {{btnDisabled ? 'is-disabled' : ''}}"
         bindtap="onSetCurrent"
       >{{btnText}}</view>
 

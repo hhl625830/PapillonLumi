@@ -80,6 +80,16 @@ page {
   align-items: center;
 }
 
+/* 警示态：失败/过期等需要用户动手时，用左边框 + 警示色正文区分于中性提示。
+   颜色走语义变量，不硬编码色值；形状（边框）不是唯一载体。 */
+.frame-card.is-warning {
+  border-left: 6rpx solid var(--warning);
+}
+.frame-card.is-warning .frame-line1,
+.frame-card.is-warning .frame-line2 {
+  color: var(--warning);
+}
+
 /* 镜像缩略图 192×115 ≈ 5:3，与相框 800×480 同比 */
 .frame-thumb {
   width: 192rpx;

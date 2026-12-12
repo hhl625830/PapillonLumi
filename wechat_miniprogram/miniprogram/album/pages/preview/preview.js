@@ -39,9 +39,11 @@ const BTN_TEXT = {
   timeout: '相框还没换图',
   error: '发送失败，请重试',
   unbound: '绑定相框后可设置',
-  accepted: COPY_KEYS.accepted ? COPY_KEYS.accepted.zh : '已受理，正在发送',
-  not_shown: COPY_KEYS['not_shown.ignored'] ? COPY_KEYS['not_shown.ignored'].zh : '相框未切换',
-  browsing: COPY_KEYS.browsing ? COPY_KEYS.browsing.zh : '相框正在浏览，未切换'
+  // 这三个键的文案**只**来自 COPY_KEYS（display-state.view()），此处不存第二份字面；
+  // 老形状响应没有 verdict 时用空串占位（那时这些 kind 根本不会出现）。
+  accepted: '',
+  not_shown: '',
+  browsing: ''
 }
 
 /** 这些码表示「服务连不上」，与「相框离线」是两件事，不能混（§7.5 末行） */
@@ -77,7 +79,9 @@ Page({
      * 对账器给出的契约视图（copyKey/text/retryable/countsAsFailure/tone）。
      * 有它时按钮文案与可点性一律从它读；没有它（老形状响应/本地态）回退 BTN_TEXT。
      */
-    pushVerdict: null
+    pushVerdict: null,
+    /** 契约视图的 tone（muted/progress/success/neutral/warning），只用于视图 class，不参与判定 */
+    btnTone: ''
   },
 
   onLoad() {
@@ -224,6 +228,7 @@ Page({
       /* 文案取 verdict.text（来自 copy_keys）；没有时才用 BTN_TEXT 兜底 */
       btnText: (verdict && verdict.text) || BTN_TEXT[kind] || BTN_TEXT.idle,
       btnDisabled: !retryable,
+      btnTone: (verdict && verdict.tone) || '',
       favOn: !!item.favorite
     })
   },

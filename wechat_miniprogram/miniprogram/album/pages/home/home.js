@@ -576,15 +576,15 @@ Page({
      *   not_shown → S7，failed/expired 用警示色，ignored/superseded 保持中性。
      */
     if (ds && ds.state === 'accepted') {
-      return frameOf('S5', ds.text || '已受理，正在发送', '相框联网后会显示', 'online', thumb)
+      return frameOf('S5', ds.text || '', '相框联网后会显示', 'online', thumb)
     }
     if (ds && ds.state === 'browsing') {
-      return frameOf('S7', ds.text || '相框正在浏览，未切换', ds.retryable ? '可在照片预览中重试' : '', 'online', thumb)
+      return frameOf('S7', ds.text || '', ds.retryable ? '可在照片预览中重试' : '', 'online', thumb)
     }
     if (ds && ds.state === 'not_shown') {
       return frameOf(
         'S7',
-        ds.text || '相框未切换',
+        ds.text || '',
         ds.retryable ? '可在照片预览中重试' : '',
         'online',
         thumb,
