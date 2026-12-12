@@ -367,7 +367,7 @@ Page({
         }
         if (failed < remove.length) store.markAssetsChanged()
         wx.showToast({
-          title: failed ? `已删除 ${remove.length - failed} 张，${failed} 张失败` : '已删除重复照片',
+          title: failed ? `已移出 ${remove.length - failed} 张，${failed} 张失败` : '已移出重复照片，保留期内可恢复',
           icon: 'none'
         })
         // 相框缓存张数变了，顺手把本页设备信息刷新一次
