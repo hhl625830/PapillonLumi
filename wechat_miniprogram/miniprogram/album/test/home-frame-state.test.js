@@ -240,6 +240,57 @@ test('S7：timeout → 「相框还没换图」并引导到照片预览重试', 
   assert.ok(f.thumb.indexOf(THUMB_KEY) >= 0)
 })
 
+/* ======================== V1.7 P0-2：契约新三态的渲染映射 ======================== */
+
+test('accepted → S5「已受理，正在发送」，与 S6「已显示」一眼可分', () => {
+  const ds = Object.assign(dsOf('accepted'), {
+    text: '已受理，正在发送', tone: 'progress', retryable: false
+  })
+  const f = frameOf({ device: onlineDevice(), displayState: ds })
+
+  assert.equal(f.state, 'S5')
+  assert.match(f.line1, /已受理/)
+  assert.doesNotMatch(f.line1, /已显示/)
+  assert.equal(f.pill, 'online')
+})
+
+test('not_shown + failed → S7 用 verdict 文案且带警示色', () => {
+  const ds = Object.assign(dsOf('not_shown'), {
+    text: '相框存储已满，无法显示。请清理后重试',
+    tone: 'warning', retryable: true, countsAsFailure: true
+  })
+  const f = frameOf({ device: onlineDevice(), displayState: ds })
+
+  assert.equal(f.state, 'S7')
+  assert.equal(f.line1, ds.text)
+  assert.match(f.line2, /照片预览中重试/)
+  assert.equal(f.variant, 'warning')
+})
+
+test('not_shown + ignored → S7 中性提示，不用警示色也不计入失败', () => {
+  const ds = Object.assign(dsOf('not_shown'), {
+    text: '相框未切换（可能正在浏览，也可能已被更新的操作取代）',
+    tone: 'neutral', retryable: true, countsAsFailure: false
+  })
+  const f = frameOf({ device: onlineDevice(), displayState: ds })
+
+  assert.equal(f.state, 'S7')
+  assert.equal(f.line1, ds.text)
+  assert.equal(f.variant, '', '中性态不许用警示色')
+})
+
+test('browsing → S7 中性提示（固件暂不可达，但契约保留位的映射必须先对齐）', () => {
+  const ds = Object.assign(dsOf('browsing'), {
+    text: '相框正在浏览，未切换', tone: 'neutral', retryable: true, countsAsFailure: false
+  })
+  const f = frameOf({ device: onlineDevice(), displayState: ds })
+
+  assert.equal(f.state, 'S7')
+  assert.equal(f.line1, '相框正在浏览，未切换')
+  assert.equal(f.variant, '')
+  assert.notEqual(f.variant, 'warning')
+})
+
 /* ================================================================ S1 / S2 在线 */
 
 test('S1：在线且有 now_showing → 相对时间来自 since', () => {

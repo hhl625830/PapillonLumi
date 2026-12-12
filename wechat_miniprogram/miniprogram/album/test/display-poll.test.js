@@ -16,7 +16,12 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 
-const { createTracker, POLL_OFFSETS_MS } = require('../utils/display-poll')
+const {
+  createTracker,
+  POLL_OFFSETS_MS,
+  ACCEPTED_STALL_COUNT,
+  STALL_TEXT
+} = require('../utils/display-poll')
 
 /** 让所有已排队的 setTimeout 跑完（offsets 都是 1~4ms，20ms 足够） */
 const flush = (ms) => new Promise((r) => setTimeout(r, ms || 40))
@@ -215,4 +220,128 @@ test('stop() 之后不再发任何请求', async () => {
 
 test('createTracker 缺少 fetchHousehold 时立刻报错，不静默空转', () => {
   assert.throws(() => createTracker({}), /fetchHousehold/)
+})
+
+/* ============================ V1.7 P0-2：契约五态走新链路 ============================ */
+
+test('新形状 last_command=failed → 具体原因文案 + 警示色 + 计入失败', async () => {
+  const app = makeGlobalApp()
+  global.getApp = () => app
+
+  const verdicts = []
+  const tracker = createTracker({
+    fetchHousehold: () => Promise.resolve({
+      devices: [{
+        device_id: 'dev-1',
+        online: true,
+        /* 失败不吞上一张：now_showing 仍是上一张 */
+        now_showing: { asset_id: 'asset-other' },
+        last_command: { result: 'failed', reason: 'storage_full', expired: false }
+      }]
+    }),
+    onVerdict: (v) => verdicts.push(v),
+    offsets: [1]
+  })
+
+  tracker.start('asset-a', 'dev-1', '2026-12-13T10:00:00.000Z')
+  await flush()
+
+  const v = verdicts[0]
+  assert.equal(v.state, 'not_shown')
+  assert.equal(v.copyKey, 'not_shown.failed.storage_full')
+  assert.match(v.text, /存储已满/)
+  assert.equal(v.retryable, true)
+  assert.equal(v.countsAsFailure, true)
+  assert.equal(v.tone, 'warning')
+  /* globalData 必须带上同一组字段，首页相框条直接读它，不再自造文案 */
+  const ds = app.globalData.displayState
+  assert.equal(ds.text, v.text)
+  assert.equal(ds.copyKey, v.copyKey)
+  assert.equal(ds.retryable, true)
+  assert.equal(ds.countsAsFailure, true)
+  assert.equal(ds.tone, 'warning')
+})
+
+test('新形状 last_command=ignored → 中性兜底文案，不计入失败', async () => {
+  const verdicts = []
+  const tracker = createTracker({
+    fetchHousehold: () => Promise.resolve({
+      devices: [{
+        online: true,
+        now_showing: { asset_id: 'asset-other' },
+        last_command: { result: 'ignored', reason: null, expired: false }
+      }]
+    }),
+    onVerdict: (v) => verdicts.push(v),
+    offsets: [1]
+  })
+  tracker.start('asset-a')
+  await flush()
+
+  assert.equal(verdicts[0].state, 'not_shown')
+  assert.equal(verdicts[0].copyKey, 'not_shown.ignored')
+  assert.match(verdicts[0].text, /未切换/)
+  assert.equal(verdicts[0].countsAsFailure, false, 'ignored 不算失败')
+  assert.equal(verdicts[0].tone, 'neutral')
+})
+
+test('晚到栅栏：now_showing 已是本张 → 收敛为 shown，即使 last_command 还没 ack', async () => {
+  const verdicts = []
+  const tracker = createTracker({
+    fetchHousehold: () => Promise.resolve({
+      devices: [{
+        device_id: 'dev-1',
+        online: true,
+        now_showing: { asset_id: 'asset-a', since: '2026-12-13T10:00:04.000Z' },
+        last_command: { result: null, expired: false, created_at: '2026-12-13T10:00:00.000Z' }
+      }]
+    }),
+    onVerdict: (v) => verdicts.push(v),
+    offsets: [1]
+  })
+  tracker.start('asset-a', 'dev-1', '2026-12-13T10:00:00.000Z')
+  await flush()
+
+  assert.equal(verdicts[0].state, 'shown')
+  assert.equal(verdicts[0].copyKey, 'shown')
+})
+
+test('accepted 连续 30 次只换本地文案，不改 state（契约 §6）', async () => {
+  const verdicts = []
+  const tracker = createTracker({
+    fetchHousehold: () => Promise.resolve({
+      devices: [{
+        online: true,
+        now_showing: null,
+        last_command: { result: null, expired: false }
+      }]
+    }),
+    onVerdict: (v) => verdicts.push(v),
+    offsets: Array.from({ length: ACCEPTED_STALL_COUNT + 1 }, (_, i) => i + 1)
+  })
+  tracker.start('asset-a')
+  await flush(120)
+
+  assert.equal(verdicts.length, ACCEPTED_STALL_COUNT + 1)
+  assert.ok(verdicts.some((v) => v.state === 'accepted' && v.text !== STALL_TEXT), '前 29 次应是正常文案')
+  const last = verdicts[verdicts.length - 1]
+  assert.equal(last.state, 'accepted', '不能为了换文案把 state 改成 error')
+  assert.equal(last.text, STALL_TEXT)
+})
+
+test('新形状下设备离线仍是本地终态 offline，不被 failed 翻成警示态', async () => {
+  const verdicts = []
+  const tracker = createTracker({
+    fetchHousehold: () => Promise.resolve({
+      devices: [{ online: false, last_command: { result: 'failed', reason: 'asset_gone' } }]
+    }),
+    onVerdict: (v) => verdicts.push(v),
+    offsets: [1]
+  })
+  tracker.start('asset-a')
+  await flush()
+
+  assert.equal(verdicts.length, 1)
+  assert.equal(verdicts[0].state, 'offline')
+  assert.equal(verdicts[0].retryable, false)
 })

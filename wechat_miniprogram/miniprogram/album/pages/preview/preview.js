@@ -19,11 +19,16 @@ const { get, post } = require('../../utils/request')
 const { resolveMediaUrl } = require('../../utils/media-url')
 const { downloadToLocal } = require('../../utils/media-loader')
 const { createTracker } = require('../../utils/display-poll')
+const { COPY_KEYS } = require('../../utils/display-state')
 
 /**
  * 主按钮文案（V1.7 §2.5），命令受理与服务端确认的状态分开呈现。
  * 展示状态由 display-state 归一；sending/error/unbound 是请求过程的本地状态。
- * unbound 不是 decide() 的状态，它是 pushDisplay() 的 reject，走 describeError()。
+ * unbound 不是判定表的状态，它是 pushDisplay() 的 reject，走 describeError()。
+ *
+ * 新增的 accepted / not_shown / browsing 三键来自契约 `copy_keys`，逐字一致；
+ * 真正的可见文案优先取 `verdict.text`（同一个 copy_keys），这里的键只是
+ * 老形状响应没有 verdict 时的兜底。旧键全部保留，老链路逐字节不变。
  */
 const BTN_TEXT = {
   idle: '设为相框当前照片',
@@ -33,7 +38,10 @@ const BTN_TEXT = {
   offline: '相框离线，联网后会显示',
   timeout: '相框还没换图',
   error: '发送失败，请重试',
-  unbound: '绑定相框后可设置'
+  unbound: '绑定相框后可设置',
+  accepted: COPY_KEYS.accepted ? COPY_KEYS.accepted.zh : '已受理，正在发送',
+  not_shown: COPY_KEYS['not_shown.ignored'] ? COPY_KEYS['not_shown.ignored'].zh : '相框未切换',
+  browsing: COPY_KEYS.browsing ? COPY_KEYS.browsing.zh : '相框正在浏览，未切换'
 }
 
 /** 这些码表示「服务连不上」，与「相框离线」是两件事，不能混（§7.5 末行） */
@@ -64,7 +72,12 @@ Page({
     showingAssetId: '',
     /** 本次会话里被下发的那张 + 它的状态，换张看不会互相污染 */
     pushAssetId: '',
-    pushState: ''
+    pushState: '',
+    /**
+     * 对账器给出的契约视图（copyKey/text/retryable/countsAsFailure/tone）。
+     * 有它时按钮文案与可点性一律从它读；没有它（老形状响应/本地态）回退 BTN_TEXT。
+     */
+    pushVerdict: null
   },
 
   onLoad() {
@@ -188,22 +201,38 @@ Page({
     const item = this.data.list[this.data.index] || {}
     const id = item.asset_id || ''
     let kind = 'idle'
+    let verdict = null
     if (id && this.data.pushAssetId && id === this.data.pushAssetId && this.data.pushState) {
       kind = this.data.pushState
+      verdict = this.data.pushVerdict
     } else if (id && this.data.showingAssetId && id === this.data.showingAssetId) {
       kind = 'shown'
     }
+
+    /*
+     * 可点性来自 verdict.retryable，不再靠 kind 名字猜：
+     * 契约里 failed / expired / browsing / ignored 都可重试，而 accepted / superseded
+     * 不可重试 —— 这些状态旧代码根本没见过，靠枚举 kind 一定会漏。
+     * 没有 verdict 的本地态（idle/sending/error/timeout/offline）沿用旧规则。
+     */
+    const retryable = verdict
+      ? !!verdict.retryable
+      : kind === 'idle' || kind === 'timeout' || kind === 'error'
+
     this.setData({
       btnKind: kind,
-      btnText: BTN_TEXT[kind] || BTN_TEXT.idle,
-      /* 只有空闲、等待超时或发送错误允许重试。 */
-      btnDisabled: kind !== 'idle' && kind !== 'timeout' && kind !== 'error',
+      /* 文案取 verdict.text（来自 copy_keys）；没有时才用 BTN_TEXT 兜底 */
+      btnText: (verdict && verdict.text) || BTN_TEXT[kind] || BTN_TEXT.idle,
+      btnDisabled: !retryable,
       favOn: !!item.favorite
     })
   },
 
-  setPushState(assetId, state) {
-    this.setData({ pushAssetId: assetId, pushState: state }, () => this.syncButton())
+  setPushState(assetId, state, verdict) {
+    this.setData(
+      { pushAssetId: assetId, pushState: state, pushVerdict: verdict || null },
+      () => this.syncButton()
+    )
   },
 
   /**
@@ -247,9 +276,14 @@ Page({
     return this._tracker
   },
 
-  startTracking(assetId, deviceId) {
+  /**
+   * createdAt 必须是服务端 202 回执的 `created_at`（duplicate 时回原命令时刻）。
+   * 重试会换一条新命令，必须把新的时刻传进来 —— 沿用旧栅栏会把新的 failed
+   * 误判成 shown（契约 §6）。
+   */
+  startTracking(assetId, deviceId, createdAt) {
     this._trackAssetId = assetId
-    this.tracker().start(assetId, deviceId)
+    this.tracker().start(assetId, deviceId, createdAt)
   },
 
   stopTracking() {
@@ -257,12 +291,12 @@ Page({
   },
 
   /**
-   * 把 decide() 的结论落到界面上。
+   * 把判定器的结论落到界面上。
    * 页面差异只是**渲染映射**（§7.5），不是新状态，所以这里一个 if 都不新增判定条件。
    */
   applyDisplayState(verdict) {
     const state = (verdict && verdict.state) || 'timeout'
-    this.setPushState(this._trackAssetId || this.data.pushAssetId, state)
+    this.setPushState(this._trackAssetId || this.data.pushAssetId, state, verdict)
     if (!verdict || !verdict.continuePolling) this.stopTracking()
     /* globalData 的写入由 utils/display-poll.js 统一做（唯一写者），本页只管画 */
   },
@@ -284,15 +318,37 @@ Page({
     try {
       const res = await command.pushDisplay({ assetId: item.asset_id })
       if (this._destroyed) return
-      this.setPushState(item.asset_id, 'pending')
+      /*
+       * 202 = 受理。用契约的 accepted 文案占住按钮，直到对账器给出终态；
+       * 「已受理」与「已显示」不共用同一个词（PRD §5.2 第 5 行）。
+       */
+      this.setPushState(item.asset_id, 'pending', {
+        state: 'accepted',
+        copyKey: 'accepted',
+        text: COPY_KEYS.accepted ? COPY_KEYS.accepted.zh : '已受理，正在发送',
+        retryable: false,
+        countsAsFailure: false,
+        tone: 'progress',
+        canRetry: false,
+        continuePolling: true
+      })
       wx.showToast({ title: command.toastFor(res), icon: 'none', duration: 2000 })
       this.setData({ netBlocked: false })
       if (res.deviceOnline === false) {
         /* 发送时就离线：命令已落库排队，直接落 offline，不在离线设备上耗 30s */
-        this.applyDisplayState({ state: 'offline', text: '', canRetry: false, continuePolling: false })
+        this.applyDisplayState({
+          state: 'offline',
+          copyKey: null,
+          text: '',
+          retryable: false,
+          countsAsFailure: false,
+          tone: 'neutral',
+          canRetry: false,
+          continuePolling: false
+        })
         return
       }
-      this.startTracking(item.asset_id, res.deviceId)
+      this.startTracking(item.asset_id, res.deviceId, res.createdAt)
     } catch (err) {
       if (this._destroyed) return
       const d = command.describeError(err)

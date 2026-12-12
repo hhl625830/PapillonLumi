@@ -124,6 +124,15 @@ function normalizePush(res, device) {
     // 服务端没回 device_online 时退到本地摘要：两者都可能过期，但比默认 true 更保守
     deviceOnline: typeof body.device_online === 'boolean' ? body.device_online : !!device.online,
     expiresAt: body.expires_at || '',
+    /*
+     * 服务端 202 回执里的受理时刻，晚到栅栏（契约 §2 第 9 行）要用它：
+     * `now_showing.since >= created_at` 才敢把 accepted 收敛成 shown。
+     * **必须用服务端给的时刻，绝不本地 new Date()**：客户端时钟不可信，
+     * 而且重复点击时服务端回的是**原命令**的 created_at（duplicate 分支），
+     * 自己造时间会让晚到栅栏在重放时误判。老后端没有这个字段 → 空串，
+     * display-poll 据此关闭栅栏（新增字段一律可选）。
+     */
+    createdAt: body.created_at || '',
     duplicate: !!body.duplicate
   }
 }
@@ -132,7 +141,10 @@ function normalizePush(res, device) {
  * 下发「显示这张照片」命令。
  * @param {{assetId: string, turnId?: string}} options
  * @returns {Promise<{commandId:string, generation:number, accepted:boolean,
- *                    deviceId:string, deviceOnline:boolean, expiresAt:string, duplicate:boolean}>}
+ *                    deviceId:string, deviceOnline:boolean, expiresAt:string,
+ *                    createdAt:string, duplicate:boolean}>}
+ *          createdAt 来自服务端 202 回执；重复点击回原命令的受理时刻，
+ *          调用方必须把它原样交给 display-poll.start() 作为晚到栅栏的时间基准。
  */
 async function pushDisplay(options) {
   const assetId = options && options.assetId

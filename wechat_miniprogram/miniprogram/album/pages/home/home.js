@@ -498,7 +498,9 @@ Page({
 
   /**
    * 读 §7 状态机写进 globalData 的那份结论。
-   * `app.globalData.displayState = { assetId, state, at }`，state ∈ pending|shown|timeout|offline。
+   * `app.globalData.displayState = { assetId, state, at, copyKey, text, retryable,
+   * countsAsFailure, tone }`，state ∈ pending|shown|timeout|offline（本地态）
+   * 或 not_sent|accepted|shown|browsing|not_shown（契约五态）。
    *
    * S6（✓ 已经显示在相框上）只保留 5s：之后相框条本来就该由 now_showing 自己说话（S1），
    * 一直挂着「刚刚显示了」反而会把更重要的相对时间挤掉。
@@ -565,6 +567,30 @@ Page({
     if (ds && ds.state === 'pending') return frameOf('S5', '已发送', '相框联网后会显示', 'online', thumb)
     if (ds && ds.state === 'shown') return frameOf('S6', '已在相框上', '', 'online', thumb)
     if (ds && ds.state === 'timeout') return frameOf('S7', '相框还没换图', '可在照片预览中重试', 'online', thumb)
+
+    /*
+     * V1.7 P0-2 新增三态（契约 §3）：文案一律取对账器给的 verdict.text（copy_keys），
+     * 相框条不自造说法、不把 ignored 说成失败。
+     *   accepted  → S5「已受理，正在发送」，与 S6「已显示」必须一眼可分；
+     *   browsing  → S7 中性提示（这是保留位：固件今天给不出 busy_watching）；
+     *   not_shown → S7，failed/expired 用警示色，ignored/superseded 保持中性。
+     */
+    if (ds && ds.state === 'accepted') {
+      return frameOf('S5', ds.text || '已受理，正在发送', '相框联网后会显示', 'online', thumb)
+    }
+    if (ds && ds.state === 'browsing') {
+      return frameOf('S7', ds.text || '相框正在浏览，未切换', ds.retryable ? '可在照片预览中重试' : '', 'online', thumb)
+    }
+    if (ds && ds.state === 'not_shown') {
+      return frameOf(
+        'S7',
+        ds.text || '相框未切换',
+        ds.retryable ? '可在照片预览中重试' : '',
+        'online',
+        thumb,
+        ds.tone === 'warning' ? 'warning' : ''
+      )
+    }
 
     /*
      * S1 在线且**相框上有照片**。
