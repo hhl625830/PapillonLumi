@@ -331,6 +331,39 @@ Page({
         )
       )
       .then(async (res) => {
+        /*
+         * ---- V1.8 T09 · GPS 残留闸门（fail-closed，且只对 GPS） ----
+         *
+         * 判定规则不在这里，在 transcode.js 的 stripVerdictOf：三值结论由转码层
+         * 唯一给出，本页只负责处置，避免两处各写一套口径。
+         *
+         * 为什么必须在**拿 buffer / 起票 / PUT 之前**就拦：
+         *   一旦进入 uploadOne，字节就已经在发往服务端的路上，坐标收不回来。
+         *   所以这里直接 return，连 _layerBuffers 都不登记 —— 既不发请求，
+         *   也不把这 MB 级产物留在内存里。
+         *
+         * 为什么 metadata_residual 照常上传：
+         *   iOS 的 canvas 必然写回一个只含色彩空间/尺寸的 APP1，一刀切会让
+         *   iPhone 全量照片传不上去。那不是「更安全」，那是功能废掉。
+         */
+        if (res.stripVerdict === 'gps_residual') {
+          console.error('[upload] L0 仍含 GPS，已拒绝上传', next.name)
+          this.patchItem(next.id, {
+            status: 'failed',
+            errorCode: 'PRIVACY_STRIP_FAILED',
+            errorStage: '',
+            errorText: UPLOAD_ERROR_TEXT.PRIVACY_STRIP_FAILED,
+            /* 不可重试：重试只会再走一遍同一条链路，产物还是同一份字节 */
+            retryable: false,
+            layers: null,
+            progress: 0
+          })
+          return
+        }
+        if (res.stripVerdict === 'metadata_residual') {
+          console.warn('[upload] L0 残留非 GPS 的 APP1，继续上传', next.name)
+        }
+
         // buffer 留在实例字段，setData 的 layers 只带路径/尺寸/字节，避免大对象过桥
         const buffers = {}
         const viewLayers = {}
@@ -365,9 +398,13 @@ Page({
         if (res.sourceHadGps) {
           console.info('[upload] 原图含 GPS，已在 L0 中剥离', next.name)
         }
-        if (!res.exifFree) {
-          console.error('[upload] L0 元数据未剥净', next.name)
-        }
+        /*
+         * 原来这里还有一句 `if (!res.exifFree) console.error(...)`。
+         * V1.8 T09 之后日志由 stripVerdict 分支按严重程度分开打（GPS → error，
+         * 非 GPS 残留 → warn），留着它会让 iOS 的正常情况也打出一条 error 级
+         * 「元数据未剥净」，把真正该看的告警埋掉。
+         * `exifFree` 仍照旧写进 item，供排查时读，语义一个字没改。
+         */
       })
       .catch((err) => {
         /*

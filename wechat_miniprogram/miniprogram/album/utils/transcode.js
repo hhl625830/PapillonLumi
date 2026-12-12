@@ -523,16 +523,31 @@ async function transcode(file, canvas, onStage, options) {
 
   /*
    * 合规断言：经「canvas 重编码 + stripApp1 字节剥离」后，L0 不应再含任何 APP1/Exif。
-   * 正常情况下恒为 true；一旦为 false 说明剥离失效（编码器行为变更或 stripApp1 失败），
-   * 属于必须立刻上报的问题，因此这里打 error 级日志。
-   * 不阻断上传 —— 元数据问题不该让用户传不了照片，但必须留痕可追。
+   *
+   * V1.8 T09：把这条断言从「一句日志」升级成三值结论 `stripVerdict`。
+   * 判定规则**只写在这一处**（stripVerdictOf），upload 页不写第二套 —— 两处各写一份
+   * 口径，迟早会漂成两种行为。
+   *
+   * 为什么只对 GPS fail-closed（见 exif.js 顶部注释与 V1.8 设计 §2.2.2）：
+   *   · `hasGps` 残留说明**原图字节被误用**（canvas 重编码必然丢掉 GPS IFD），
+   *     属于必须暴露的实现级 bug —— 宁可这张传不上去，也不能把坐标送出去；
+   *   · `hasExif` 残留是平台编码器行为：iOS 的 canvas 必然写回一个只含色彩空间/
+   *     尺寸的 APP1，实证无害且不可避免。一刀切拦它会让 iOS 全量照片传不上去，
+   *     那才是真正违反「用户要能传照片」这条底线。
+   *
+   * `exifFree` 的语义保持不变（无 APP1 且无 GPS），既有断言继续有效。
    */
   const verify = exif.parse(l0Buf)
   const exifFree = !verify.hasExif && !verify.hasGps
-  if (!exifFree) {
-    console.error('[transcode] L0 仍含 EXIF/GPS，剥离失效', {
+  const stripVerdict = stripVerdictOf(verify.hasExif, verify.hasGps)
+  if (stripVerdict === 'gps_residual') {
+    console.error('[transcode] L0 仍含 GPS，剥离失效', {
       hasExif: verify.hasExif,
       hasGps: verify.hasGps
+    })
+  } else if (stripVerdict === 'metadata_residual') {
+    console.warn('[transcode] L0 残留非 GPS 的 APP1（平台编码器行为，不阻断上传）', {
+      hasExif: verify.hasExif
     })
   }
 
@@ -559,6 +574,13 @@ async function transcode(file, canvas, onStage, options) {
     sourceHadExif: meta.hasExif,
     /** 产物是否确认不含元数据 */
     exifFree,
+    /**
+     * V1.8 T09：剥离复核结论，三值。
+     *   'clean'              → 无 APP1、无 GPS，正常上传
+     *   'metadata_residual'  → 有非 GPS 的 APP1（iOS 编码器行为），留痕后**照常上传**
+     *   'gps_residual'       → 仍含 GPS IFD，**拒绝 PUT**，该张落 PRIVACY_STRIP_FAILED
+     */
+    stripVerdict,
     quality: result.quality,
     totalBytes: result.totalBytes,
     srcWidth: srcW,
@@ -569,8 +591,37 @@ async function transcode(file, canvas, onStage, options) {
   }
 }
 
+/**
+ * 剥离复核结论（纯函数，V1.8 T09 的唯一判定规则）。
+ *
+ * 输入是 `exif.parse()` 对**归一后 L0** 的复核结果，输出只有三种：
+ *
+ * | 校验结果                | 结论                | 处置                        |
+ * |------------------------|---------------------|-----------------------------|
+ * | `!hasExif && !hasGps`  | `clean`             | 正常上传                     |
+ * | `hasExif && !hasGps`   | `metadata_residual` | 留痕后仍上传（iOS 编码器行为） |
+ * | `hasGps`（含两者都有）  | `gps_residual`      | 拒绝 PUT，不可重试            |
+ *
+ * `hasGps` 优先：GPS 残留同时必然伴随 `hasExif`，两者都有时必须落到最严重的那一档，
+ * 不能被 `hasExif` 分支吞掉。
+ *
+ * 抽成纯函数是为了能离线锁住这张三行判定表 —— 真机上一旦判定写反，症状是
+ * 「iOS 全量照片传不上去」或「坐标被送出去」，两者都不该靠肉眼 review 保证。
+ *
+ * @param {boolean} hasExif 产物是否仍含 APP1/Exif 段
+ * @param {boolean} hasGps 产物是否仍含 GPS IFD
+ * @return {'clean'|'metadata_residual'|'gps_residual'} 复核结论
+ */
+function stripVerdictOf(hasExif, hasGps) {
+  if (hasGps) return 'gps_residual'
+  if (hasExif) return 'metadata_residual'
+  return 'clean'
+}
+
 module.exports = {
   transcode,
+  /** V1.8 T09：三值判定规则，供离线单测逐行锁定（见 test/exif-free-gate.test.js） */
+  stripVerdictOf,
   /** 供离线单测直接锁定 iOS 各种临时路径前缀的本地化行为 */
   localizePath
 }
