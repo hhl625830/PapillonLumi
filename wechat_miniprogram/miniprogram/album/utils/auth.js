@@ -192,7 +192,14 @@ async function login() {
 async function refresh() {
   const s = getSession()
   if (!s || !s.refreshToken) return login()
+  /*
+   * 续期是「旧身份的一次异步往返」，回包可能在用户切户之后才到。
+   * 记下发起时的 epoch；回包时若已切户，这次续期属于刚离开的户 ——
+   * 它的 token 与 household_name 都不能覆盖当前会话，直接放弃写入。
+   */
+  const epochAtStart = getEpoch()
   const res = await post(API.refresh, { refresh_token: s.refreshToken })
+  if (getEpoch() !== epochAtStart) return getSession()
   /* 续期只换票、不换户：不 bump epoch，也不改 householdId / householdName。 */
   const session = sessionFrom(res, s)
   saveSession(session)

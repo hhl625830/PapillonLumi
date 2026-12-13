@@ -278,6 +278,95 @@ test('切换后上传页中止在途上传，且 uploadAsset 一次都不调用'
   assert.equal(instance._layerBuffers.p1, undefined)
 })
 
+test('refresh 回包晚于切户：不把会话写回旧户', async () => {
+  reset()
+  auth.saveSession(
+    session({ token: 'A1', refreshToken: 'RA', householdId: 'hA', householdName: '张家' })
+  )
+  let refreshOpts = null
+  responder = (opts) => {
+    if (/auth\/refresh/.test(opts.url)) refreshOpts = opts
+  }
+
+  /* refresh() 不是公开 API，走 refreshNow() 这条真实入口（内部就是 refresh） */
+  const pending = auth.refreshNow()
+  await flush()
+  assert.ok(refreshOpts, '续期请求必须已经发出')
+
+  /* 回包之前用户切到 B 家 */
+  auth.applySwitch({
+    token: 'B1',
+    refresh_token: 'RB',
+    expires_in: 1800,
+    household_id: 'hB',
+    household_name: '李家'
+  })
+  refreshOpts.success({
+    statusCode: 200,
+    data: { token: 'A2', refresh_token: 'RA2', expires_in: 1800, household_id: 'hA', household_name: '张家' }
+  })
+
+  const out = await pending
+  assert.equal(auth.getToken(), 'B1', '旧户的续期回包不能覆盖新令牌')
+  assert.equal(out.householdId, 'hB', 'refresh 返回的仍是切户后的会话')
+  assert.equal(storage.session.token, 'B1')
+  assert.equal(storage.session.householdName, '李家')
+})
+
+test('401 换票期间切户：不发出带旧票的第二次请求', async () => {
+  reset()
+  auth.saveSession(session({ token: 'A1', refreshToken: 'RA' }))
+  const urls = []
+  let refreshOpts = null
+  responder = (opts) => {
+    urls.push(opts.url)
+    if (/auth\/refresh/.test(opts.url)) {
+      refreshOpts = opts
+      return
+    }
+    if (/\/v1\/assets/.test(opts.url)) {
+      opts.success({ statusCode: 401, data: { code: 'AUTH' } })
+    }
+  }
+
+  const pending = request.get(API.assets)
+  await flush()
+  assert.ok(refreshOpts, '401 必须触发一次换票')
+
+  auth.applySwitch({
+    token: 'B1',
+    refresh_token: 'RB',
+    expires_in: 1800,
+    household_id: 'hB',
+    household_name: '李家'
+  })
+  refreshOpts.success({
+    statusCode: 200,
+    data: { token: 'A2', refresh_token: 'RA2', expires_in: 1800, household_id: 'hA' }
+  })
+
+  await assert.rejects(pending, { code: 'HOUSEHOLD_SWITCHED' })
+  assert.equal(
+    urls.filter((u) => /\/v1\/assets/.test(u)).length,
+    1,
+    '业务请求只发过第一次，重试必须在发请求前被拦下'
+  )
+})
+
+test('NEED_SELECTION 在上传页有专门文案且不可重试（不兜成 SERVER）', () => {
+  reset()
+  auth.saveSession(session())
+  const instance = makeInstance([Object.assign(makePendingItem('p9'), { status: 'uploading' })])
+
+  instance.markFailed('p9', { code: 'NEED_SELECTION' })
+
+  const item = instance.data.items[0]
+  assert.equal(item.status, 'failed')
+  assert.equal(item.errorCode, 'NEED_SELECTION')
+  assert.equal(item.errorText, '请先选择当前家庭')
+  assert.equal(item.retryable, false)
+})
+
 test('未切户时上传照常发起（闸门不误伤正常流程）', async () => {
   reset()
   auth.saveSession(session())

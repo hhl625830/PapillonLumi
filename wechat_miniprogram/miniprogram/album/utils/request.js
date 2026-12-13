@@ -167,7 +167,15 @@ function request(options) {
       if (err.statusCode === 401 && !options._retried) {
         return auth
           .refreshNow()
-          .then(() => doRequest(Object.assign({}, options, { idempotencyKey, _retried: true })))
+          .then(() => {
+            /*
+             * 换票期间用户切了户：此时手上的会话已经是新户的票，
+             * 拿它重发一条属于旧户的写操作只会把数据写错户 —— 直接作废。
+             * 这一检查必须在 doRequest **之前**，等回包再 guard 就晚了。
+             */
+            if (auth.getEpoch() !== epochAtStart) throw auth.householdChangedError()
+            return doRequest(Object.assign({}, options, { idempotencyKey, _retried: true }))
+          })
           .then(guard)
       }
       throw err

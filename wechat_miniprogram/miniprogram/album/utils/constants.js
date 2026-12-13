@@ -498,6 +498,11 @@ const UPLOAD_ERROR_TEXT = {
   /* 切换家庭后，旧家庭的在途照片一律放弃：字节已在内存里，重试会把它们送进新家 */
   HOUSEHOLD_SWITCHED: '已切换家庭，这张照片需要重新选择',
   /*
+   * 多户但还没选当前家时，网络层会拦下业务请求（request.js 的 NEED_SELECTION）。
+   * 上传页拿到的就是这个码：要明确告诉用户「去选家」，而不是兜成「服务暂时不可用」。
+   */
+  NEED_SELECTION: '请先选择当前家庭',
+  /*
    * 第 9 类：V1.8 T09 · GPS 残留闸门（纯前端态，绝不上报服务端契约）。
    * 触发场景：canvas 重编码 + stripApp1 之后，L0 复核仍能解析出 GPS IFD ——
    * 正常路径不可能发生，一旦发生说明**原图字节被误用**（剥离失效或读了未剥离的路径）。
@@ -562,7 +567,9 @@ const UPLOAD_ERROR_RETRYABLE = {
    */
   PRIVACY_STRIP_FAILED: false,
   /* 换了家就没有旧家的图层字节契约，重试只会把上一家的照片写进这一家 */
-  HOUSEHOLD_SWITCHED: false
+  HOUSEHOLD_SWITCHED: false,
+  /* 没选当前家时重试必然是同一个 NEED_SELECTION：先让用户去选户页 */
+  NEED_SELECTION: false
 }
 
 /** 单张原始图上限 30MB，三层派生图合计上限 2MB（开发文档 §6.2） */
