@@ -1,0 +1,28 @@
+<view class="page">
+
+  <view class="hero">
+    <text class="hero-title">加入另一个家</text>
+    <text class="hero-desc">输入户主给你的 6 位邀请码。加入后当前家会切到这一户。</text>
+  </view>
+
+  <view wx:if="{{errorText}}" class="error-line">{{errorText}}</view>
+  <view wx:if="{{receipt}}" class="receipt">
+    <text class="receipt-text">{{receipt}}</text>
+    <text class="receipt-next" bindtap="goHousehold">回到我的家 ›</text>
+  </view>
+
+  <block wx:if="{{!receipt}}">
+    <input
+      class="code-input"
+      type="number"
+      maxlength="6"
+      value="{{inviteCode}}"
+      placeholder="6 位数字邀请码"
+      bindinput="onInput"
+    />
+    <view class="accept-btn {{busy ? 'is-busy' : ''}}" bindtap="onAccept">
+      {{busy ? '加入中…' : '加入这个家'}}
+    </view>
+  </block>
+
+</view>

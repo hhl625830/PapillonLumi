@@ -20,6 +20,7 @@
 const { API, ENV } = require('./constants')
 const { callContainer } = require('./cloud-call')
 const request = require('./request')
+const auth = require('./auth')
 const exif = require('./exif')
 const place = require('./place')
 
@@ -79,6 +80,21 @@ function abort(token) {
     }
   })
   inflight.delete(token)
+  return n
+}
+
+/**
+ * 切换家庭时中止全部在途 PUT。
+ *
+ * 预签名 URL 本身不带户归属，但 confirm 走的是会话 JWT —— 切户后旧的 confirm
+ * 会把上一家的照片记到这一家。请求已经在路上撤不回，只能在途 PUT 全掐掉，
+ * 再靠 epoch 门禁让票 / confirm 不再发出去。
+ */
+function abortAll() {
+  let n = 0
+  Array.from(inflight.keys()).forEach((token) => {
+    n += abort(token)
+  })
   return n
 }
 
@@ -337,6 +353,13 @@ async function uploadAsset(opts) {
   const total = totalBytes(item)
   let best = 0
 
+  /* 与 request.js 同一把锁：切户后禁止再申请票、再发层 PUT、再 confirm */
+  const epochAtStart = auth.getEpoch()
+  const guard = () => {
+    if (auth.getEpoch() !== epochAtStart) throw auth.householdChangedError()
+  }
+  guard()
+
   const report = (n) => {
     const pct = total > 0 ? Math.min(100, Math.round((n / total) * 100)) : 0
     // 换票重来时不回退进度条，避免视觉上「倒退」
@@ -345,6 +368,7 @@ async function uploadAsset(opts) {
   }
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
+    guard()
     /*
      * 只有第一轮、且票还没进安全期时才允许续传。
      * 票一旦过期，预签名 URL 全部失效，续传就无从谈起 —— 必须重新申请票，
@@ -410,7 +434,9 @@ async function uploadAsset(opts) {
        * exif 的路径缓存有淘汰上限，连选两批照片时排队项的缓存可能已被清掉，
        * 那会把未剥离的原图 PUT 上去（EXIF 泄漏 + 与 sha256/bytes 不符）。
        */
+      guard()
       const buf = (buffers && buffers[layer]) || (await exif.readAll(meta.path))
+      guard()
       try {
         const etag = await putWithRetry(put, buf, token)
         if (!etag) {
@@ -449,6 +475,8 @@ async function uploadAsset(opts) {
       continue
     }
 
+    /* confirm 带的是当前会话 JWT：切户后绝不能把上一户的 etags 落到这一户 */
+    guard()
     const res = await confirm(ticket.asset_id, ticket.upload_id, etags, keys.confirm, { caption, tags })
     return {
       assetId: ticket.asset_id,
@@ -502,6 +530,8 @@ module.exports = {
   runPool,
   makeKeys,
   abort,
+  /** 切户时一次掐断所有在途 PUT（与 epoch 门禁配套） */
+  abortAll,
   ticketBody,
   /* 单测可直接驱动一层 PUT（容器 / wx.request 两条分支） */
   putLayer,

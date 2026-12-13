@@ -19,6 +19,9 @@ const authStub = {
   refreshCalls: 0,
   getToken: () => 'stub-token',
   getSession: () => ({ token: 'stub-token' }),
+  /* 多家庭 epoch：夹具固定为同一代，避免切户门禁误伤下面这些网络用例 */
+  getEpoch: () => 0,
+  householdChangedError: () => Object.assign(new Error('家庭已切换'), { code: 'HOUSEHOLD_SWITCHED' }),
   ensureSession: () => Promise.resolve({ token: 'stub-token' }),
   saveSession: () => {},
   clearSession: () => {},

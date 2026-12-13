@@ -12,6 +12,20 @@
   padding: 0 32rpx;
 }
 
+/* 当前家常驻条：选图/上传前先看清照片会进哪一户 */
+.household-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-top: 16rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 12rpx;
+  background: #f0e6d2;
+}
+.household-text { font-size: 26rpx; color: #5c451c; }
+.household-link { font-size: 26rpx; color: #8a6a2f; }
+
 /* ================= 空态引导卡（只在没有照片时出现，D10） ================= */
 
 .add-card {

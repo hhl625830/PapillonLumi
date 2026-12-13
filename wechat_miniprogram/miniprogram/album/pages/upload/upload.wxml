@@ -1,5 +1,11 @@
 <view class="page">
 
+  <!-- 当前家常驻条：上传前先看清照片会进哪一户，点右侧即可切换 -->
+  <view wx:if="{{currentHouseholdText}}" class="household-strip">
+    <text class="household-text">{{currentHouseholdText}}</text>
+    <text class="household-link" bindtap="goHousehold">切换 ›</text>
+  </view>
+
   <!-- 续传提示条：重进页面且有未完成 upload_id 时出现（设计稿 §6 变体）。
        整条不可点，只有 ✕ 可点（视觉 32×32，热区 88×88，见 wxss 的负 margin）。 -->
   <view wx:if="{{resumeBanner.visible}}" class="resume-banner">

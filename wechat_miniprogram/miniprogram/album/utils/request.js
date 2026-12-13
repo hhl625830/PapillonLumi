@@ -6,7 +6,7 @@
  *   2. 写接口必须带 Idempotency-Key，重放返回首次结果
  *   3. token 过期自动续期，只重试一次
  */
-const { resolveApiBase, resetResolvedBase, ENV } = require('./constants')
+const { resolveApiBase, resetResolvedBase, ENV, API } = require('./constants')
 const { callContainer } = require('./cloud-call')
 const auth = require('./auth')
 
@@ -107,7 +107,30 @@ function doRequest(options) {
   }))
 }
 
+/** needs_selection 期间只允许这些端点：选户流程自身、续期、邀请加入 */
+function isSelectionPath(path) {
+  const p = String(path || '')
+  return (
+    p === API.householdsMine ||
+    p === API.householdSwitch ||
+    p === API.refresh ||
+    p === API.login ||
+    /^\/v1\/households\/invites\//.test(p)
+  )
+}
+
 function request(options) {
+  /*
+   * 还没选当前家就不发业务请求：否则选户页背后的首页可能先把另一户的照片
+   * 渲染出来，用户点选后界面一闪，等于把「禁止自动挑最早户」变成了「先偷看再挑」。
+   */
+  const session = auth.getSession()
+  if (session && session.needsSelection && !isSelectionPath(options.path)) {
+    const e = new Error('请先选择当前家')
+    e.code = 'NEED_SELECTION'
+    return Promise.reject(e)
+  }
+
   if (options.data && hasHouseholdId(options.data)) {
     return Promise.reject(
       new Error('禁止在请求体传入 household_id：归属一律由会话派生（开发文档 §4.1）')
@@ -118,21 +141,37 @@ function request(options) {
     ? options.idempotencyKey || makeIdempotencyKey()
     : undefined
 
-  return doRequest(Object.assign({}, options, { idempotencyKey })).catch((err) => {
-    /*
-     * 401 一律强制换票，不看本地有效期。
-     *
-     * 本地 expires_at 只是「我们以为的有效期」：密钥轮换、家庭重新绑定、服务端吊销
-     * 都会让一张本地看着还新鲜的令牌直接失效。此时走 ensureSession() 会原样返回
-     * 同一个 token，重试必然再 401 —— 用户看到的是「怎么点都失败」。
-     */
-    if (err.statusCode === 401 && !options._retried) {
-      return auth
-        .refreshNow()
-        .then(() => doRequest(Object.assign({}, options, { idempotencyKey, _retried: true })))
-    }
-    throw err
-  })
+  /*
+   * 发请求前记下家庭纪元。切换家庭会抬 epoch 并原子换票；这条请求无论成功、
+   * 失败还是正在 401 换票途中，只要纪元变了就一律作废 —— 否则上一户的响应
+   * 会画到这一户的界面上，或者用新票重发一条本属于旧户的写操作。
+   */
+  const epochAtStart = auth.getEpoch()
+  const guard = (value) => {
+    if (auth.getEpoch() !== epochAtStart) throw auth.householdChangedError()
+    return value
+  }
+
+  return doRequest(Object.assign({}, options, { idempotencyKey }))
+    .then(guard)
+    .catch((err) => {
+      /* 纪元变了优先于任何 HTTP 错误：401 也不能触发换票重试 */
+      if (auth.getEpoch() !== epochAtStart) throw auth.householdChangedError()
+      /*
+       * 401 一律强制换票，不看本地有效期。
+       *
+       * 本地 expires_at 只是「我们以为的有效期」：密钥轮换、家庭重新绑定、服务端吊销
+       * 都会让一张本地看着还新鲜的令牌直接失效。此时走 ensureSession() 会原样返回
+       * 同一个 token，重试必然再 401 —— 用户看到的是「怎么点都失败」。
+       */
+      if (err.statusCode === 401 && !options._retried) {
+        return auth
+          .refreshNow()
+          .then(() => doRequest(Object.assign({}, options, { idempotencyKey, _retried: true })))
+          .then(guard)
+      }
+      throw err
+    })
 }
 
 function get(path, data) {

@@ -8,7 +8,9 @@
     "album/pages/chat/chat",
     "album/pages/preview/preview",
     "album/pages/bind/bind",
-    "album/pages/settings/settings"
+    "album/pages/settings/settings",
+    "album/pages/household/household",
+    "album/pages/invite/invite"
   ],
   "window": {
     "navigationBarTitleText": "PAPILLON",

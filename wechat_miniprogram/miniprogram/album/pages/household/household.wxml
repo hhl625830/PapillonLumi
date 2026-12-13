@@ -1,0 +1,37 @@
+<view class="page">
+
+  <view class="hero">
+    <text class="hero-title">我的家</text>
+    <text class="hero-desc">{{needsSelection ? '你属于多个家庭，选一个作为当前家。只切换手机上的操作对象，相框和照片都不会搬动。' : '点选一户即可切换当前家；另一家的照片不会跟过来。'}}</text>
+  </view>
+
+  <view wx:if="{{errorText}}" class="error-line">{{errorText}}</view>
+
+  <view wx:if="{{loading}}" class="loading-line">正在读取家庭列表…</view>
+
+  <view wx:else class="list">
+    <view
+      wx:for="{{households}}"
+      wx:key="householdId"
+      class="house-row {{item.isCurrent ? 'is-current' : ''}} {{switchingId === item.householdId ? 'is-busy' : ''}}"
+      data-id="{{item.householdId}}"
+      bindtap="onSelect"
+    >
+      <view class="row-main">
+        <view class="name-line">
+          <text class="house-name">{{item.name}}</text>
+          <text wx:if="{{item.isCurrent}}" class="current-tag">当前</text>
+        </view>
+        <text class="role-line">{{item.roleText}} · {{item.memberCount}} 位成员 · {{item.joinedText}} 加入</text>
+        <text class="device-line">{{item.deviceText}}</text>
+      </view>
+      <text class="row-action">{{switchingId === item.householdId ? '切换中' : (item.isCurrent ? '已选中' : '切到这户')}}</text>
+    </view>
+  </view>
+
+  <view class="invite-block" bindtap="goInvite">
+    <text class="invite-title">用邀请码加入另一个家</text>
+    <text class="invite-arrow">去加入 ›</text>
+  </view>
+
+</view>

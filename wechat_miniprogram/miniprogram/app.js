@@ -4,12 +4,23 @@
 // 「相册」走自建 HTTP 后端（album/pages/*）。app.js 只承担全局职责，业务一律不外溢。
 
 const albumPrivacy = require('./album/utils/privacy')
+const auth = require('./album/utils/auth')
 const { ENV, CLOUD_ENV } = require('./album/utils/constants')
+
+/** 常驻「当前：XX家」文案的唯一生成处；页面只读，不自己拼字符串 */
+function householdText(name) {
+  return name ? '当前：' + name : ''
+}
 
 App({
   globalData: {
     /** 相册家庭摘要缓存：相册首页拉到后写入，找照片页复用，避免重复打接口 */
     household: null,
+    /** 多家庭身份：当前户只由会话决定，切换时统一在 utils/household.js 改写 */
+    activeHouseholdId: '',
+    activeHouseholdName: '',
+    currentHouseholdText: '',
+    householdEpoch: 0,
     /** 照片集合变更时间戳：传图/删除后置位，相册首页据此跳过 30s 刷新节流 */
     assetsChangedAt: 0,
     /** 相册接口环境：release → prod，其余 → dev（见 album/utils/constants 的 detectEnv） */
@@ -25,9 +36,29 @@ App({
      * 若在 onLaunch 登录，用户只开蝴蝶也会打一次远程请求，后端不通时白刷一屏报错。
      * 登录交给相册首个请求触发：无 token → 401 → refreshNow() → login()，链路自愈。
      */
+    /*
+     * 冷启动先把上次会话里的当前户恢复成常量（纯本地，不打接口）。
+     * needs_selection 的会话不能显示成「当前：XX家」—— 它还没选定。
+     */
+    const session = auth.getSession() || {}
+    this.globalData.activeHouseholdId = session.householdId || ''
+    this.globalData.activeHouseholdName = session.needsSelection ? '' : session.householdName || ''
+    this.globalData.currentHouseholdText = householdText(this.globalData.activeHouseholdName)
+    this.globalData.householdEpoch = auth.getEpoch()
+
     albumPrivacy.init()
     this.initCloud()
     this.checkUpdate()
+  },
+
+  /** 选户/切户成功后由 utils/household.js 调用；页面不自己拼当前家文案 */
+  syncHousehold(session, epoch) {
+    const s = session || {}
+    this.globalData.activeHouseholdId = s.householdId || ''
+    this.globalData.activeHouseholdName = s.needsSelection ? '' : s.householdName || ''
+    this.globalData.currentHouseholdText = householdText(this.globalData.activeHouseholdName)
+    this.globalData.householdEpoch = typeof epoch === 'number' ? epoch : auth.getEpoch()
+    this.globalData.household = null
   },
 
   /**

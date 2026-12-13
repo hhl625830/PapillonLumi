@@ -24,6 +24,8 @@ const { formatBytes } = require('../../utils/format')
 const privacy = require('../../utils/privacy')
 const { transcode } = require('../../utils/transcode')
 const uploader = require('../../utils/uploader')
+const auth = require('../../utils/auth')
+const household = require('../../utils/household')
 const resume = require('../../utils/resume')
 const place = require('../../utils/place')
 const store = require('../../utils/store')
@@ -33,6 +35,8 @@ let seq = 0
 Page({
   data: {
     items: [],
+    /** 当前家常驻条；切户后由 utils/household.js 的会话事实刷新 */
+    currentHouseholdText: '',
     /** idle | uploading | done */
     phase: 'idle',
     doneCount: 0,
@@ -65,10 +69,20 @@ Page({
      * 也不依赖 exif.js 的模块级缓存 —— 连续选两批照片就会触发它的淘汰上限。
      */
     this._layerBuffers = {}
+    this._householdEpoch = auth.getEpoch()
+    this.setData({ currentHouseholdText: household.currentText() })
     this.restore()
   },
 
   onShow() {
+    /*
+     * 切户可能发生在页面还在栈里的时候（从「我的家」切回来）。
+     * epoch 一变，旧照片必须当场作废 —— 它们的图层字节属于上一户。
+     */
+    const epoch = auth.getEpoch()
+    if (this._householdEpoch === undefined) this._householdEpoch = epoch
+    else if (epoch !== this._householdEpoch) this.handleHouseholdSwitch()
+    this.setData({ currentHouseholdText: household.currentText() })
     if (!this.data.metaPrompt.visible) return
     const cityVisible = place.isEnabled()
     const prompt = this.data.metaPrompt
@@ -79,6 +93,45 @@ Page({
       'metaPrompt.cityVisible': cityVisible,
       'metaPrompt.applyDisabled': cityTooLong || (!date && !city)
     })
+  },
+
+  /**
+   * 家庭已切换：把这一页里所有「还属于旧家」的照片当场作废。
+   *
+   * 不做「传给一半就算了」——那批字节已经按上一户的 sha256 申请过票，
+   * 换票重发等于把上一户的照片写进这一户。只能掐断在途 PUT、清掉内存字节，
+   * 让用户在新家重新选图。已 done 的行不动：那是既成事实，不属于任何待传任务。
+   */
+  handleHouseholdSwitch() {
+    uploader.abortAll()
+    resume.clear()
+    this._layerBuffers = {}
+    this._uploading = false
+    this._tcRunning = false
+    this._householdEpoch = auth.getEpoch()
+
+    const active = ['transcoding', 'pending', 'queued', 'uploading']
+    const items = (this.data.items || []).map((it) =>
+      active.indexOf(it.status) >= 0
+        ? Object.assign({}, it, {
+            status: 'failed',
+            errorCode: 'HOUSEHOLD_SWITCHED',
+            errorText: UPLOAD_ERROR_TEXT.HOUSEHOLD_SWITCHED,
+            retryable: false,
+            progress: 0,
+            layers: null
+          })
+        : it
+    )
+    this.setData(
+      { items, currentHouseholdText: household.currentText() },
+      () => this.refreshButton()
+    )
+  },
+
+  /** 常驻条上的切换入口：不弹窗、不改上传逻辑，只走既有的家列表页 */
+  goHousehold() {
+    wx.navigateTo({ url: '/album/pages/household/household' })
   },
 
   onReady() {
@@ -331,6 +384,11 @@ Page({
         )
       )
       .then(async (res) => {
+        /* 转码这几秒里用户可能切了家：这份字节属于旧户，连判断都不做，直接作废 */
+        if (this._householdEpoch !== undefined && auth.getEpoch() !== this._householdEpoch) {
+          this.handleHouseholdSwitch()
+          return
+        }
         /*
          * ---- V1.8 T09 · GPS 残留闸门（fail-closed，且只对 GPS） ----
          *
@@ -516,6 +574,13 @@ Page({
    * 平台侧在途 PUT 峰值就是 3，既不触发域名并发限制，也让进度逐张推进。
    */
   startUpload() {
+    /* 起批前再看一次 epoch：转码期间用户可能去了「我的家」切户 */
+    const epoch = auth.getEpoch()
+    if (this._householdEpoch === undefined) this._householdEpoch = epoch
+    else if (epoch !== this._householdEpoch) {
+      this.handleHouseholdSwitch()
+      return
+    }
     if (this._uploading) return
 
     const targets = this.data.items.filter((it) => it.status === 'pending')

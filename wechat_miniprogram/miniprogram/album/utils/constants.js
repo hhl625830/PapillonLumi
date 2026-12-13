@@ -411,6 +411,12 @@ const API = {
   login: '/v1/auth/wechat/login',
   refresh: '/v1/auth/refresh',
   householdMe: '/v1/households/me',
+  /** 多家庭：我的家列表（切换页）；注意与 householdMe 是两条不同契约 */
+  householdsMine: '/v1/households/mine',
+  /** body 字段名必须是 target_household_id（全局 NoHouseholdIdGuard 拦 household_id） */
+  householdSwitch: '/v1/households/switch',
+  /** 邀请码加入；code 是 6 位数字，放在 path 上，body 里不带任何归属字段 */
+  inviteAccept: (code) => `/v1/households/invites/${encodeURIComponent(String(code || ''))}/accept`,
   assets: '/v1/assets',
   /** A03 六个固定规则视图；设备端只消费有序 asset_id，规则只在云端 */
   albumTemplates: '/v1/albums/templates',
@@ -489,6 +495,8 @@ const UPLOAD_ERROR_TEXT = {
    * 同 SOURCE_LOST 一样是纯前端态，不上报服务端契约。
    */
   DECODE_FAIL: '照片处理失败，请重新选择',
+  /* 切换家庭后，旧家庭的在途照片一律放弃：字节已在内存里，重试会把它们送进新家 */
+  HOUSEHOLD_SWITCHED: '已切换家庭，这张照片需要重新选择',
   /*
    * 第 9 类：V1.8 T09 · GPS 残留闸门（纯前端态，绝不上报服务端契约）。
    * 触发场景：canvas 重编码 + stripApp1 之后，L0 复核仍能解析出 GPS IFD ——
@@ -552,7 +560,9 @@ const UPLOAD_ERROR_RETRYABLE = {
    * 重试等于再走一遍同一条转码链路，产物还是同一份字节；而给「重试」按钮反而
    * 会诱导用户反复点，让闸门看起来像偶发故障。正确出路是移除后重新选图。
    */
-  PRIVACY_STRIP_FAILED: false
+  PRIVACY_STRIP_FAILED: false,
+  /* 换了家就没有旧家的图层字节契约，重试只会把上一家的照片写进这一家 */
+  HOUSEHOLD_SWITCHED: false
 }
 
 /** 单张原始图上限 30MB，三层派生图合计上限 2MB（开发文档 §6.2） */
