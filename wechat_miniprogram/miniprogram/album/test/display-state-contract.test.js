@@ -19,6 +19,8 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 
 const { deriveDisplayState, COPY_KEYS, STATES, TABLE_VERSION } = require('../utils/display-state')
+// 运行时表：小程序不能直接 require('.json')，所以同一份契约另有 .js 导出副本
+const RUNTIME_TABLE = require('../utils/display-state-table.js')
 
 const LOCAL = path.resolve(__dirname, '../utils/display-state-table.json')
 const DEFAULT_AUTHORITATIVE = path.resolve(
@@ -30,6 +32,10 @@ const AUTHORITATIVE = process.env.DISPLAY_STATE_FIXTURE
   : DEFAULT_AUTHORITATIVE
 
 const table = JSON.parse(fs.readFileSync(LOCAL, 'utf8'))
+
+test('运行时 JS 表与 JSON 契约副本逐字段一致（禁止手写 JS 副本漂移）', () => {
+  assert.deepEqual(RUNTIME_TABLE, table)
+})
 
 function sha256(file) {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex')

@@ -10,7 +10,7 @@
  *   1. `deriveDisplayState()` —— 新链路唯一实现，逐字实现交付契约 §2 的 9 行判定表。
  *      输入是后端 `GET /v1/households/me` 的 `now_showing` + `last_command`
  *      + 202 回执的 `self`，输出契约五态 + 文案键。文案与 tone 只从
- *      `display-state-table.json` 的 `copy_keys` 取，页面不许自造。
+ *      `display-state-table.js` 的 `copy_keys` 取（由同名 JSON 契约副本生成，测试防漂移），页面不许自造。
  *   2. `decide()` —— **LEGACY**，只服务老形状响应（没有 `last_command` 字段）与
  *      既有的 335 条单测。新链路一律 `derive`，不许再往 `decide` 里加分支。
  *
@@ -29,7 +29,8 @@
  *     ignored 只会落到 `not_shown.ignored` 兜底文案；测试仍覆盖这一行，固件补
  *     `reason=busy_watching` 后无需改客户端。
  */
-const TABLE = require('./display-state-table.json')
+// 小程序 JS 运行时不能 require('.json')；JS 副本由 display-state-table.json 生成，契约测试校验一致性
+const TABLE = require('./display-state-table.js')
 
 /** 文案唯一真源；逐字取自机器可读契约副本（与后端权威文件 sha256 相同） */
 const COPY_KEYS = TABLE.copy_keys || {}
